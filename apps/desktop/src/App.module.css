@@ -48,6 +48,8 @@
   flex: none;
 }
 .sidebarTitlebar { padding-left: 78px; }  /* clear the traffic lights */
+/* Sidebar collapsed: the toggle floats over the list's titlebar strip, after the traffic lights (78 px inset). */
+.collapsedTitlebar { position: absolute; top: 0; left: 0; z-index: 4; padding-left: 78px; }
 .sidebarToggle { color: var(--label-secondary); }
 
 .placeholder {

@@ -38,3 +38,46 @@
 - Rust must emit system://appearance to the hud window too (sets data-reduce-* on <html>).
 - Blocked/Problem action rendered as an 11px text button (fit). Esc closes only if panel has focus.
 - Shared app-icon component would replace copied PNGs (Hud/app-icon.png, Onboarding/app-icon.png).
+
+## Resolved in frontend integration (2026-10-31)
+- IPC: `reveal_path`, `reinstall_mcp`, `get_app_info`, `cancel_copy_external_models`, `rename_speaker.segment_ids`, `open_settings`, `open_onboarding`, `close_onboarding`; `HudVariant` gains `"grace"`, `HudShowEvent` gains `grace_ends_at` (types.ts, index.ts, mock). Settings ConnectPane/About/Storage/Transcription use them; no untyped casts; About no longer imports tauri.conf.json.
+- Mock: `start_test_recording` runs a mic-only simulator under meeting_id `"test"` (partials + segments), then `test://done`; `endCall()` also sends `hud://show {variant:"grace"}`; `rename_speaker` works on the live meeting too.
+- Primitives: `Radio` (moved from Settings), `AppIcon` (src/assets; replaces the two copied PNGs), `IconButton` forwards refs (DetailToolbar anchors menus to the buttons), `Material as="button"` takes button attrs, `Avatar title`, `Row truncateDescription` (replaces Settings' PathText); `hand.raised` glyph.
+- Store: bootstrap loads the restored selection (and drops a stale one); live clusters get a stable colour index from their key (`colourIndexForKey`) and the live speaker list is refreshed from `get_meeting`; `pickHit` / `stepHit` actions (⌘G across results); `mergeAppearance` + media-query sync.
+- Window helpers: `openSettingsWindow(pane?)`, `openOnboardingWindow()`, `closeOnboarding()` in lib/window.ts (no more `mt:*` DOM events). "Set Up Again…" is in Settings › About.
+- App shortcuts (App.tsx): ⌘F, ⌘N, ⌘., ⌘, , ⌘1/2/3, ⌥⌘S, ⌘G/⇧⌘G, ⌃⌥⌘M. Lint warnings fixed (render-phase state adjustments, measured row heights in state, derived flash). Fixed a StrictMode bug in useVirtualRows (cancelled rAF handle never reset, so measured heights never applied).
+- Tauri transport (ipc/tauri.ts) maps the contract's snake_case args to Tauri's camelCase parameter names and wraps `set_settings` / `set_ui_state` as `{ patch }` (matches the current Rust signatures).
+
+## Backend needs (Rust side, beyond UI-SPEC §10)
+
+Argument naming: the frontend sends `#[tauri::command]` default names (top-level keys camelCased by `ipc/tauri.ts`, e.g. `speakerKey`, `segmentIds`, `forClaude`, `callId`, `meetingId`). Do **not** add `rename_all = "snake_case"` to commands unless `toTauriArgs` is changed with it. Nested payloads stay snake_case.
+
+### New commands
+| Command (JS args as sent) | Rust params | Returns | Effect |
+|---|---|---|---|
+| `reveal_path` `{ path }` | `path: String` | `()` | Reveal an arbitrary path in Finder (`NSWorkspace activateFileViewerSelectingURLs`). Used by Storage › Show in Finder for the storage folder (`reveal_in_finder` takes a meeting id). Reject paths outside the storage root / logs dir with `{code:"io"}`. |
+| `reinstall_mcp` | — | `McpConfig` | Copy `meetings-mcp` from the bundle resources back to `binary_path`, chmod +x, return the fresh `get_mcp_config` result. |
+| `get_app_info` | — | `{ name: string; version: string; build: string \| null }` | From `app.package_info()`; `build` = short git commit (`env!` at build time) or null. |
+| `cancel_copy_external_models` | — | `()` | Stops a running `copy_external_models`, removes the partial copy, then emits `models://progress { engine, bytes: 0, total, eta_s: null, done: true, error: "cancelled" }`. |
+| `open_settings` `{ pane? }` | `pane: Option<String>` | `()` | Show/focus the Settings window (`windows::show_settings(app, pane)`); pane ∈ general, recording, transcription, storage, permissions, connect, about (the page reads `?window=settings&pane=…`; for an already-open window navigate or emit). Replaces the never-handled `mt:open-settings` DOM event. Also used by banner actions `open_settings:storage` / `open_settings:transcription`. |
+| `open_onboarding` | — | `()` | Show/focus the onboarding window (Settings › About › "Set Up Again…"). |
+| `close_onboarding` | — | `()` | Close the onboarding window and show/focus `main`. Called from the last page and on skip; `onboarding_complete` is written separately via `set_settings`. |
+
+### Changed commands
+- `rename_speaker`: add `segment_ids: Option<Vec<SegmentId>>` (JS `segmentIds`). When present, move exactly those segments to the cluster named `name` (existing cluster with that name, else a new `source:"user"` cluster with the first free colour index 1…7); one `meeting://speakers_updated` with all relabels, then `meeting://updated`. `segment_id` (single) stays for compatibility; the frontend sends `segment_id` for one segment and `segment_ids` for two or more.
+- `rename_speaker` must also work on the **live** meeting (the chips and transcript of a recording offer rename).
+- `hud_action`: accept `variant: "grace"` — `(grace, primary)` → `keep_recording`; `(grace, close)` → hide the panel. Add `Grace` to `mt_core::ipc::HudVariant` (`#[serde(rename_all = "camelCase")]` keeps `newCall`; "grace" serialises as `"grace"`).
+- `set_settings` / `set_ui_state`: the frontend sends `{ patch: Partial<…> }` (matches the existing `patch: serde_json::Value` param).
+- `cancel_download` receives `{ engine }` (extra key; Rust may ignore it).
+
+### Events
+- `hud://show` with `variant: "grace"`, `grace_ends_at: string` (ISO), `meeting?: MeetingSummary`, `auto_dismiss_ms: null` when the stop grace starts (the native panel must be ordered front by Rust; the page also builds the state from `recording://grace`, so the payload is a hint). `HudShowEvent` gains `grace_ends_at: Option<String>` (skip if none).
+- `system://appearance` must also be emitted to the `hud`, `settings` and `onboarding` windows (every page mirrors accent / reduce-* onto `<html>`; the HUD calls `get_appearance` at load).
+- `ui://focus_search` on the global ⌃⌥⌘M after showing `main` (the in-window chord is handled by the page).
+- HUD hover: the page pauses its own auto-dismiss on hover and sends `hud_action{action:"close"}` on expiry; it does **not** send `hover`/`unhover` (BACKEND-SPEC 1.5.5). Rust should not run a second auto-dismiss timer, or only as a fallback longer than the page's.
+
+### Window / config (tauri.conf.json, capabilities)
+- `main`: `titleBarStyle: "Overlay"`, `hiddenTitle: true`, `trafficLightPosition: { x: 20, y: 20 }` (the layout reserves a 52 px strip and a 78 px left inset), `transparent: true` + sidebar vibrancy, min size ~ 900×560, `label: "main"`.
+- `settings` (720×520, not resizable, `hiddenTitle`, overlay title bar; the page hides its drawn traffic lights under `data-host="tauri"`), `onboarding` (560×440), `hud` (360×76 panel) — all loading `index.html?window=…` / `hud.html`.
+- Capabilities: add `settings`, `onboarding`, `hud` to `windows`, and `core:window:allow-start-dragging` (needed for `data-tauri-drag-region` on the titlebar strips), `core:event:default`.
+- Native menu (UI-SPEC §6) should send the chords as key events or call the same commands; the page binds ⌘F, ⌘N, ⌘., ⌘,, ⌘1/2/3, ⌥⌘S, ⌘G/⇧⌘G, ⌘L, ⌘E, ⇧⌘C, ⇧⌘R, ⌘⌫ itself.

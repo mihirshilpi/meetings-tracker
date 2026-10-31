@@ -14,7 +14,8 @@ src/
   styles/tokens.css        §7 tokens: light, dark, reduce-transparency, increase-contrast, reduce-motion
   styles/base.css          reset, type, scrollbars, selection, focus ring, helper classes, keyframes
   lib/format.ts            mm:ss, durations, bytes, dates, section labels, participants line, title fallback
-  lib/window.ts            windowKindFromLocation(), openSettingsWindow(), openOnboardingWindow()
+  lib/window.ts            windowKindFromLocation(), openSettingsWindow(pane?), openOnboardingWindow(), closeOnboarding()
+  lib/appearance.ts        applyAppearance(), appearanceFromMedia(), watchMediaAppearance() (all windows incl. HUD)
   icons/                   Icon component + SF-Symbol-like glyphs (currentColor)
   components/primitives/   macOS controls and surfaces (one component per file + CSS module)
   ipc/                     typed IPC: types.ts (§10 verbatim), index.ts (commands + subscribe), tauri.ts, mock/
@@ -75,7 +76,7 @@ Dataset: 12 meetings over the last 3 weeks (weekdays), 4–8 speakers each (some
 - `subscribe(event, handler): Unsubscribe` — typed `listen`. Synchronous unsubscribe.
 - `invoke(command, args)` — raw typed invoke (prefer the named functions).
 - Named queries: `listMeetings(scope)`, `getMeeting(id)`, `getTranscript(id, range?)`, `getFrames(id)`, `search(query, scope, limit?)`, `getRecordingState()`, `getRecentSegments(id, limit)`, `getSuggestions(meetingId)`, `getSettings()`, `getPermissions()`, `getModels()`, `getStorage()`, `getMcpConfig()`, `checkMcp()`, `getAppearance()`, `getUiState()`.
-- Named commands: `startRecording(callId?)` (rejects with `{ code: "screen_permission" }`), `stopRecording()`, `keepRecording()`, `ignoreCall(callId)`, `switchRecording(callId)`, `setTitle(id, title)`, `renameSpeaker(id, key, name, segmentId?)`, `rerunDiarization(id)`, `deleteMeeting(id)`, `exportMarkdown(id)`, `copyTranscript(id, forClaude)`, `copyText(text)`, `revealInFinder(id)`, `saveFrame(id, index)`, `setSettings(patch)`, `requestPermission("microphone")`, `openPrivacyPane(kind)`, `relaunch()`, `linkExternalModels()`, `copyExternalModels()`, `downloadModel(engine)`, `cancelDownload(engine)`, `setActiveEngine(engine)`, `chooseStorageLocation()`, `setUiState(patch)`, `subscribeLevels()`, `unsubscribeLevels()`, `showMainWindow(meetingId?)`, `hudAction(variant, action)`, `startTestRecording()`, `reportIssue(code)`, `openLogs()`.
+- Named commands: `startRecording(callId?)` (rejects with `{ code: "screen_permission" }`), `stopRecording()`, `keepRecording()`, `ignoreCall(callId)`, `switchRecording(callId)`, `setTitle(id, title)`, `renameSpeaker(id, key, name, segmentId?)`, `rerunDiarization(id)`, `deleteMeeting(id)`, `exportMarkdown(id)`, `copyTranscript(id, forClaude)`, `copyText(text)`, `revealInFinder(id)`, `saveFrame(id, index)`, `setSettings(patch)`, `requestPermission("microphone")`, `openPrivacyPane(kind)`, `relaunch()`, `linkExternalModels()`, `copyExternalModels()`, `downloadModel(engine)`, `cancelDownload(engine)`, `setActiveEngine(engine)`, `chooseStorageLocation()`, `setUiState(patch)`, `subscribeLevels()`, `unsubscribeLevels()`, `showMainWindow(meetingId?)`, `hudAction(variant, action)`, `startTestRecording()`, `reportIssue(code)`, `openLogs()`. Integration additions (see docs/integration/frontend-gaps.md › Backend needs): `revealPath(path)`, `reinstallMcp()`, `getAppInfo()`, `cancelCopyExternalModels()`, `openSettings(pane?)`, `openOnboarding()`, `closeOnboarding()`; `renameSpeaker(id, key, name, segmentId | segmentIds)`; `HudVariant` includes `"grace"`.
 - Helpers: `runExport(id, kind)` for the ⤓ menu, `persistUiState(patch)` (500 ms debounce), `assetUrl(path)`, `isTauri()`, `getBackend()`/`setBackend()` (tests).
 
 Rules: field names stay `snake_case` as the backend emits them. Never import `@tauri-apps/api` in a screen.
@@ -115,7 +116,7 @@ import { useAppStore, useAppActions, useLibraryStore, useMeetingStore, useRecord
 | `announcement` | last status text for the hidden `role="status"` node (already rendered in the shell) |
 | `relabelNonce` | bumps on `meeting://speakers_updated` |
 
-Actions: `setScope`, `select(id)`, `toggleSidebar`, `setSidebarCollapsed`, `setSidebarWidth`, `setListWidth`, `refreshLibrary`, `loadMeeting(id)`, `setPlayhead(id, ms)`, `markFrameSeen(id, index)`, `setQuery`, `setSearchScope`, `clearSearch`, `setActiveHit`, `requestFocusSearch`, `record(callId?)`, `stop`, `keepRecording`, `ignoreCall`, `switchTo`, `dismissNewCall`, `renameTitle`, `renameSpeaker`, `deleteMeeting` (returns boolean), `updateSettings(patch)`, `refreshPermissions`, `dismissProblem(code)`, `consumePendingOpen`, `announce(text)`.
+Actions: `setScope`, `select(id)`, `toggleSidebar`, `setSidebarCollapsed`, `setSidebarWidth`, `setListWidth`, `refreshLibrary`, `loadMeeting(id)`, `setPlayhead(id, ms)`, `markFrameSeen(id, index)`, `setQuery`, `setSearchScope`, `clearSearch`, `setActiveHit`, `requestFocusSearch`, `record(callId?)`, `stop`, `keepRecording`, `ignoreCall`, `switchTo`, `dismissNewCall`, `renameTitle`, `renameSpeaker`, `deleteMeeting` (returns boolean), `updateSettings(patch)`, `refreshPermissions`, `dismissProblem(code)`, `consumePendingOpen`, `announce(text)`, `pickHit(index)`, `stepHit(delta)`, `mergeAppearance(patch)`. `search.activeHit` is -1 until a hit is picked or stepped to.
 
 Reconciliation guarantees implemented in the store (§10.5): events for unknown meetings are ignored unless the meeting is live; segments dedupe by `id`, frames by `index`; relabels change `speaker_key` in place; `generation` only increments on a (re)load so the Transcript can memoise its grouping on `(id, generation)` and never regroup during a live relabel; `recording://levels` is **not** in the store — the Waveform subscribes directly (`useBackendEvent("recording://levels", …)`) after calling `subscribeLevels()` on mount and `unsubscribeLevels()` on unmount.
 
@@ -164,7 +165,7 @@ All screens are rendered inside `<MotionProvider><StoreProvider>…` and receive
 | `Tooltip` | delayed NSToolTip for custom hover info (scrubber mm:ss) |
 | `Kbd` | shortcut glyphs; `formatShortcut()` lives in `lib/format.ts` |
 | `HairlineDivider`, `Spinner`, `ProgressBar` (`kind`, `value`, `label`, `onCancel`, `thin`), `Badge` (`chip` / `granted` / `off` / `warning`) |
-| `Material`, `Avatar` (`name`, `colourIndex`, 20/32), `IconTile` (`name`, `tint`, 20/32; `tileTints`), `VisuallyHidden`, `MotionProvider` |
+| `Radio`, `AppIcon` (`size`), `Material` (`as="button"` takes button attrs), `Avatar` (`name`, `colourIndex`, 20/32, `title`), `IconTile` (`name`, `tint`, 20/32; `tileTints`), `VisuallyHidden`, `MotionProvider` |
 
 Icons: `<Icon name="record.circle" size={16|20|32} />` from `../../icons`. Names available: see `icons/glyphs.ts` (`IconName`). Add a glyph there if the spec needs one you cannot find; keep the 16-grid and 1.5 px strokes.
 

@@ -125,7 +125,7 @@ function MainWindow() {
       {!collapsed ? <ColumnHandle left={sidebarPx} onResize={actions.setSidebarWidth} onReset={resetSidebar} label="Resize sidebar" /> : null}
       <section className={[styles.column, styles.list].join(" ")} aria-label="Meetings">
         {collapsed ? (
-          <div className={styles.titlebar} data-tauri-drag-region style={{ paddingLeft: 78, position: "absolute", top: 0, left: 0, zIndex: 4 }}>
+          <div className={[styles.titlebar, styles.collapsedTitlebar].join(" ")} data-tauri-drag-region>
             <IconButton icon="sidebar.left" label="Toggle Sidebar" className={styles.sidebarToggle} onClick={actions.toggleSidebar} />
           </div>
         ) : null}

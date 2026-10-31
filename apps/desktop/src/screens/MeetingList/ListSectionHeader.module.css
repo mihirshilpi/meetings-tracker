@@ -1,0 +1,12 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  height: var(--h-section-header);
+  padding: 0 18px;
+  font: var(--type-caption-strong);
+  color: var(--label-secondary);
+  background: var(--bg-content);
+}

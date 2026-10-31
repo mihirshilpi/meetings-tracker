@@ -1,0 +1,53 @@
+[package]
+name = "mt-fakes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "macos-audio-tap"
+path = "src/audio_tap.rs"
+
+[[bin]]
+name = "macos-mic-listener"
+path = "src/mic_listener.rs"
+
+[[bin]]
+name = "macos-screen-keyframes"
+path = "src/screen_keyframes.rs"
+
+[[bin]]
+name = "macos-meeting-observer"
+path = "src/meeting_observer.rs"
+
+[[bin]]
+name = "sherpa-onnx-online-ws"
+path = "src/sherpa_online_ws.rs"
+
+[[bin]]
+name = "sherpa-onnx-ws"
+path = "src/sherpa_offline_ws.rs"
+
+[[bin]]
+name = "sherpa-onnx-diarize"
+path = "src/sherpa_diarize.rs"
+
+[[bin]]
+name = "mt-fake-sidecar"
+path = "src/generic.rs"
+
+[dependencies]
+# section 1.0: the fakes share the protocol structs with the real clients
+mt-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures.workspace = true
+hound.workspace = true
+image.workspace = true
+nix.workspace = true
+clap = { version = "4", features = ["derive"] }

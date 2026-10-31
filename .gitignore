@@ -1,0 +1,9 @@
+/target
+node_modules
+/apps/desktop/dist
+/apps/desktop/src-tauri/gen
+/apps/desktop/src-tauri/target
+/native/**/build
+/native/bin
+.DS_Store
+*.log

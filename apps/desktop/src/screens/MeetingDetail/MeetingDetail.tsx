@@ -1,0 +1,687 @@
+/**
+ * MeetingDetail — column 3 (UI-SPEC §2.1–2.6, §2.11–2.12, §4, §6). Owns the
+ * toolbar ↔ RecordingPill crossfade, the banner slot, filmstrip + caption +
+ * scrubber, the virtualised transcript, the lightbox and the popovers. The
+ * store's `playhead_ms` is the single clock; every view here is a pure function
+ * of it, and seeks go through one `SeekRequest` so the transcript scrolls once.
+ */
+import { AnimatePresence, motion } from "framer-motion";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button, HairlineDivider, Material, PopoverSurface, ProgressBar } from "../../components/primitives";
+import { Icon } from "../../icons";
+import * as ipc from "../../ipc";
+import type { ExportKind, Frame, OpenMeetingEvent, Problem, Speaker } from "../../ipc";
+import { formatDuration, formatTimer } from "../../lib/format";
+import { openSettingsWindow } from "../../lib/window";
+import { fade, useMotionTransition } from "../../motion";
+import { selectTopProblem, useAppActions, useAppStore, useElapsedMs, useMeetingStore } from "../../state";
+import { Banner, type BannerSpec } from "./Banner";
+import { DetailToolbar, type MoreAction } from "./DetailToolbar";
+import { Filmstrip, FrameCaption } from "./Filmstrip";
+import { Lightbox } from "./Lightbox";
+import {
+  activeFrameIndex,
+  buildRows,
+  deepLink,
+  groupLine,
+  groupSegments,
+  hitsForMeeting,
+  searchTerms,
+  speakerName,
+  stepFrameIndex,
+  stepSpeakerIndex,
+  type SegmentGroup,
+} from "./model";
+import { Scrubber } from "./Scrubber";
+import { SpeakerRenamePopover } from "./SpeakerRenamePopover";
+import { LatestButton, Transcript, type SeekRequest } from "./Transcript";
+import styles from "./MeetingDetail.module.css";
+
+const noSegments: ipc.Segment[] = [];
+const noFrames: Frame[] = [];
+const noNew: number[] = [];
+const noTerms: string[] = [];
+
+type SeekSource = "click" | "drag" | "scroll" | "restore";
+type SeekOptions = { behavior?: ScrollBehavior; flash?: boolean; source?: SeekSource; toEnd?: boolean };
+/** A transcript seek tagged with the meeting it belongs to (a stale one is never applied to the next meeting). */
+type DetailSeek = SeekRequest & { meetingId: string };
+
+function isEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
+}
+
+const settingsPanes: readonly string[] = ["general", "recording", "transcription", "storage", "permissions", "connect", "about"] satisfies ipc.SettingsPaneId[];
+const isSettingsPaneId = (v: string | undefined): v is ipc.SettingsPaneId => v !== undefined && settingsPanes.includes(v);
+
+function runProblemAction(problem: Problem, meetingId: string | null, rerun: (id: string) => void): void {
+  const cmd = problem.action?.command ?? "";
+  const [name, arg] = cmd.split(":");
+  switch (name) {
+    case "open_privacy_pane":
+      void ipc.openPrivacyPane((arg as ipc.PermissionKind) ?? "screen");
+      break;
+    case "open_logs":
+      void ipc.openLogs();
+      break;
+    case "open_settings":
+      openSettingsWindow(isSettingsPaneId(arg) ? arg : undefined);
+      break;
+    case "rerun_diarization":
+      if (meetingId) rerun(meetingId);
+      break;
+    case "report_issue":
+      void ipc.reportIssue(arg ?? problem.code);
+      break;
+    case "show_main_window":
+      void ipc.showMainWindow();
+      break;
+    default:
+      break;
+  }
+}
+
+export function MeetingDetail() {
+  const { id, data, playheadMs, isLive, actions } = useMeetingStore();
+  const recording = useAppStore((s) => s.recording);
+  const topProblem = useAppStore(selectTopProblem);
+  const permissions = useAppStore((s) => s.permissions);
+  const settings = useAppStore((s) => s.settings);
+  const search = useAppStore((s) => s.search);
+  const pendingOpen = useAppStore((s) => s.pendingOpen);
+  const libraryLoaded = useAppStore((s) => s.library.loaded);
+  const libraryEmpty = useAppStore((s) => s.library.rows.length === 0);
+  const appActions = useAppActions();
+  const fadeTransition = useMotionTransition(fade);
+
+  const detail = data?.detail ?? null;
+  const segments = data?.segments ?? noSegments;
+  const frames = data?.frames ?? noFrames;
+  const partial = data?.partial ?? null;
+  const newFrames = data?.newFrames ?? noNew;
+  const generation = data?.generation ?? 0;
+  const loaded = data?.loaded ?? false;
+
+  /* ───────── Derived model ───────── */
+
+  // Groups are memoised on the segment count: a live relabel changes speaker keys in place and never regroups (§4).
+  const segmentCount = segments.length;
+  const groups = useMemo(() => groupSegments(segments), [id, generation, segmentCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  const speakerKeyById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of segments) m.set(s.id, s.speaker_key);
+    return m;
+  }, [segments]);
+  const speakerKeyOf = useCallback((g: SegmentGroup) => speakerKeyById.get(g.id) ?? g.speakerKey, [speakerKeyById]);
+  const rows = useMemo(() => buildRows(groups, frames, partial), [groups, frames, partial]);
+  const activeFrame = useMemo(() => activeFrameIndex(frames, playheadMs), [frames, playheadMs]);
+  const elapsed = useElapsedMs(isLive ? recording.startedAt : null);
+  const lastEnd = groups.length ? (groups[groups.length - 1] as SegmentGroup).endMs : 0;
+  const durationMs = isLive ? Math.max(elapsed, lastEnd, frames.length ? (frames[frames.length - 1] as Frame).offset_ms : 0) : detail?.duration_ms ?? lastEnd;
+
+  /* ───────── Playhead + seeks ───────── */
+
+  const [seek, setSeek] = useState<DetailSeek | null>(null);
+  const [source, setSource] = useState<SeekSource>("restore");
+  const [skimMs, setSkimMs] = useState<number | null>(null);
+  const [follow, setFollow] = useState(true);
+
+  /** Queue a seek: state only, so it is safe from event handlers and from render-phase adjustments. */
+  const queueSeek = useCallback(
+    (ms: number, options: SeekOptions = {}) => {
+      if (!id) return;
+      const clamped = Math.max(0, Math.min(ms, Math.max(0, durationMs)));
+      setSource(options.source ?? "click");
+      setSeek((prev) => ({
+        meetingId: id,
+        nonce: (prev?.nonce ?? 0) + 1,
+        ms: clamped,
+        behavior: options.behavior ?? "smooth",
+        flash: options.flash ?? true,
+        toEnd: options.toEnd,
+      }));
+    },
+    [id, durationMs],
+  );
+  const doSeek = queueSeek;
+
+  // Every seek moves the shared playhead once it commits (the store is external, so this is an effect).
+  useEffect(() => {
+    if (seek && seek.meetingId === id) actions.setPlayhead(seek.meetingId, seek.ms);
+  }, [seek, id, actions]);
+
+  // Bootstrap loads the restored selection; this covers selections made without `select()` (deep links, deletes).
+  const needsLoad = Boolean(id) && (!data || (!data.loaded && !data.loading && !data.error));
+  useEffect(() => {
+    if (id && needsLoad) void actions.loadMeeting(id);
+  }, [id, needsLoad, actions]);
+
+  // Restore the saved position when a meeting opens or reloads (§2.11, §5); live meetings start following.
+  // Adjusted during render (React's "store info from previous renders" pattern) so the first paint already scrolls.
+  const restoreKey = id ? `${id}:${generation}` : null;
+  const [restoredFor, setRestoredFor] = useState<string | null>(null);
+  if (id && loaded && restoredFor !== restoreKey) {
+    setRestoredFor(restoreKey);
+    setFollow(true);
+    queueSeek(playheadMs, { behavior: "instant", flash: false, source: "restore", toEnd: isLive || undefined });
+  }
+
+  // Deep links / HUD "Open" (§4): scroll to 1/3 and flash, then hand the request back to the store.
+  const [openedFrom, setOpenedFrom] = useState<OpenMeetingEvent | null>(null);
+  if (pendingOpen && pendingOpen !== openedFrom && pendingOpen.meeting_id === id && loaded) {
+    setOpenedFrom(pendingOpen);
+    queueSeek(pendingOpen.offset_ms ?? playheadMs, { flash: true, source: "click" });
+  }
+  useEffect(() => {
+    if (openedFrom && pendingOpen === openedFrom) appActions.consumePendingOpen();
+  }, [openedFrom, pendingOpen, appActions]);
+
+  // The frame covering the playhead has been looked at: clear its "new since you looked" dot.
+  useEffect(() => {
+    if (!id || activeFrame === null) return;
+    const frame = frames[activeFrame];
+    if (frame && newFrames.includes(frame.index)) actions.markFrameSeen(id, frame.index);
+  }, [id, activeFrame, frames, newFrames, actions]);
+
+  const onAnchorChange = useCallback(
+    (ms: number) => {
+      if (!id) return;
+      setSource("scroll");
+      // While following live, the newest frame is active even when it arrived after the last finalised line (§4 Live).
+      const lastFrame = frames[frames.length - 1];
+      const anchor = isLive && follow && lastFrame ? Math.max(ms, lastFrame.offset_ms) : ms;
+      actions.setPlayhead(id, anchor);
+    },
+    [id, actions, frames, isLive, follow],
+  );
+
+  /* ───────── Find (search hits in this meeting) ───────── */
+
+  const hits = useMemo(() => hitsForMeeting(search.result?.groups, id), [search.result, id]);
+  const flatHits = useMemo(() => (search.result ? search.result.groups.flatMap((g) => g.hits) : []), [search.result]);
+  const activeHit = flatHits[search.activeHit] ?? null;
+  const findIndex = activeHit ? hits.indexOf(activeHit) : -1;
+  const terms = useMemo(() => (search.result && search.query.trim() ? searchTerms(search.query) : noTerms), [search.result, search.query]);
+  const stepHit = useCallback(
+    (dir: -1 | 1) => {
+      if (hits.length === 0) return;
+      const pos = findIndex < 0 ? (dir > 0 ? -1 : 0) : findIndex;
+      const next = hits[(pos + dir + hits.length) % hits.length] as ipc.SearchHit;
+      appActions.setActiveHit(flatHits.indexOf(next));
+      doSeek(next.offset_ms, { flash: true, source: "click" });
+    },
+    [hits, findIndex, flatHits, appActions, doSeek],
+  );
+  // A hit picked in the list (activeHit changed under the same result set) lands here.
+  const [seenHit, setSeenHit] = useState<{ result: ipc.SearchResult | null; index: number }>({ result: null, index: -1 });
+  if (seenHit.result !== search.result || seenHit.index !== search.activeHit) {
+    const picked = search.result !== null && seenHit.result === search.result;
+    setSeenHit({ result: search.result, index: search.activeHit });
+    if (picked && activeHit && activeHit.meeting_id === id && loaded) queueSeek(activeHit.offset_ms, { flash: true, source: "click" });
+  }
+
+  /* ───────── Selection, popovers, lightbox, title ───────── */
+
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const lastPicked = useRef<string | null>(null);
+  const [rename, setRename] = useState<{ speaker: Speaker; group: SegmentGroup | null; anchor: HTMLElement } | null>(null);
+  const [preview, setPreview] = useState<{ frame: Frame; anchor: HTMLElement } | null>(null);
+  const [lightbox, setLightbox] = useState<number | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  // The first meeting shown appears without a fade; later selections crossfade.
+  const [firstShownId, setFirstShownId] = useState<string | null>(id);
+  if (firstShownId === null && id !== null) setFirstShownId(id);
+
+  // Reset per-meeting UI when the selection changes (during render, before children see stale state).
+  const [uiFor, setUiFor] = useState<string | null>(id);
+  if (uiFor !== id) {
+    setUiFor(id);
+    setSelected(new Set());
+    setRename(null);
+    setPreview(null);
+    setLightbox(null);
+    setEditingTitle(false);
+    setSkimMs(null);
+  }
+
+  // Loading indicator only past 200 ms (§2.11): rendered while loading, revealed by a CSS animation delay.
+  const loading = Boolean(data && data.loading && !data.loaded);
+
+  const onSelectGroup = useCallback(
+    (group: SegmentGroup, mode: "single" | "toggle" | "range") => {
+      setSelected((prev) => {
+        if (mode === "single") return new Set([group.id]);
+        if (mode === "toggle") {
+          const next = new Set(prev);
+          if (next.has(group.id)) next.delete(group.id);
+          else next.add(group.id);
+          return next;
+        }
+        const from = groups.findIndex((g) => g.id === lastPicked.current);
+        const to = groups.findIndex((g) => g.id === group.id);
+        if (from < 0 || to < 0) return new Set([group.id]);
+        const next = new Set(prev);
+        for (let i = Math.min(from, to); i <= Math.max(from, to); i += 1) next.add((groups[i] as SegmentGroup).id);
+        return next;
+      });
+      if (mode !== "range") lastPicked.current = group.id;
+    },
+    [groups],
+  );
+
+  const copyGroups = useCallback(
+    (picked: SegmentGroup[]) => {
+      if (picked.length === 0) return;
+      void ipc.copyText(picked.map((g) => groupLine(g, detail)).join("\n"));
+      appActions.announce(picked.length === 1 ? "Line copied" : `${picked.length} lines copied`);
+    },
+    [detail, appActions],
+  );
+
+  const stepFrame = useCallback(
+    (dir: -1 | 1) => {
+      const next = stepFrameIndex(frames, playheadMs, dir);
+      if (next === null) return;
+      doSeek((frames[next] as Frame).offset_ms, { flash: true, source: "click" });
+    },
+    [frames, playheadMs, doSeek],
+  );
+
+  const stepSpeaker = useCallback(
+    (dir: -1 | 1) => {
+      const next = stepSpeakerIndex(groups, playheadMs, dir);
+      if (next === null) return;
+      doSeek((groups[next] as SegmentGroup).offsetMs, { flash: true, source: "click" });
+    },
+    [groups, playheadMs, doSeek],
+  );
+
+  const openRenameForFirstUnnamed = useCallback(() => {
+    if (!detail) return;
+    const others = detail.speakers.filter((s) => s.key !== "mic");
+    const target = others.find((s) => !s.name) ?? others[0];
+    if (!target) return;
+    const anchor =
+      toolbarRef.current?.querySelector<HTMLElement>(`[data-speaker-key="${target.key}"]`) ?? toolbarRef.current?.querySelector<HTMLElement>("header") ?? null;
+    if (anchor) setRename({ speaker: target, group: null, anchor });
+  }, [detail]);
+
+  const onExport = useCallback(
+    (kind: ExportKind) => {
+      if (!id) return;
+      void ipc.runExport(id, kind).then(() => {
+        if (kind === "copy_transcript") appActions.announce("Transcript copied");
+        if (kind === "copy_for_claude") appActions.announce("Transcript copied for Claude");
+      });
+    },
+    [id, appActions],
+  );
+
+  const onMore = useCallback(
+    (action: MoreAction) => {
+      if (!id) return;
+      if (action === "rename_speakers") openRenameForFirstUnnamed();
+      else if (action === "rerun_diarization") void ipc.rerunDiarization(id);
+      else if (action === "delete") void appActions.deleteMeeting(id);
+    },
+    [id, appActions, openRenameForFirstUnnamed],
+  );
+
+  /* ───────── Banner (§2.12 priority: screen › disk › audio tap › mic › accessibility nudge › diarization) ───────── */
+
+  const unnamedOnly = Boolean(detail && detail.speakers.filter((s) => s.key !== "mic").length > 0 && detail.speakers.filter((s) => s.key !== "mic").every((s) => !s.name));
+  const processing = Boolean(detail?.processing) || (recording.phase === "processing" && recording.meetingId === id);
+  const banner = useMemo<BannerSpec | null>(() => {
+    if (recording.newCall) {
+      return {
+        key: "new-call",
+        text: "New Teams call started",
+        action: { label: "Switch", onClick: () => void appActions.switchTo((recording.newCall as ipc.DetectedCall).call_id) },
+        secondary: { label: "Keep recording", onClick: () => appActions.dismissNewCall() },
+      };
+    }
+    const problem = topProblem && topProblem.code !== "frames_sidecar" && topProblem.code !== "disk_full" && topProblem.code !== "diarization_failed" ? topProblem : null;
+    if (problem) {
+      const dismissible = problem.code === "ax_adapter";
+      const sep = /[.!?:]$/.test(problem.title) ? " " : ". ";
+      return {
+        key: `problem-${problem.code}`,
+        text: `${problem.title}${sep}${problem.body}`,
+        action: problem.action ? { label: problem.action.label, onClick: () => runProblemAction(problem, id, (m) => void ipc.rerunDiarization(m)) } : undefined,
+        dismissible,
+        onDismiss: dismissible ? () => appActions.dismissProblem(problem.code) : undefined,
+      };
+    }
+    if (processing && !isLive) return { key: "processing", text: "Separating speakers… this takes about 20 s" };
+    if (permissions && !permissions.accessibility && settings && !settings.accessibility_nudge_dismissed && loaded && !isLive && unnamedOnly) {
+      return {
+        key: "ax-nudge",
+        text: "Want names instead of Speaker 1, 2? Allow Accessibility to read them from Teams.",
+        action: { label: "Allow", onClick: () => void ipc.openPrivacyPane("accessibility") },
+        secondary: { label: "Not now", onClick: () => void appActions.updateSettings({ accessibility_nudge_dismissed: true }) },
+      };
+    }
+    if (topProblem && topProblem.code === "diarization_failed") {
+      const p = topProblem;
+      return {
+        key: "problem-diarization",
+        text: `${p.title}. ${p.body}`,
+        action: p.action ? { label: p.action.label, onClick: () => runProblemAction(p, id, (m) => void ipc.rerunDiarization(m)) } : undefined,
+        dismissible: true,
+        onDismiss: () => appActions.dismissProblem(p.code),
+      };
+    }
+    return null;
+  }, [recording.newCall, topProblem, processing, isLive, permissions, settings, loaded, unnamedOnly, id, appActions]);
+
+  /* ───────── Keyboard (§6; app-wide chords such as ⌘N, ⌘., ⌘G live in App.tsx) ───────── */
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!id) return;
+      if (lightbox !== null) return; // the lightbox owns its keys
+      const meta = e.metaKey && !e.ctrlKey;
+      const editable = isEditable(e.target);
+      if (e.key === "Escape") {
+        if (rename || editable) return; // popover / title field handle their own Esc
+        if (banner?.dismissible && banner.onDismiss) {
+          banner.onDismiss();
+          e.preventDefault();
+        } else if (selected.size > 0) {
+          setSelected(new Set());
+        }
+        return;
+      }
+      if (meta && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "l" && !e.shiftKey) {
+          e.preventDefault();
+          if (!isLive) setEditingTitle(true);
+        } else if (k === "e" && !e.shiftKey) {
+          e.preventDefault();
+          onExport("markdown");
+        } else if (k === "c" && e.shiftKey) {
+          e.preventDefault();
+          onExport("copy_for_claude");
+        } else if (k === "r" && e.shiftKey) {
+          e.preventDefault();
+          onExport("reveal");
+        } else if (e.key === "Backspace" && !editable) {
+          e.preventDefault();
+          if (!isLive) void appActions.deleteMeeting(id);
+        } else if (k === "c" && !e.shiftKey && !editable && selected.size > 0 && !window.getSelection()?.toString()) {
+          e.preventDefault();
+          copyGroups(groups.filter((g) => selected.has(g.id)));
+        }
+        return;
+      }
+      if (editable || e.ctrlKey) return;
+      if (e.altKey && !e.metaKey) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          stepFrame(-1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          stepFrame(1);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          stepSpeaker(-1);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          stepSpeaker(1);
+        }
+        return;
+      }
+      if (e.key === "[" || e.key === "]") {
+        e.preventDefault();
+        stepFrame(e.key === "[" ? -1 : 1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setFollow(false);
+        doSeek(0, { flash: false, source: "click" });
+      } else if (e.key === "End") {
+        e.preventDefault();
+        if (isLive) {
+          setFollow(true);
+          doSeek(durationMs, { behavior: "instant", flash: false, source: "click", toEnd: true });
+        } else doSeek(durationMs, { flash: false, source: "click", toEnd: true });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [id, lightbox, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs]);
+
+  /* ───────── Render ───────── */
+
+  const liveElsewhere = (recording.phase === "recording" || recording.phase === "grace") && recording.meetingId !== null && recording.meetingId !== id;
+  const liveElapsed = useElapsedMs(liveElsewhere ? recording.startedAt : null);
+
+  if (!id) {
+    return (
+      <div className={styles.column}>
+        <div className={styles.blankStrip} data-tauri-drag-region />
+        {libraryLoaded && libraryEmpty ? (
+          <div className={styles.empty}>
+            <span className={styles.emptyGlyph}>
+              <Icon name="text.alignleft" size={32} style={{ width: 96, height: 96 }} />
+            </span>
+            <span className={styles.emptyTitle}>No meetings yet</span>
+            <span className={styles.emptyBody}>Join a Teams call and we'll ask to record it. Or start one now.</span>
+            <div className={styles.emptyActions}>
+              <Button kind="standard" size="large" disabled={!recording.canRecord} onClick={() => void appActions.record()}>
+                Record Now
+              </Button>
+              {!recording.canRecord ? (
+                <span className={styles.footnote}>
+                  Screen Recording is off
+                  <Button kind="plain" onClick={() => void ipc.openPrivacyPane("screen")}>
+                    Open System Settings
+                  </Button>
+                </span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+        {liveElsewhere ? <RecordingCapsule elapsedMs={liveElapsed} onShow={() => appActions.select(recording.meetingId)} /> : null}
+      </div>
+    );
+  }
+
+  const unreadable = Boolean(detail?.unreadable) || Boolean(data?.error && !loaded);
+  const activeFrameObj = activeFrame === null ? null : (frames[activeFrame] as Frame);
+  const skimFrame = skimMs === null ? null : (() => {
+    const i = activeFrameIndex(frames, skimMs);
+    return i === null ? null : (frames[i] as Frame);
+  })();
+  const snapshotsPaused = isLive && !recording.streams.snapshots;
+  const screenOff = Boolean(topProblem && topProblem.code === "screen_revoked");
+  const emptyMessage = loaded && !isLive && segments.length === 0 && !partial ? { title: "Nothing was said", sub: detail ? formatDuration(detail.duration_ms) : null } : null;
+  const appName = recording.app === "manual" ? "Recording" : "Microsoft Teams";
+
+  return (
+    <div className={styles.column}>
+      {loading ? <ProgressBar kind="indeterminate" thin ariaLabel="Opening meeting" className={styles.loading} /> : null}
+      <motion.div key={id} className={styles.body} initial={id === firstShownId ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={fadeTransition}>
+        {detail ? (
+          <div ref={toolbarRef}>
+            <DetailToolbar
+              meeting={detail}
+              editingTitle={editingTitle}
+              onBeginEditTitle={() => setEditingTitle(true)}
+              onCommitTitle={(title) => {
+                setEditingTitle(false);
+                if ((title ?? null) !== (detail.title ?? null)) void appActions.renameTitle(id, title);
+              }}
+              onCancelTitle={() => setEditingTitle(false)}
+              onExport={onExport}
+              onMore={onMore}
+              onPickSpeaker={(speaker, anchor) => setRename({ speaker, group: null, anchor })}
+              findStatus={hits.length > 0 ? { index: findIndex, total: hits.length, onNext: () => stepHit(1), onPrev: () => stepHit(-1) } : null}
+              live={isLive ? { startedAt: recording.startedAt, graceEndsAt: recording.graceEndsAt, onStop: () => void appActions.stop(), onKeepRecording: () => void appActions.keepRecording() } : null}
+              appName={appName}
+            />
+          </div>
+        ) : (
+          <div className={styles.blankStrip} data-tauri-drag-region />
+        )}
+
+        <Banner banner={detail && !unreadable ? banner : null} />
+
+        {unreadable ? (
+          <div className={styles.empty}>
+            <span className={styles.emptyGlyph}>
+              <Icon name="exclamationmark.triangle.fill" size={32} style={{ width: 48, height: 48 }} />
+            </span>
+            <span className={styles.emptyBody}>This meeting's files can't be read</span>
+            <div className={styles.emptyActions}>
+              <Button kind="standard" onClick={() => void ipc.revealInFinder(id)}>
+                Show in Finder
+              </Button>
+            </div>
+          </div>
+        ) : detail ? (
+          <div className={styles.pane}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 0 8px", flex: "none" }}>
+              <Filmstrip
+                frames={frames}
+                activeIndex={activeFrame}
+                newFrames={newFrames}
+                live={isLive}
+                screenOff={screenOff}
+                onPick={(i) => doSeek((frames[i] as Frame).offset_ms, { flash: true, source: "click" })}
+                onOpenLightbox={(i) => setLightbox(i)}
+                onSkim={(i) => setSkimMs(i === null ? null : (frames[i] as Frame).offset_ms)}
+              />
+              {frames.length > 0 ? <FrameCaption frame={activeFrameObj} playheadMs={playheadMs} skimFrame={skimFrame} snapshotsPaused={snapshotsPaused} /> : null}
+              <Scrubber
+                durationMs={durationMs}
+                playheadMs={playheadMs}
+                frames={frames}
+                findHits={hits.map((h) => h.offset_ms)}
+                skimMs={skimMs}
+                animated={source === "click"}
+                onSeek={(ms, { dragging }) => {
+                  if (isLive) setFollow(false);
+                  doSeek(ms, { behavior: dragging ? "instant" : "smooth", flash: !dragging, source: dragging ? "drag" : "click" });
+                }}
+                onSkim={setSkimMs}
+                onStepFrame={stepFrame}
+              />
+            </div>
+            <HairlineDivider />
+            <Transcript
+              meetingId={id}
+              resetKey={`${id}:${generation}`}
+              rows={rows}
+              groups={groups}
+              detail={detail}
+              speakerKeyOf={speakerKeyOf}
+              playheadMs={playheadMs}
+              seek={seek && seek.meetingId === id ? seek : null}
+              live={isLive}
+              follow={follow}
+              onFollowChange={setFollow}
+              onAnchorChange={onAnchorChange}
+              selected={selected}
+              onSelect={onSelectGroup}
+              terms={terms}
+              dragging={source === "drag"}
+              onSpeakerClick={(speaker, group, anchor) => {
+                if (speaker.key === "mic") return;
+                setRename({ speaker, group, anchor });
+              }}
+              onTimestampClick={(group, alt) => {
+                if (alt) {
+                  void ipc.copyText(deepLink(id, group.offsetMs));
+                  appActions.announce("Link copied");
+                  return;
+                }
+                setSource("click");
+                actions.setPlayhead(id, group.offsetMs);
+                onSelectGroup(group, "single");
+              }}
+              onMarkerClick={(frame) => doSeek(frame.offset_ms, { flash: true, source: "click" })}
+              onMarkerHover={(frame, anchor) => setPreview(frame && anchor ? { frame, anchor } : null)}
+              onCopyGroup={(group) => copyGroups([group])}
+              onCopyLines={() => appActions.announce("Lines copied")}
+              emptyMessage={emptyMessage}
+            />
+            {isLive ? (
+              <LatestButton
+                visible={!follow}
+                onClick={() => {
+                  setFollow(true);
+                  doSeek(durationMs, { behavior: "instant", flash: false, source: "click", toEnd: true });
+                }}
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        {liveElsewhere ? <RecordingCapsule elapsedMs={liveElapsed} onShow={() => appActions.select(recording.meetingId)} /> : null}
+      </motion.div>
+
+      {detail && rename ? (
+        <SpeakerRenamePopover
+          open
+          anchorEl={rename.anchor}
+          meetingId={id}
+          speaker={rename.speaker}
+          group={rename.group}
+          speakers={detail.speakers}
+          onCancel={() => setRename(null)}
+          onCommit={({ name, applyToAll }) => {
+            const { speaker, group } = rename;
+            setRename(null);
+            if (applyToAll || !group) void appActions.renameSpeaker(id, speaker.key, name);
+            else void appActions.renameSpeaker(id, speaker.key, name, group.segments.map((seg) => seg.id)).catch(() => undefined);
+          }}
+        />
+      ) : null}
+
+      <PopoverSurface anchorEl={preview?.anchor ?? null} open={preview !== null} onClose={() => setPreview(null)} width={240} placement="top" fadeOnly passive bare label="Snapshot preview">
+        {preview ? <img className="mt-frame-preview" src={ipc.assetUrl(preview.frame.thumb_path)} alt={preview.frame.window_title ?? ""} width={240} height={150} style={{ display: "block", width: 240, height: 150, objectFit: "cover", borderRadius: "var(--r-group)" }} /> : null}
+      </PopoverSurface>
+
+      <Lightbox
+        open={lightbox !== null}
+        frames={frames}
+        index={lightbox ?? 0}
+        segments={segments}
+        speakerName={(key) => speakerName(detail, key)}
+        onStep={(delta) => {
+          const next = Math.max(0, Math.min(frames.length - 1, (lightbox ?? 0) + delta));
+          setLightbox(next);
+          const frame = frames[next];
+          if (frame) doSeek(frame.offset_ms, { flash: false, source: "click" });
+        }}
+        onClose={() => setLightbox(null)}
+        onSave={() => ipc.saveFrame(id, (frames[lightbox ?? 0] as Frame).index)}
+      />
+    </div>
+  );
+}
+
+/** "● Recording · 12:41 · Show" (UI-SPEC §2.2): shown bottom-centre while a recording runs and another meeting is selected. */
+function RecordingCapsule({ elapsedMs, onShow }: { elapsedMs: number; onShow: () => void }) {
+  const transition = useMotionTransition({ type: "spring", stiffness: 400, damping: 30, mass: 1 });
+  return (
+    <div className={styles.capsuleLayer}>
+      <AnimatePresence>
+        <motion.div key="rec" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ ...transition, opacity: fade }}>
+          <Material kind="popover" className={styles.capsule} role="status">
+            <span className={styles.recDot} aria-hidden />
+            <span className={styles.capsuleText}>Recording · {formatTimer(elapsedMs)}</span>
+            <Button kind="plain" onClick={onShow}>
+              Show
+            </Button>
+          </Material>
+        </motion.div>
+      </AnimatePresence>
+    </div>
+  );
+}
+
+export default MeetingDetail;

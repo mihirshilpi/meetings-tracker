@@ -1,0 +1,106 @@
+{
+  "notes": "Sidecars Meetings Tracker runs unchanged from Mihir's OpenWhispr fork. source_path_on_mac is relative to the fork root ~/Documents/GitHub/dev-agent-workspace/openwhispr (= /Users/mihirshilpi/Documents/GitHub/dev-agent-workspace/openwhispr) unless absolute. Tauri sidecar file name is <name>-aarch64-apple-darwin under apps/desktop/binaries/. Placeholders in argv_template are in angle brackets.",
+  "sidecars": [
+    {
+      "name": "macos-audio-tap",
+      "role": "System audio capture via CoreAudio process tap (macOS 14.2+)",
+      "source_path_on_mac": "resources/macos-audio-tap.swift",
+      "prebuilt_path_on_mac": "resources/bin/macos-audio-tap",
+      "build": "swiftc -O macos-audio-tap.swift -o macos-audio-tap -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework Foundation -target arm64-apple-macos14.2",
+      "argv_template": ["macos-audio-tap", "--sample-rate", "16000", "--chunk-ms", "100"],
+      "stdin": "none; runs until SIGINT/SIGTERM",
+      "stdout_protocol_summary": "Raw PCM, signed 16-bit little-endian, mono, 16000 Hz, no header. Normal writes are exactly chunkBytes = 16000*100/1000*2 = 3200 bytes; the final write on stop may be shorter. Treat as a byte stream. Digital-zero chunks continue during silence, so no bytes for 6 s means the helper died (restart, max 3 per session).",
+      "stderr_protocol_summary": "One JSON object per line. {type:start,sampleRate,channels:1,bitsPerChannel:16} = running and permission granted (expect within 3 s). {type:warning,code:device_invalidated|listener_unavailable,reason,message} -> on device_invalidated restart the helper. {type:error,code:permission_denied|unsupported_os|start_failed|convert_failed|<coreaudio op>,message,operation,status} -> fatal at start (exit 1), convert_failed non-fatal. {type:stop} after teardown.",
+      "permission": "TCC System Audio Recording Only; attributed to the parent app bundle, which needs NSAudioCaptureUsageDescription. Probe by spawning with stdout ignored and waiting up to 60 s for start or error.code==permission_denied.",
+      "stop": "SIGTERM, wait, SIGKILL after 5 s"
+    },
+    {
+      "name": "macos-screen-keyframes",
+      "role": "Screen snapshots via ScreenCaptureKit one-shot captures with change detection (macOS 14.0+)",
+      "source_path_on_mac": "resources/macos-screen-keyframes.swift",
+      "prebuilt_path_on_mac": "resources/bin/macos-screen-keyframes",
+      "build": "swiftc -O macos-screen-keyframes.swift -o macos-screen-keyframes -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers -framework Foundation -target arm64-apple-macos14.0",
+      "argv_template": [
+        "macos-screen-keyframes",
+        "--output-dir", "<meeting_dir>/frames",
+        "--start-epoch-ms", "<started_at_epoch_ms>",
+        "--interval-ms", "1000",
+        "--settle-ms", "1500",
+        "--heartbeat-ms", "60000",
+        "--threshold", "0.10",
+        "--max-long-edge", "1920",
+        "--bundle-id", "com.microsoft.teams2,com.microsoft.teams,us.zoom.xos,com.apple.FaceTime",
+        "--exclude-bundle-id", "<meetings_tracker_bundle_id>"
+      ],
+      "stdin": "Text lines: 'presenting on' | 'presenting off' | 'presenting auto' | 'snapshot'. Closing stdin (EOF) is the normal shutdown; helper exits 0.",
+      "stdout_protocol_summary": "Never written. All events are on stderr.",
+      "stderr_protocol_summary": "NDJSON. {type:ready,outputDir}; {type:presenting_mode,mode:auto|on|off} ack; {type:frame,path:<abs jpg>,offsetMs:int,source:teams_window|display,reason:first|source_switch|manual|change|heartbeat,changeScore:double,width:int,height:int}; {type:error,code:permission_denied|capture_failed|write_failed|start_failed|unsupported_os,message} de-duplicated by code. Frame files are frame-%09d.jpg of offsetMs, JPEG q0.8, long edge <= 1920 px.",
+      "permission": "Screen Recording (TCC), prompted implicitly on first SCShareableContent call, attributed to the parent app.",
+      "stop": "Close stdin; SIGTERM fallback"
+    },
+    {
+      "name": "macos-mic-listener",
+      "role": "Reports which processes have the microphone open (meeting detection and auto-end)",
+      "source_path_on_mac": "resources/macos-mic-listener.swift",
+      "prebuilt_path_on_mac": "resources/bin/macos-mic-listener",
+      "build": "swiftc -O macos-mic-listener.swift -o macos-mic-listener -framework CoreAudio -framework Foundation",
+      "argv_template": ["macos-mic-listener"],
+      "stdin": "none; runs until SIGINT/SIGTERM",
+      "stdout_protocol_summary": "Plain text lines, flushed per line. 'CAPABILITY PID' (macOS 14+ process objects) followed by one 'MIC_START <pid>' per process already capturing; then 'MIC_START <pid>' / 'MIC_STOP <pid>' as the active set changes (stops before starts, pids ascending). Fallback 'CAPABILITY AGGREGATE' followed by 'MIC_ACTIVE' / 'MIC_INACTIVE' with no attribution. A CAPABILITY line can arrive at any time (mode can flip both ways; retries PID mode every 30 s). com.apple.CoreSpeech is excluded; exclude our own pid in Rust. Heartbeat reconcile every 5 s.",
+      "stderr_protocol_summary": "Plain-text diagnostics; ignore.",
+      "permission": "none",
+      "stop": "SIGTERM"
+    },
+    {
+      "name": "sherpa-onnx-online-ws",
+      "role": "sherpa-onnx 1.13.8 online (streaming) WebSocket ASR server running the Orukeet v0.1.0 int8 transducer",
+      "source_path_on_mac": "resources/bin/sherpa-onnx-online-ws-darwin-arm64",
+      "runtime_dependency": "resources/bin/libonnxruntime.dylib (symlink) and resources/bin/libonnxruntime.1.28.2.dylib (arm64 ORT 1.28.2) must sit in the same directory as the executable; copy with cp -L or recreate the symlink; codesign --force --sign - in dev",
+      "upstream": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-universal2-shared-no-tts.tar.bz2 (sherpa-onnx-online-websocket-server) + https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-osx-arm64-1.28.2.zip",
+      "argv_template": [
+        "sherpa-onnx-online-ws",
+        "--tokens=<models_dir>/orukeet-v0.1.0/tokens.txt",
+        "--encoder=<models_dir>/orukeet-v0.1.0/encoder.int8.onnx",
+        "--decoder=<models_dir>/orukeet-v0.1.0/decoder.int8.onnx",
+        "--joiner=<models_dir>/orukeet-v0.1.0/joiner.int8.onnx",
+        "--port=<first free port in 6006..6029>",
+        "--num-threads=<3 on 8-core, 4 on 10+ core; 2*num_threads <= cores>",
+        "--num-work-threads=2",
+        "--loop-interval-ms=2",
+        "--end-tail-padding=0.6",
+        "--warm-up=0"
+      ],
+      "stdin": "none (ignored)",
+      "stdout_protocol_summary": "Log output only; not used. Readiness is on stderr: a line containing 'Listening on:' (60 s timeout). Payload goes over WebSocket ws://127.0.0.1:<port>: one connection per audio source; client sends binary frames of float32 little-endian mono 16 kHz samples (any length; 0.5 s = 32000 bytes typical) and the text frame 'Done' at the end; server sends text JSON {text,tokens,timestamps,ys_probs,lm_probs,context_scores,segment,start_time,is_final} per decode tick for the current segment (is_final=true at an endpoint, then segment+1 resets) and the text 'Done!' when drained after Done. Accumulate by segment number; each is_final is a transcript.jsonl segment boundary (offset_ms = source_start_ms + start_time*1000). Finish: send Done, 10 s idle timer re-armed by every message, mark truncated on expiry.",
+      "stderr_protocol_summary": "Free text; readiness = first line containing 'Listening on:'.",
+      "permission": "none",
+      "stop": "SIGTERM, wait 5 s, SIGKILL; respawn lazily on next use if exited; warm up with 1 s of zeros after start"
+    },
+    {
+      "name": "sherpa-onnx-diarize",
+      "role": "sherpa-onnx 1.13.8 offline speaker diarization (pyannote segmentation 3.0 + 3D-Speaker CAM++), run once at meeting end",
+      "source_path_on_mac": "resources/bin/sherpa-onnx-diarize-darwin-arm64",
+      "runtime_dependency": "same libonnxruntime.dylib as sherpa-onnx-online-ws, same directory",
+      "models_on_mac": [
+        "resources/bin/diarization-models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx",
+        "resources/bin/diarization-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+        "resources/bin/diarization-models/silero_vad.onnx (not used by this CLI; for the live VAD)"
+      ],
+      "argv_template": [
+        "sherpa-onnx-diarize",
+        "--segmentation.pyannote-model=<models_dir>/diarization/sherpa-onnx-pyannote-segmentation-3-0/model.onnx",
+        "--embedding.model=<models_dir>/diarization/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+        "--clustering.num-clusters=-1",
+        "--clustering.cluster-threshold=0.55",
+        "--min-duration-on=0.2",
+        "--min-duration-off=0.5",
+        "<path to 16 kHz mono PCM16 WAV of the system-audio buffer>"
+      ],
+      "stdin": "none",
+      "stdout_protocol_summary": "One line per segment: '<start> -- <end> speaker_NN' with seconds to three decimals, in time order, speakers from speaker_00. Parse with ^(\\d+\\.?\\d*)\\s+--\\s+(\\d+\\.?\\d*)\\s+(speaker_\\d+)$ and ignore other lines. Exit code != 0 -> treat as empty result, not an error. Progress goes to stderr.",
+      "stderr_protocol_summary": "Progress and errors; log the last 500 bytes on non-zero exit.",
+      "permission": "none",
+      "stop": "Timeout max(60 min, f(duration)); SIGTERM then SIGKILL on timeout or abort"
+    }
+  ]
+}

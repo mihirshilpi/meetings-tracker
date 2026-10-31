@@ -1,0 +1,328 @@
+/* First-run onboarding (UI-SPEC §2.10): 560×440, Setup-Assistant layout.
+   Header (tile, title, body) is centred and starts at a fixed offset so titles
+   line up from page to page; the footer is pinned to the bottom. */
+
+.window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  background: var(--bg-window);
+  overflow: hidden;
+}
+
+/* Window drag strip under the traffic lights; also the top breathing room. */
+.dragStrip {
+  flex: none;
+  height: 28px;
+}
+
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 var(--s-10);
+  overflow: hidden;
+}
+
+/* ── Header ─────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  flex: none;
+  padding-top: var(--s-3);
+}
+
+.tile {
+  --tile: var(--accent);
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* White glyph on a tinted square, as IconTile draws it. */
+  color: #fff;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tile) 84%, #fff), var(--tile));
+  box-shadow:
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.10),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.35),
+    0 1px 2px rgba(0, 0, 0, 0.12);
+  flex: none;
+}
+
+.title {
+  font: var(--type-title);
+  color: var(--label-primary);
+  margin-top: var(--s-4);
+  max-width: 420px;
+  outline: none;
+}
+.title:focus-visible { box-shadow: none; }
+
+.body {
+  font: var(--type-body);
+  color: var(--label-secondary);
+  margin-top: 6px;
+  max-width: 400px;
+  text-wrap: balance;
+}
+
+/* ── Content below the header ───────────────────────────── */
+
+.content {
+  width: 100%;
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: var(--s-6);
+  gap: var(--s-2);
+  min-height: 0;
+}
+
+.group {
+  width: 100%;
+}
+
+.footnote {
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  text-align: center;
+  max-width: 400px;
+  margin-top: var(--s-1);
+  text-wrap: balance;
+}
+
+.errorNote {
+  color: var(--accent-orange);
+}
+
+/* ── Welcome ────────────────────────────────────────────── */
+
+.welcome {
+  justify-content: flex-start;
+}
+.appIcon {
+  width: 160px;
+  height: 160px;
+  margin-top: var(--s-1);
+  flex: none;
+}
+.welcomeTitle {
+  margin-top: var(--s-2);
+}
+.welcomeBody {
+  margin-top: var(--s-3);
+}
+
+/* ── Permission rows ────────────────────────────────────── */
+
+.rowLabel {
+  font: var(--type-body);
+}
+
+.statusSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 28px;
+}
+
+.granted {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: var(--type-body);
+  color: var(--label-primary);
+  white-space: nowrap;
+}
+.check {
+  color: var(--accent-green);
+  flex: none;
+}
+.checkPath {
+  stroke-dasharray: 14;
+  stroke-dashoffset: 14;
+  animation: onb-check 320ms ease-out forwards;
+}
+@keyframes onb-check {
+  to { stroke-dashoffset: 0; }
+}
+
+.relaunch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+  white-space: nowrap;
+}
+.relaunchText {
+  font: var(--type-body);
+  color: var(--label-secondary);
+}
+
+.installed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.installedMeta {
+  font: var(--type-body);
+  color: var(--label-secondary);
+  white-space: nowrap;
+}
+
+.progress {
+  width: 100%;
+}
+
+/* ── Done page: test recording ─────────────────────────── */
+
+.testAction {
+  margin-top: var(--s-1);
+}
+
+.contentTight {
+  margin-top: var(--s-3);
+}
+
+.transcript {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  text-align: left;
+  text-wrap: auto;
+}
+
+.testStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  align-self: center;
+}
+.recDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-red);
+  flex: none;
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 128px;
+  overflow-y: auto;
+  padding: var(--s-3) var(--s-4);
+  background: var(--bg-content);
+  border-radius: var(--r-group);
+  box-shadow: var(--hairline);
+}
+.line {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  gap: var(--s-2);
+  align-items: baseline;
+}
+.speaker {
+  font: var(--type-caption-strong);
+  color: var(--speaker-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.text {
+  font: var(--type-body-reading);
+  color: var(--label-primary);
+}
+.partial {
+  color: var(--label-tertiary);
+}
+.caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--speaker-0);
+  animation: mt-caret 1060ms step-end infinite;
+}
+.listening {
+  font: var(--type-body-reading);
+  color: var(--label-tertiary);
+}
+
+.afterTest {
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  text-align: center;
+  margin-top: 2px;
+}
+
+/* ── Footer ─────────────────────────────────────────────── */
+
+.footer {
+  flex: none;
+  position: relative;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--s-5) var(--s-2);
+}
+.footerSide {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 170px;
+}
+.footerRight {
+  justify-content: flex-end;
+}
+.skip {
+  font: var(--type-caption) !important;
+  height: 28px !important;
+}
+
+.continueWrap {
+  display: inline-flex;
+}
+
+.dots {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, calc(-50% - 4px));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dot {
+  height: 6px;
+  width: 6px;
+  border-radius: 3px;
+  background: var(--fill-primary);
+  flex: none;
+}
+.dotActive {
+  background: var(--accent);
+}

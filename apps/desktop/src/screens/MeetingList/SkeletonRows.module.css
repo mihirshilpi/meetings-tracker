@@ -1,0 +1,13 @@
+.row {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: var(--h-list-row);
+  margin: 0 var(--s-2);
+  padding: 0 10px;
+}
+.line { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.lineTitle { height: 16px; }
+.lineCaption { height: 14px; }
+.block { display: block; background: var(--fill-quaternary); border-radius: 3px; }

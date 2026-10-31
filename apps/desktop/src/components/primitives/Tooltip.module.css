@@ -1,0 +1,12 @@
+.tip {
+  position: fixed;
+  z-index: 2000;
+  pointer-events: none;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: var(--bg-window);
+  color: var(--label-primary);
+  font: var(--type-caption);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.18), 0 0 0 0.5px var(--separator);
+  white-space: nowrap;
+}

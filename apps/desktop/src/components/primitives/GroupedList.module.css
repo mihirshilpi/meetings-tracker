@@ -1,0 +1,10 @@
+.section { display: flex; flex-direction: column; gap: 6px; }
+.caption { font: var(--type-caption); color: var(--label-secondary); padding: 0 var(--s-1); }
+.group {
+  background: var(--bg-group-cell);
+  border-radius: var(--r-group);
+  box-shadow: var(--hairline);
+  overflow: hidden;
+}
+.footnote { font: var(--type-caption); color: var(--label-secondary); padding: 0 var(--s-1); margin-top: 2px; }
+.highlight { box-shadow: 0 0 0 2px var(--accent-orange); }

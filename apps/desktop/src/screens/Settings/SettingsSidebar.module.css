@@ -1,0 +1,40 @@
+/* The settings window has no vibrancy behind it (UI-SPEC §1), so the material
+   paints its colour without a backdrop blur (which only smears the window edge). */
+nav.sidebar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.sidebar {
+  width: 180px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  box-shadow: inset -0.5px 0 0 var(--separator);
+  color: var(--label-primary);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  outline: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  height: var(--h-sidebar-row);
+  padding: 0 var(--s-2);
+  border-radius: var(--r-control);
+  font: var(--type-body);
+  color: var(--label-primary);
+  text-align: left;
+  transition: var(--t-hover);
+}
+.row:hover:not(.selected) { background: var(--fill-quaternary); }
+.selected { background: var(--fill-selected-inactive); color: var(--label-primary); }
+.selected.key { background: var(--fill-selected); color: var(--accent-text); }
+.label { flex: 1; min-width: 0; }

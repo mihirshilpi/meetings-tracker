@@ -1,0 +1,12 @@
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  color: #fff;
+  font: var(--type-caption-strong);
+  letter-spacing: 0.01em;
+  flex: none;
+  text-transform: uppercase;
+}
+.s20 { width: 20px; height: 20px; font-size: 9px; }
+.s32 { width: 32px; height: 32px; font-size: 13px; }
+.unnamed { background: var(--fill-primary); color: var(--label-secondary); }

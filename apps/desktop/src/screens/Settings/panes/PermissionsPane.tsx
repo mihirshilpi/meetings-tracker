@@ -1,0 +1,73 @@
+/**
+ * Permissions: Microphone, Screen Recording, Accessibility. Re-polled every
+ * 2 s while visible and on window focus. "Granted ✓" or "Off" — never
+ * "Denied" (UI-SPEC §0, §2.9).
+ */
+import { useEffect } from "react";
+import { Badge, Button, GroupedList, IconTile, Row, type TileTint } from "../../../components/primitives";
+import type { IconName } from "../../../icons";
+import { openPrivacyPane, relaunch, type PermissionKind } from "../../../ipc";
+import { useAppActions, useAppStore } from "../../../state";
+import { FootnoteAction } from "../controls";
+
+const rows: readonly { kind: PermissionKind; label: string; consequence: string; icon: IconName; tint: TileTint }[] = [
+  { kind: "microphone", label: "Microphone", consequence: "Your voice", icon: "mic", tint: "orange" },
+  { kind: "screen", label: "Screen Recording", consequence: "Others' audio and snapshots", icon: "rectangle.inset.filled.and.person.filled", tint: "indigo" },
+  { kind: "accessibility", label: "Accessibility", consequence: "Speaker names", icon: "accessibility", tint: "blue" },
+];
+
+export function PermissionsPane() {
+  const permissions = useAppStore((s) => s.permissions);
+  const actions = useAppActions();
+
+  useEffect(() => {
+    void actions.refreshPermissions();
+    const t = setInterval(() => void actions.refreshPermissions(), 2000);
+    const onFocus = () => void actions.refreshPermissions();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [actions]);
+
+  if (!permissions) return null;
+  const needsRelaunch = permissions.screen_needs_relaunch;
+
+  return (
+    <GroupedList
+      footnote={
+        <>
+          macOS asks once. If you turned one off, open System Settings › Privacy &amp; Security and turn on Meetings Tracker.
+          {needsRelaunch ? (
+            <FootnoteAction text="Screen Recording may need Meetings Tracker to relaunch.">
+              <Button onClick={() => void relaunch()}>Relaunch</Button>
+            </FootnoteAction>
+          ) : null}
+        </>
+      }
+    >
+      {rows.map((r) => {
+        const granted = permissions[r.kind];
+        return (
+          <Row
+            key={r.kind}
+            leading={<IconTile name={r.icon} tint={r.tint} />}
+            label={r.label}
+            description={r.consequence}
+            control={
+              granted ? (
+                <Badge kind="granted">Granted</Badge>
+              ) : (
+                <>
+                  <Badge kind="off">Off</Badge>
+                  <Button onClick={() => void openPrivacyPane(r.kind)}>Open System Settings</Button>
+                </>
+              )
+            }
+          />
+        );
+      })}
+    </GroupedList>
+  );
+}

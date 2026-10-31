@@ -1,0 +1,29 @@
+[package]
+name = "mt-transcribe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mt-core.workspace = true
+mt-capture.workspace = true           # supervisor only (section 1.3 dependency note)
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-tungstenite.workspace = true
+futures.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+camino.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+hound.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions = "1"

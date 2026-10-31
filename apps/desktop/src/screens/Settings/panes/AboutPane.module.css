@@ -1,0 +1,10 @@
+.hero {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-1) var(--s-1) 0;
+}
+.text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.name { font: var(--type-title); color: var(--label-primary); }
+.version { font: var(--type-caption); color: var(--label-secondary); }
+.body { font: var(--type-body); color: var(--label-secondary); margin-top: var(--s-1); }

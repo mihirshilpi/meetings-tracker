@@ -1,0 +1,9 @@
+.tile {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px;
+  border-radius: 5px;
+  color: #fff;
+  flex: none;
+  box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.08);
+}
+.large { width: 32px; height: 32px; border-radius: 8px; }

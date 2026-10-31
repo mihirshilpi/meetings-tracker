@@ -1,0 +1,16 @@
+.badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  height: 16px; padding: 0 6px;
+  border-radius: var(--r-control);
+  background: var(--fill-secondary);
+  color: var(--label-secondary);
+  font: var(--type-caption);
+  white-space: nowrap;
+  flex: none;
+}
+.status { background: transparent; padding: 0; height: auto; gap: 4px; }
+.granted { color: var(--label-primary); }
+.granted .icon { color: var(--accent-green); }
+.off { color: var(--label-secondary); }
+.warning .icon { color: var(--accent-orange); }
+.icon { display: inline-flex; --icon-inverse: var(--bg-group-cell); }

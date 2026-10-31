@@ -1,0 +1,21 @@
+.wrap { display: inline-flex; align-items: center; gap: var(--s-2); min-width: 160px; }
+.caption { font: var(--type-caption); color: var(--label-secondary); white-space: nowrap; }
+.track { position: relative; flex: 1; height: 20px; display: flex; align-items: center; }
+.rail { position: absolute; left: 0; right: 0; height: 4px; border-radius: 2px; background: var(--fill-primary); }
+.fill { position: absolute; left: 0; height: 4px; border-radius: 2px; background: var(--accent); }
+.ticks { position: absolute; left: 0; right: 0; top: 14px; height: 4px; }
+.tick { position: absolute; width: 1px; height: 4px; background: var(--label-tertiary); transform: translateX(-0.5px); }
+.input {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: default;
+}
+.knob {
+  position: absolute;
+  top: 0;
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.25), 0 0 0 0.5px rgba(0,0,0,0.08);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.input:focus-visible ~ .knob { box-shadow: var(--focus-ring), 0 1px 3px rgba(0,0,0,0.25); }

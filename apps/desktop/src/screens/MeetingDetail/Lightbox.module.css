@@ -1,0 +1,60 @@
+/* Quick Look style overlay (UI-SPEC §2.6): backdrop --bg-content at 92 %, no blur. */
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: color-mix(in srgb, var(--bg-content) 92%, transparent);
+  color: var(--label-primary);
+  outline: none;
+}
+.top {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--s-4) 0 var(--s-3);
+}
+.topRight { display: flex; align-items: center; gap: var(--s-2); }
+.count { font: var(--type-body); color: var(--label-secondary); font-variant-numeric: tabular-nums; }
+.saved { font: var(--type-body); color: var(--label-secondary); display: grid; }
+.saved > * { grid-area: 1 / 1; }
+
+.stage {
+  position: absolute;
+  top: 48px; left: 48px; right: 48px; bottom: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.stage.zoomed { overflow: auto; display: block; cursor: zoom-out; }
+.imgWrap { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.img {
+  position: absolute;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border-radius: var(--r-group);
+  box-shadow: var(--shadow-popover);
+  cursor: zoom-in;
+  background: var(--fill-quaternary);
+}
+.zoomed .img { position: static; max-width: none; max-height: none; border-radius: 0; box-shadow: none; cursor: zoom-out; margin: auto; display: block; }
+
+.captions {
+  position: absolute;
+  left: 48px; right: 48px; bottom: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+.title { font: var(--type-body); color: var(--label-secondary); }
+.quote { font: var(--type-body); color: var(--label-primary); max-width: 68ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.arrow { position: absolute; top: 50%; transform: translateY(-50%); }
+.arrowLeft { left: 12px; }
+.arrowRight { right: 12px; }

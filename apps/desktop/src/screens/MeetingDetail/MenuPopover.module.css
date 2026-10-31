@@ -1,0 +1,27 @@
+.menu {
+  padding: 5px;
+  outline: none;
+  display: flex;
+  flex-direction: column;
+}
+.itemWrap { display: contents; }
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  height: 22px;
+  padding: 0 var(--s-2) 0 var(--s-3);
+  border-radius: 5px;
+  font: var(--type-body);
+  color: var(--label-primary);
+  width: 100%;
+  transition: var(--t-hover);
+}
+.item:disabled { color: var(--label-tertiary); }
+.active { background: var(--accent); color: var(--accent-text); }
+.active .shortcut { color: var(--accent-text); opacity: 0.8; }
+.destructive { color: var(--accent-red); }
+.active.destructive { color: var(--accent-text); }
+.shortcut { font: var(--type-body); color: var(--label-secondary); font-variant-numeric: tabular-nums; flex: none; }
+.separator { height: 0.5px; background: var(--separator); margin: 5px var(--s-2); }

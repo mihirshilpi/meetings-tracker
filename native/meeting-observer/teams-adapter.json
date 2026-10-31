@@ -1,0 +1,18 @@
+{
+  "version": "2026-10-31",
+  "bundle_prefixes": ["com.microsoft.teams"],
+  "owner_name_contains": ["teams"],
+  "title_suffix": " | Microsoft Teams",
+  "main_title": "Microsoft Teams",
+  "main_prefixes": ["Chat", "Calendar", "Activity", "Calls", "OneDrive", "Teams NRC", "Viva", "Engage", "Copilot", "Apps"],
+  "compact_titles": ["Microsoft Teams Call in progress"],
+  "toolbar": { "min_layer": 1, "max_height": 120, "min_width": 200 },
+  "call_window_min": { "w": 320, "h": 240 },
+  "tile_roles": ["AXMenuItem", "AXGroup", "AXButton"],
+  "state_suffixes": ["muted", "unmuted", "speaking", "not speaking", "Context menu", "pinned", "spotlighted"],
+  "role_suffixes": ["Organizer", "Presenter", "Attendee"],
+  "gallery_markers": ["Gallery", "Participants", "video"],
+  "roster_markers": ["Attendees", "In this meeting"],
+  "self_markers": ["(You)"],
+  "control_labels": { "leave": ["Hang up", "Leave"], "mute": ["Mute microphone", "Unmute microphone"] }
+}

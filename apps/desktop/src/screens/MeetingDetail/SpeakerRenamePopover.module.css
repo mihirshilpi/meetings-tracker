@@ -1,0 +1,24 @@
+.popover { display: flex; flex-direction: column; gap: var(--s-2); }
+.caption { font: var(--type-caption); color: var(--label-secondary); }
+.suggestions { display: flex; flex-direction: column; gap: 1px; margin: 0 calc(-1 * var(--s-1)); }
+.suggestion {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 24px;
+  padding: 0 var(--s-1);
+  border-radius: var(--r-control);
+  font: var(--type-body);
+  color: var(--label-primary);
+  width: 100%;
+  transition: var(--t-hover);
+}
+.suggestion:hover { background: var(--fill-quaternary); }
+.suggestionName { flex: 1; min-width: 0; text-align: left; }
+.origin { font: var(--type-caption); color: var(--label-secondary); flex: none; }
+.none { font: var(--type-caption); color: var(--label-tertiary); padding: 2px 0; }
+.hairline { height: 0.5px; background: var(--separator); margin: 2px calc(-1 * var(--s-3)); }
+.scope { display: flex; flex-direction: column; gap: 2px; }
+.detail { font: var(--type-caption); color: var(--label-secondary); padding-left: 20px; }
+.merge { font: var(--type-caption); color: var(--label-secondary); }
+.buttons { display: flex; justify-content: flex-end; gap: var(--s-2); margin-top: var(--s-1); }

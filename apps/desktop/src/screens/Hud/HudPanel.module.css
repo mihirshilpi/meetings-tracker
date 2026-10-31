@@ -1,0 +1,156 @@
+/* HUD panel — UI-SPEC §2.7. 360×76, --material-hud, --r-hud, 12 px inset,
+   32 px leading slot, 13 px semibold title, 11 px secondary body, two lines max. */
+
+.panel {
+  position: relative;
+  width: 360px;
+  height: 76px;
+  flex: none;
+}
+
+.material {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-hud);
+  overflow: hidden;
+}
+
+/* Hover reveals the ✕ at top-left (16 px disc inside a 24 px hit target). */
+.close {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+  color: #fff;
+}
+.hovered .close,
+.close:focus-visible { opacity: 1; }
+.closeDisc {
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.22);
+  box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.14);
+  transition: var(--t-hover);
+}
+.close:hover .closeDisc { background: rgba(255,255,255,0.32); }
+.close:active .closeDisc { background: rgba(255,255,255,0.40); }
+
+/* Content: absolutely positioned so crossfading variants stack in the same box. */
+.content {
+  position: absolute;
+  inset: var(--s-3);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.leading {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.appIcon { width: 32px; height: 32px; }
+.symbol { display: flex; }
+.orange { color: var(--accent-orange); }
+.green { color: var(--accent-green); }
+
+.text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.title {
+  display: block;
+  font: var(--type-body-strong);
+  color: #fff;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.line {
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Problem / Blocked (UI-SPEC §2.7 A′/D): the action is an 11 px plain button floated right
+   after the body text, so it sits at the end of the last line when there is room and drops
+   to its own line otherwise (then the block runs 3 px into the inset on each side rather
+   than clipping the control). Its margin box is one caption line tall; negative vertical
+   margins keep a 24 px hit target without pushing the text. */
+.body {
+  display: flow-root;
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  max-height: 42px;
+  overflow: clip;
+  overflow-wrap: anywhere;
+}
+.hud .floatButton {
+  float: right;
+  height: 24px;
+  min-height: 24px;
+  margin: -5px 0 -5px var(--s-3);
+  padding: 5px 0;
+  font: 500 11px/14px var(--font-ui);
+  color: rgba(255,255,255,0.85);
+}
+.hud .floatButton:hover { text-decoration: none; color: #fff; }
+
+/* Right-hand column: a 28 px push button and, below it, an 11 px plain button. */
+.trailing {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+}
+.hud .plainButton {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 0 0 var(--s-1);
+  font: 500 11px/14px var(--font-ui);
+  color: rgba(255,255,255,0.85);
+}
+.hud .plainButton:hover { text-decoration: none; color: #fff; }
+.hud .pushButton { flex: none; }
+
+/* ── Preview harness only (?variant=): wallpaper behind the panel so blur and shadow read. ── */
+.stage {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(60% 80% at 20% 15%, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0) 60%),
+    radial-gradient(50% 60% at 85% 85%, rgba(255,190,140,0.55) 0%, rgba(255,190,140,0) 65%),
+    radial-gradient(45% 55% at 70% 20%, rgba(190,160,255,0.55) 0%, rgba(190,160,255,0) 65%),
+    linear-gradient(135deg, #cfe0f4 0%, #e6d8f0 50%, #f5dccd 100%);
+}
+:root[data-theme="dark"] .stage {
+  background:
+    radial-gradient(60% 80% at 20% 15%, rgba(120,150,255,0.35) 0%, rgba(120,150,255,0) 60%),
+    radial-gradient(50% 60% at 85% 85%, rgba(255,120,90,0.30) 0%, rgba(255,120,90,0) 65%),
+    radial-gradient(45% 55% at 70% 20%, rgba(170,110,255,0.30) 0%, rgba(170,110,255,0) 65%),
+    linear-gradient(135deg, #16213f 0%, #2b1b45 50%, #0f2b3d 100%);
+}
+.stageBare { background: none; }

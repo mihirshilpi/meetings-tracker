@@ -1,0 +1,39 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: var(--h-pill);
+  padding: 0 var(--s-2) 0 var(--s-3);
+  color: #fff;
+  white-space: nowrap;
+}
+.dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--accent-red);
+  flex: none;
+}
+.rec { font: var(--type-caption-strong); letter-spacing: 0.04em; color: rgba(255,255,255,0.92); }
+.timer { font: var(--type-timer); color: #fff; min-width: 40px; }
+.grace { font: var(--type-caption); color: rgba(255,255,255,0.7); }
+.keep { color: #fff !important; font: var(--type-caption-strong) !important; }
+.stop { color: #fff !important; gap: 5px; }
+.stop:hover { text-decoration: none !important; background: rgba(255,255,255,0.12); border-radius: var(--r-control); }
+
+.waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  width: 120px;
+  height: 20px;
+  flex: none;
+}
+.bar {
+  flex: 1;
+  height: 100%;
+  border-radius: 1px;
+  background: rgba(255,255,255,0.85);
+  transform: scaleY(0.08);
+  transform-origin: center;
+  will-change: transform;
+}

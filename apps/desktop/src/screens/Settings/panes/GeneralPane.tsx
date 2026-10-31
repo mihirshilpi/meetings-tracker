@@ -1,0 +1,108 @@
+/**
+ * General: what happens when a Teams call starts, the record shortcut, the
+ * menu bar timer and launch at login. Every control writes through
+ * `set_settings`; the store reflects `settings://changed`.
+ */
+import { useEffect, useState } from "react";
+import { Button, GroupedList, Kbd, PopUpButton, Row, Toggle, VisuallyHidden } from "../../../components/primitives";
+import type { Settings } from "../../../ipc";
+import { useAppActions, useAppStore } from "../../../state";
+import { keycapClass, listeningClass } from "../lib";
+
+const onCallOptions = [
+  { value: "ask", label: "Ask" },
+  { value: "always", label: "Always record" },
+  { value: "never", label: "Never" },
+] as const satisfies readonly { value: Settings["on_call"]; label: string }[];
+
+/** Maps a DOM `code` to a Tauri accelerator key token; null for keys that cannot be bound. */
+function keyToken(code: string): string | null {
+  const letter = /^Key([A-Z])$/.exec(code);
+  if (letter) return letter[1] as string;
+  const digit = /^Digit(\d)$/.exec(code);
+  if (digit) return digit[1] as string;
+  const fn = /^F(\d{1,2})$/.exec(code);
+  if (fn) return `F${fn[1]}`;
+  if (code === "Space") return "Space";
+  return null;
+}
+
+function modifiersOf(e: KeyboardEvent): string[] {
+  const m: string[] = [];
+  if (e.ctrlKey) m.push("Control");
+  if (e.altKey) m.push("Alt");
+  if (e.shiftKey) m.push("Shift");
+  if (e.metaKey) m.push("Super");
+  return m;
+}
+
+/** "⌃⌥⌘R  [ Change ]": Change listens for the next chord; Esc cancels. */
+function ShortcutRecorder({ value, onChange }: { value: string; onChange: (accelerator: string) => void }) {
+  const [listening, setListening] = useState(false);
+  const [held, setHeld] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!listening) return;
+    const onDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setListening(false);
+        return;
+      }
+      const mods = modifiersOf(e);
+      setHeld(mods);
+      const key = keyToken(e.code);
+      if (!key) return;
+      if (!(e.ctrlKey || e.altKey || e.metaKey)) return; // a global chord needs a real modifier
+      onChange([...mods, key].join("+"));
+      setListening(false);
+    };
+    const onUp = (e: KeyboardEvent) => setHeld(modifiersOf(e));
+    const onBlur = () => setListening(false);
+    window.addEventListener("keydown", onDown, true);
+    window.addEventListener("keyup", onUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown, true);
+      window.removeEventListener("keyup", onUp, true);
+      window.removeEventListener("blur", onBlur);
+      setHeld([]);
+    };
+  }, [listening, onChange]);
+
+  const shown = listening && held.length ? held.join("+") : value;
+  return (
+    <>
+      <span className={[keycapClass, listening ? listeningClass : ""].join(" ")}>
+        <Kbd keys={shown} boxed />
+      </span>
+      <Button onClick={() => setListening((v) => !v)} aria-pressed={listening}>
+        {listening ? "Cancel" : "Change"}
+      </Button>
+      {listening ? <VisuallyHidden role="status">Press the new shortcut. Escape cancels.</VisuallyHidden> : null}
+    </>
+  );
+}
+
+export function GeneralPane() {
+  const settings = useAppStore((s) => s.settings);
+  const actions = useAppActions();
+  if (!settings) return null;
+  const update = (patch: Partial<Settings>) => void actions.updateSettings(patch);
+
+  return (
+    <GroupedList footnote="Ask shows a prompt you can ignore. Always record starts as soon as a call connects. Never only shows a dot in the menu bar.">
+      <Row
+        label="When a Teams call starts"
+        control={<PopUpButton label="When a Teams call starts" value={settings.on_call} options={onCallOptions} onChange={(on_call) => update({ on_call })} />}
+      />
+      <Row label="Record shortcut" control={<ShortcutRecorder value={settings.record_shortcut} onChange={(record_shortcut) => update({ record_shortcut })} />} />
+      <Row
+        label="Show timer in menu bar"
+        control={<Toggle label="Show timer in menu bar" checked={settings.show_menu_bar_timer} onChange={(show_menu_bar_timer) => update({ show_menu_bar_timer })} />}
+      />
+      <Row label="Launch at login" control={<Toggle label="Launch at login" checked={settings.launch_at_login} onChange={(launch_at_login) => update({ launch_at_login })} />} />
+    </GroupedList>
+  );
+}

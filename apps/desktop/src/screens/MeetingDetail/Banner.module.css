@@ -1,0 +1,14 @@
+.slot { overflow: hidden; flex: none; padding: 0 var(--s-4); }
+.banner {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: var(--h-banner);
+  padding: 0 var(--s-2) 0 var(--s-3);
+  margin-bottom: var(--s-2);
+  border-radius: var(--r-banner);
+  background: var(--fill-tertiary);
+  font: var(--type-body);
+  color: var(--label-primary);
+}
+.text { flex: 1; }

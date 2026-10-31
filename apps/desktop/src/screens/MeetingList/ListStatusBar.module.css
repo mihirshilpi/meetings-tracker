@@ -1,0 +1,18 @@
+.bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--h-section-header);
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  background: var(--bg-content);
+}
+.bar::before {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 0.5px;
+  background: var(--separator);
+}

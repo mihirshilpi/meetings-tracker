@@ -1,0 +1,14 @@
+.kbd {
+  display: inline-flex; align-items: center; gap: 1px;
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.boxed {
+  padding: 0 4px; height: 16px;
+  border-radius: 3px;
+  background: var(--fill-tertiary);
+  box-shadow: var(--hairline);
+  color: var(--label-primary);
+}

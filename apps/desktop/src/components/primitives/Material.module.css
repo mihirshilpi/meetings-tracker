@@ -1,0 +1,43 @@
+.material { position: relative; }
+.sidebar {
+  background: var(--material-sidebar);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+}
+.popover {
+  background: var(--material-popover);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  border-radius: var(--r-group);
+  box-shadow: var(--shadow-popover);
+}
+.hud {
+  background: var(--material-hud);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  border-radius: var(--r-hud);
+  box-shadow: var(--shadow-hud);
+  color: #fff;
+  color-scheme: dark;
+  --label-primary: rgba(255,255,255,0.92);
+  --label-secondary: rgba(255,255,255,0.6);
+  --label-tertiary: rgba(255,255,255,0.35);
+  --fill-tertiary: rgba(255,255,255,0.08);
+  --fill-quaternary: rgba(255,255,255,0.05);
+  --separator: rgba(255,255,255,0.12);
+}
+.pill {
+  background: var(--material-hud);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-hud);
+  color: #fff;
+  color-scheme: dark;
+  --label-primary: rgba(255,255,255,0.92);
+  --label-secondary: rgba(255,255,255,0.6);
+}
+/* Reduce Transparency: the HUD, popovers and pill gain a 0.5 px border (UI-SPEC §5). */
+:root[data-reduce-transparency="true"] .popover,
+:root[data-reduce-transparency="true"] .hud,
+:root[data-reduce-transparency="true"] .pill { box-shadow: var(--shadow-popover), 0 0 0 0.5px var(--separator); }

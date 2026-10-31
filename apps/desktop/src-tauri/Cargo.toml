@@ -1,0 +1,72 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Meetings Tracker"
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "mt-doctor"
+path = "src/bin/mt_doctor.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-global-shortcut",
+           "dep:tauri-plugin-autostart", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-clipboard-manager",
+           "dep:tauri-plugin-notification", "dep:tauri-plugin-os", "dep:tauri-nspanel", "dep:window-vibrancy"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+mt-core.workspace = true
+mt-capture.workspace = true
+mt-transcribe.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+camino.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+fs2.workspace = true
+urlencoding = "2"
+tauri = { workspace = true, optional = true }
+tauri-plugin-single-instance = { workspace = true, optional = true }
+tauri-plugin-deep-link = { workspace = true, optional = true }
+tauri-plugin-global-shortcut = { workspace = true, optional = true }
+tauri-plugin-autostart = { workspace = true, optional = true }
+tauri-plugin-opener = { workspace = true, optional = true }
+tauri-plugin-dialog = { workspace = true, optional = true }
+tauri-plugin-clipboard-manager = { workspace = true, optional = true }
+tauri-plugin-notification = { workspace = true, optional = true }
+tauri-plugin-os = { workspace = true, optional = true }
+window-vibrancy = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mt-capture = { workspace = true, features = ["cpal-mic"] }
+# tauri-nspanel only compiles against AppKit, so it is a macOS-only optional dependency of the `desktop` feature
+# (Appendix A listed it in the platform-independent table, which does not build on Linux).
+tauri-nspanel = { workspace = true, optional = true }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSURL", "NSNotification", "NSDictionary"] }
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSAlert", "NSApplication", "NSWindow", "NSScreen", "NSColor", "NSRunningApplication"] }
+objc2-av-foundation = { version = "0.3", features = ["AVCaptureDevice", "AVMediaFormat"] }
+objc2-core-graphics = { version = "0.3", features = ["CGWindow", "CGDisplayConfiguration"] }
+objc2-application-services = { version = "0.3", features = ["AXUIElement"] }
+objc2-core-foundation = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions = "1"
+mt-core = { workspace = true, features = ["test-util"] }

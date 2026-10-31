@@ -1,0 +1,481 @@
+/**
+ * IPC contract — UI-SPEC §10. Field names are snake_case exactly as the Rust
+ * side emits them. All times are ISO 8601 UTC strings or `offset_ms` integers
+ * relative to `started_at`. All ids are strings.
+ */
+
+/* ───────────────────────── 10.1 Shared types ───────────────────────── */
+
+export type SidebarScope = "all" | "today" | "week";
+export type PermissionKind = "microphone" | "screen" | "accessibility";
+export type ProcessingStage = "finalising" | "diarizing" | "indexing";
+
+export interface MeetingSummary {
+  id: string;
+  title: string | null;
+  app: "teams" | "manual";
+  started_at: string;
+  ended_at: string | null;
+  duration_ms: number;
+  participants: string[]; // display order, "Me" last
+  frame_count: number;
+  recovered: boolean;
+  unreadable: boolean;
+  processing: ProcessingStage | null;
+}
+
+export interface Speaker {
+  key: string;
+  name: string | null;
+  colour_index: number;
+  source: "ax" | "diarization" | "user" | "mic";
+  segment_count: number;
+  speech_ms: number;
+}
+
+export interface MeetingDetail extends MeetingSummary {
+  speakers: Speaker[];
+  folder_path: string;
+  has_audio: boolean;
+}
+
+export interface Segment {
+  id: string;
+  offset_ms: number;
+  duration_ms: number;
+  source: "mic" | "system";
+  speaker_key: string;
+  text: string;
+  final: true;
+}
+
+export interface Partial {
+  source: "mic" | "system";
+  speaker_key: string;
+  text: string;
+}
+
+export interface Frame {
+  index: number;
+  offset_ms: number;
+  path: string;
+  thumb_path: string;
+  window_title: string | null;
+  width: number;
+  height: number;
+}
+
+export interface DetectedCall {
+  call_id: string;
+  app: "teams";
+  title: string | null;
+  participant_count: number | null;
+  detected_at: string;
+  in_progress_at_launch: boolean;
+}
+
+export interface Levels {
+  mic: number; // 0..1
+  system: number; // 0..1
+  bars: number[]; // 0..1, bars.length === 24
+}
+
+export type ProblemCode =
+  | "screen_revoked"
+  | "mic_revoked"
+  | "audio_tap"
+  | "frames_sidecar"
+  | "disk_low"
+  | "disk_full"
+  | "model_missing"
+  | "diarization_failed"
+  | "ax_adapter";
+
+export type StreamKind = "system_audio" | "mic" | "snapshots" | "names";
+
+export interface Problem {
+  code: ProblemCode;
+  title: string;
+  body: string;
+  action: { label: string; command: string } | null;
+  affects: StreamKind[];
+}
+
+export interface Suggestion {
+  name: string;
+  origin: "this_call" | "recent";
+  meetings: number;
+}
+
+export interface SearchHit {
+  meeting_id: string;
+  offset_ms: number;
+  speaker: string;
+  snippet_html: string;
+  kind: "segment" | "title" | "frame";
+}
+
+export interface SearchGroup {
+  meeting: MeetingSummary;
+  hits: SearchHit[];
+  total: number;
+}
+
+export interface Appearance {
+  accent: string;
+  accent_text: string;
+  dark: boolean;
+  reduce_motion: boolean;
+  reduce_transparency: boolean;
+  increase_contrast: boolean;
+}
+
+/* ───────────────────────── 10.4 Settings object ───────────────────────── */
+
+export interface Settings {
+  on_call: "ask" | "always" | "never";
+  record_shortcut: string; // "Control+Alt+Super+R"
+  show_menu_bar_timer: boolean; // true
+  launch_at_login: boolean; // true
+  snapshots_enabled: boolean; // true
+  snapshot_interval_s: 2 | 5 | 10 | 30; // 5
+  snapshot_sensitivity: 1 | 2 | 3 | 4 | 5; // 3
+  read_speaker_names: boolean; // true
+  diarize: boolean; // true
+  engine: "orukeet" | "whisper"; // "orukeet"
+  keep_audio: boolean; // false
+  storage_location: string;
+  onboarding_complete: boolean;
+  accessibility_nudge_dismissed: boolean;
+}
+
+/* ───────────────────────── 10.2 Query results ───────────────────────── */
+
+export interface Streams {
+  mic: boolean;
+  system: boolean;
+  snapshots: boolean;
+  names: boolean;
+}
+
+export type RecordingPhase = "idle" | "detected" | "recording" | "grace" | "processing";
+
+export interface RecordingStateSnapshot {
+  state: RecordingPhase;
+  call?: DetectedCall;
+  meeting_id?: string;
+  started_at?: string;
+  grace_ends_at?: string;
+  streams: Streams;
+  problem?: Problem;
+}
+
+export interface ListMeetingsResult {
+  rows: MeetingSummary[];
+  count: number;
+  bytes: number;
+}
+
+export interface SearchResult {
+  groups: SearchGroup[];
+  meetings: number;
+  hits: number;
+}
+
+export interface Permissions {
+  microphone: boolean;
+  screen: boolean;
+  accessibility: boolean;
+  screen_needs_relaunch: boolean;
+}
+
+export type EngineId = Settings["engine"];
+
+export interface ModelInfo {
+  engine: EngineId;
+  name: string; // "Orukeet v0.1.0"
+  version: string;
+  bytes: number;
+  installed: boolean;
+  live: boolean; // transcribes while you talk
+  downloading: { bytes: number; total: number; eta_s: number | null } | null;
+}
+
+export interface ModelsInfo {
+  engines: ModelInfo[];
+  speaker_models_installed: boolean;
+  external: { path: string; bytes: number } | null;
+  active_engine: EngineId;
+}
+
+export interface StorageInfo {
+  location: string;
+  used_bytes: number;
+  free_bytes: number;
+  snapshots_bytes: number;
+  transcripts_bytes: number;
+  audio_bytes: number;
+}
+
+export interface McpConfig {
+  desktop_json: string;
+  code_command: string;
+  binary_path: string;
+  binary_present: boolean;
+}
+
+export interface McpCheck {
+  ok: boolean;
+  version?: string;
+  meetings?: number;
+  error?: string;
+}
+
+export interface UiState {
+  sidebar_collapsed: boolean;
+  sidebar_width: number;
+  list_width: number;
+  scope: SidebarScope;
+  selected_id: string | null;
+  scroll: Record<string, number>;
+}
+
+/**
+ * HUD panel variants (UI-SPEC §2.7) plus "grace": "Call ended · finishing in N s"
+ * with Keep Recording, shown during the stop grace (integration addition).
+ */
+export type HudVariant = "detected" | "blocked" | "recording" | "grace" | "saved" | "problem" | "newCall";
+
+export type HudAction = "primary" | "secondary" | "close";
+
+export type ExportKind = "markdown" | "copy_transcript" | "copy_for_claude" | "reveal";
+
+/** `get_app_info` (integration addition): replaces reading tauri.conf.json at build time. */
+export interface AppInfo {
+  name: string; // "Meetings Tracker"
+  version: string; // "0.1.0"
+  /** Build identifier shown after the version, e.g. a short commit; null when unknown. */
+  build: string | null;
+}
+
+/** Settings window panes, addressable by `open_settings { pane }`. */
+export type SettingsPaneId = "general" | "recording" | "transcription" | "storage" | "permissions" | "connect" | "about";
+
+/* ───────────────────────── 10.2 / 10.3 Command map ───────────────────────── */
+
+/** `Partial` above is the recogniser's unfinalised text (spec name); this is TS's utility under another name. */
+export type PartialOf<T> = { [K in keyof T]?: T[K] };
+
+/** Every `invoke` command: `args` and `result`. `void` args means no payload. */
+export interface Commands {
+  // Queries
+  list_meetings: { args: { scope: SidebarScope }; result: ListMeetingsResult };
+  get_meeting: { args: { id: string }; result: MeetingDetail };
+  get_transcript: { args: { id: string; from_ms?: number; to_ms?: number }; result: Segment[] };
+  get_frames: { args: { id: string }; result: Frame[] };
+  search: { args: { query: string; scope: SidebarScope | "all"; limit?: number }; result: SearchResult };
+  get_recording_state: { args: void; result: RecordingStateSnapshot };
+  get_recent_segments: { args: { id: string; limit: number }; result: Segment[] };
+  get_suggestions: { args: { meeting_id: string }; result: Suggestion[] };
+  get_settings: { args: void; result: Settings };
+  get_permissions: { args: void; result: Permissions };
+  get_models: { args: void; result: ModelsInfo };
+  get_storage: { args: void; result: StorageInfo };
+  get_mcp_config: { args: void; result: McpConfig };
+  check_mcp: { args: void; result: McpCheck };
+  get_appearance: { args: void; result: Appearance };
+  get_ui_state: { args: void; result: UiState };
+
+  // Commands
+  start_recording: { args: { call_id?: string }; result: void };
+  stop_recording: { args: void; result: void };
+  keep_recording: { args: void; result: void };
+  ignore_call: { args: { call_id: string }; result: void };
+  switch_recording: { args: { call_id: string }; result: void };
+  set_title: { args: { id: string; title: string | null }; result: void };
+  /** `segment_ids` (integration addition) renames one transcript group in one call; `segment_id` is the single-segment form. */
+  rename_speaker: { args: { id: string; speaker_key: string; name: string; segment_id?: string; segment_ids?: string[] }; result: void };
+  rerun_diarization: { args: { id: string }; result: void };
+  delete_meeting: { args: { id: string }; result: { deleted: boolean } };
+  export_markdown: { args: { id: string }; result: void };
+  copy_transcript: { args: { id: string; for_claude: boolean }; result: void };
+  copy_text: { args: { text: string }; result: void };
+  reveal_in_finder: { args: { id: string }; result: void };
+  /** Integration addition: reveal an arbitrary path (Storage › Show in Finder for the storage folder). */
+  reveal_path: { args: { path: string }; result: void };
+  save_frame: { args: { id: string; index: number }; result: string };
+  set_settings: { args: PartialOf<Settings>; result: void };
+  request_permission: { args: { kind: "microphone" }; result: void };
+  open_privacy_pane: { args: { kind: PermissionKind }; result: void };
+  relaunch: { args: void; result: void };
+  link_external_models: { args: void; result: void };
+  copy_external_models: { args: void; result: void };
+  /** Integration addition: stops a running copy; `models://progress` follows with `done: true, error: "cancelled"`. */
+  cancel_copy_external_models: { args: void; result: void };
+  download_model: { args: { engine: EngineId }; result: void };
+  cancel_download: { args: { engine: EngineId }; result: void };
+  set_active_engine: { args: { engine: EngineId }; result: void };
+  choose_storage_location: { args: void; result: string | null };
+  set_ui_state: { args: PartialOf<UiState>; result: void };
+  subscribe_levels: { args: void; result: void };
+  unsubscribe_levels: { args: void; result: void };
+  show_main_window: { args: { meeting_id?: string }; result: void };
+  hud_action: { args: { variant: HudVariant; action: HudAction }; result: void };
+  start_test_recording: { args: void; result: void };
+  report_issue: { args: { code: string }; result: void };
+  open_logs: { args: void; result: void };
+
+  // Integration additions (see docs/integration/frontend-gaps.md › Backend needs)
+  /** Copies meetings-mcp back from the bundle resources; returns the refreshed config. */
+  reinstall_mcp: { args: void; result: McpConfig };
+  get_app_info: { args: void; result: AppInfo };
+  /** Shows (or focuses) the Settings window, optionally on a pane. Replaces the old `mt:open-settings` DOM event. */
+  open_settings: { args: { pane?: SettingsPaneId }; result: void };
+  /** Shows the onboarding window ("Set Up Again…"). */
+  open_onboarding: { args: void; result: void };
+  /** Closes the onboarding window and shows the main window. Replaces the `mt:close-onboarding` DOM event. */
+  close_onboarding: { args: void; result: void };
+}
+
+export type CommandName = keyof Commands;
+export type CommandArgs<K extends CommandName> = Commands[K]["args"];
+export type CommandResult<K extends CommandName> = Commands[K]["result"];
+
+/** Error shape rejected by `start_recording` when Screen Recording is off. */
+export interface IpcError {
+  code: "screen_permission" | "not_found" | "io" | "unknown";
+  message?: string;
+}
+
+/* ───────────────────────── 10.5 Events ───────────────────────── */
+
+export interface CallDetectedEvent extends DetectedCall {
+  while_recording: boolean;
+  can_record: boolean;
+  blocked_reason?: "screen_permission";
+}
+
+export interface RecordingStartedEvent {
+  meeting_id: string;
+  started_at: string;
+  app: "teams" | "manual";
+  call_id?: string;
+  streams: Streams;
+}
+
+export interface RecordingGraceEvent {
+  meeting_id: string;
+  ends_at: string;
+}
+
+export interface RecordingFinishedEvent {
+  meeting_id: string;
+  ended_at: string;
+  duration_ms: number;
+}
+
+export type TranscriptPartialEvent = { meeting_id: string } & Partial;
+export type TranscriptSegmentEvent = { meeting_id: string } & Segment;
+export type FrameKeptEvent = { meeting_id: string } & Frame;
+
+export interface SpeakerActiveEvent {
+  meeting_id: string;
+  name: string | null;
+  available: boolean;
+}
+
+export interface MeetingProcessingEvent {
+  meeting_id: string;
+  stage: ProcessingStage;
+  progress: number | null;
+}
+
+export interface SpeakersUpdatedEvent {
+  meeting_id: string;
+  speakers: Speaker[];
+  relabels: { segment_id: string; speaker_key: string }[];
+}
+
+export type MeetingReadyEvent = { meeting_id: string } & MeetingSummary;
+
+export type ProblemRaisedEvent = Problem & { meeting_id?: string };
+
+export interface PermissionChangedEvent {
+  kind: PermissionKind;
+  granted: boolean;
+  needs_relaunch: boolean;
+}
+
+export interface ModelsProgressEvent {
+  engine: EngineId;
+  bytes: number;
+  total: number;
+  eta_s: number | null;
+  done: boolean;
+  error?: string;
+}
+
+export interface OpenMeetingEvent {
+  meeting_id: string;
+  offset_ms?: number;
+}
+
+export interface HudShowEvent {
+  variant: HudVariant;
+  call?: DetectedCall;
+  meeting?: MeetingSummary;
+  problem?: Problem;
+  /** variant "grace" only: ISO instant the stop grace elapses. */
+  grace_ends_at?: string;
+  auto_dismiss_ms: number | null;
+}
+
+/** Every `listen` event and its payload. `void` means an empty payload. */
+export interface Events {
+  "call://detected": CallDetectedEvent;
+  "call://ignored": { call_id: string };
+  "call://ended": { call_id: string };
+  "recording://started": RecordingStartedEvent;
+  "recording://levels": Levels;
+  "recording://grace": RecordingGraceEvent;
+  "recording://grace_cancelled": { meeting_id: string };
+  "recording://resumed": { meeting_id: string };
+  "recording://finished": RecordingFinishedEvent;
+  "transcript://partial": TranscriptPartialEvent;
+  "transcript://segment": TranscriptSegmentEvent;
+  "frames://kept": FrameKeptEvent;
+  "speaker://active": SpeakerActiveEvent;
+  "meeting://processing": MeetingProcessingEvent;
+  "meeting://speakers_updated": SpeakersUpdatedEvent;
+  "meeting://ready": MeetingReadyEvent;
+  "meeting://updated": MeetingSummary;
+  "meeting://deleted": { meeting_id: string };
+  "meeting://recovered": MeetingSummary;
+  "problem://raised": ProblemRaisedEvent;
+  "problem://cleared": { code: ProblemCode };
+  "permission://changed": PermissionChangedEvent;
+  "settings://changed": Settings;
+  "models://progress": ModelsProgressEvent;
+  "models://found_external": { path: string; bytes: number };
+  "storage://changed": StorageInfo;
+  "system://appearance": Appearance;
+  "ui://open_meeting": OpenMeetingEvent;
+  "ui://focus_search": void;
+  "hud://show": HudShowEvent;
+  "hud://hide": void;
+  "test://done": { segments: Segment[] };
+}
+
+export type EventName = keyof Events;
+export type EventPayload<E extends EventName> = Events[E];
+export type EventHandler<E extends EventName> = (payload: EventPayload<E>) => void;
+export type Unsubscribe = () => void;
+
+/** The transport both backends implement. */
+export interface Backend {
+  readonly kind: "tauri" | "mock";
+  invoke<K extends CommandName>(command: K, args: CommandArgs<K>): Promise<CommandResult<K>>;
+  listen<E extends EventName>(event: E, handler: EventHandler<E>): Unsubscribe;
+  /** Turns a backend file path (`Frame.path`, `Frame.thumb_path`) into a URL an <img> can load. */
+  assetUrl(path: string): string;
+}

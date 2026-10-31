@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3C8CF0"/>
+      <stop offset="1" stop-color="#1E4FBF"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <!-- macOS squircle -->
+  <path d="M512 100 C 790 100 924 234 924 512 C 924 790 790 924 512 924 C 234 924 100 790 100 512 C 100 234 234 100 512 100 Z" fill="url(#bg)"/>
+  <path d="M512 100 C 790 100 924 234 924 512 C 924 790 790 924 512 924 C 234 924 100 790 100 512 C 100 234 234 100 512 100 Z" fill="url(#glass)"/>
+  <!-- screen / snapshot card -->
+  <g filter="url(#shadow)">
+    <rect x="252" y="296" width="520" height="340" rx="48" fill="#ffffff" fill-opacity="0.96"/>
+  </g>
+  <!-- waveform (transcript) -->
+  <g stroke="#2563EB" stroke-width="40" stroke-linecap="round">
+    <line x1="352" y1="466" x2="352" y2="466"/>
+    <line x1="352" y1="430" x2="352" y2="502"/>
+    <line x1="432" y1="386" x2="432" y2="546"/>
+    <line x1="512" y1="346" x2="512" y2="586"/>
+    <line x1="592" y1="396" x2="592" y2="536"/>
+    <line x1="672" y1="440" x2="672" y2="492"/>
+  </g>
+  <!-- record dot -->
+  <circle cx="704" cy="356" r="30" fill="#FF453A"/>
+</svg>

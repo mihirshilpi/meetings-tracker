@@ -1,0 +1,24 @@
+.column {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-content);
+}
+
+.listbox {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  outline: none;
+}
+/* Focus is shown by the selection itself, as NSTableView does without Full Keyboard Access. */
+.listbox:focus-visible { box-shadow: none; }
+
+.topGroup { flex: none; padding-bottom: var(--s-1); }
+.section { flex: none; overflow: clip; }  /* clip, not hidden: a scroll container would break the sticky headers */

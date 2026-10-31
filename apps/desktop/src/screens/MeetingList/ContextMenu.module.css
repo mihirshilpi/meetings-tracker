@@ -1,0 +1,24 @@
+.layer { position: fixed; inset: 0; z-index: 1100; pointer-events: none; }
+.menu {
+  position: fixed;
+  min-width: 200px;
+  padding: 5px;
+  pointer-events: auto;
+  outline: none;
+  color: var(--label-primary);
+}
+.menu:focus-visible { box-shadow: none; }
+.material { position: absolute; inset: 0; z-index: -1; border-radius: var(--r-group); }
+.item {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--s-2) 0 var(--s-3);
+  border-radius: 5px;
+  font: var(--type-body);
+  color: var(--label-primary);
+  white-space: nowrap;
+}
+.active { background: var(--accent); color: var(--accent-text); }
+.disabled { color: var(--label-tertiary); }
+.separator { height: 0.5px; margin: 5px var(--s-2); background: var(--separator); }

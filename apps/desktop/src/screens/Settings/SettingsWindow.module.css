@@ -1,0 +1,88 @@
+/* Settings window shell (UI-SPEC §2.9): 720×520, titlebar strip, 180 px
+   sidebar material, scrolling grouped canvas on the right. */
+
+.window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-width: 720px;
+  max-height: 520px;
+  margin: auto;
+  overflow: hidden;
+  background: var(--bg-grouped);
+  color: var(--label-primary);
+}
+
+/* Browser preview only: the chrome macOS draws around the webview in Tauri. */
+:global(html:not([data-host="tauri"])) .window {
+  border-radius: 10px;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.22), 0 22px 60px rgba(0, 0, 0, 0.28);
+}
+:global(html[data-host="tauri"]) .title,
+:global(html[data-host="tauri"]) .lights { display: none; }
+
+/* Titlebar: 28 px, title centred (native in Tauri), hairline below. */
+.titlebar {
+  position: relative;
+  flex: none;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-window);
+  box-shadow: 0 0.5px 0 var(--separator);
+  z-index: 1;
+}
+.title {
+  font: var(--type-body-strong);
+  color: var(--label-primary);
+  letter-spacing: 0;
+}
+.inactive .title { color: var(--label-secondary); }
+
+.lights {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: flex;
+  gap: 8px;
+}
+.light {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+}
+.close { background: #ff5f57; }
+.minimize { background: #febc2e; }
+.zoom { background: #28c840; }
+.inactive .light { background: var(--fill-primary); }
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-grouped);
+}
+
+/* The pane canvas scrolls; 20 px padding; 20 px between groups. */
+.canvas {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}

@@ -1,0 +1,70 @@
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--label-primary);
+}
+
+/* 52 px titlebar strip; traffic lights live at (20,20) so content starts 78 px in. */
+.titlebar {
+  height: var(--titlebar-inset);
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 var(--s-2) 10px 78px;
+}
+.toggle { color: var(--label-secondary); }
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px;
+}
+
+.caption {
+  font: var(--type-caption-strong);
+  color: var(--label-secondary);
+  padding: var(--s-2) var(--s-2) var(--s-1);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: var(--r-control);
+}
+.list:focus-visible { box-shadow: none; }
+
+.footer {
+  flex: none;
+  padding: var(--s-2) 10px var(--s-3);
+}
+
+.settings {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  height: var(--h-sidebar-row);
+  padding: 0 var(--s-2);
+  border-radius: var(--r-control);
+  font: var(--type-body);
+  color: var(--label-primary);
+  transition: var(--t-hover);
+}
+.settings:hover { background: var(--fill-quaternary); }
+.settings:active { background: var(--fill-tertiary); }
+.settingsIcon {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  color: var(--label-secondary);
+  flex: none;
+}
+
+/* Keyboard focus inside the list shows on the selected row, not as a ring around the whole list. */
+.list:focus-visible [aria-selected="true"] { box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--label-primary) 20%, transparent); }

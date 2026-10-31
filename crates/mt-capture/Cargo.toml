@@ -1,0 +1,34 @@
+[package]
+name = "mt-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+cpal-mic = ["dep:cpal", "dep:rubato"]       # enabled by the Tauri crate on macOS only
+
+[dependencies]
+mt-core.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+camino.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+bytes.workspace = true
+bytemuck.workspace = true
+nix.workspace = true
+hound.workspace = true
+cpal = { workspace = true, optional = true }
+rubato = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions = "1"

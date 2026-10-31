@@ -1,0 +1,69 @@
+/* Local controls for the Settings panes. Tokens only. */
+
+/* Copy → "Copied ✓" crossfade; the ghost reserves the wider width so the button never jumps. */
+.copyStack { position: relative; display: inline-grid; justify-items: center; }
+.copyGhost { visibility: hidden; grid-area: 1 / 1; white-space: nowrap; }
+.copyLabel { grid-area: 1 / 1; white-space: nowrap; }
+
+/* Code block: SF Mono 11 px on quaternary fill, 12 px padding. */
+.code {
+  margin: 0;
+  padding: var(--s-3);
+  border-radius: var(--r-control);
+  background: var(--fill-quaternary);
+  box-shadow: var(--hairline);
+  font: var(--type-mono);
+  color: var(--label-primary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+/* Secondary value text that sits before a button in a row's control slot. */
+.value {
+  font: var(--type-body);
+  color: var(--label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+}
+.valueWrap { white-space: normal; text-align: right; max-width: 300px; }
+.ok { display: inline-flex; align-items: center; gap: 4px; color: var(--label-primary); }
+.okIcon { color: var(--accent-green); display: inline-flex; --icon-inverse: var(--bg-group-cell); }
+
+/* Storage bar: 8 px, control radius, three segments, legend 11 px. */
+.storage { display: flex; flex-direction: column; gap: var(--s-2); width: 100%; padding: 2px 0; }
+.storageLine { display: flex; align-items: center; gap: var(--s-3); }
+.bar {
+  flex: 1;
+  display: flex;
+  height: 8px;
+  border-radius: var(--r-control);
+  background: var(--fill-primary);
+  overflow: hidden;
+}
+.segment { height: 100%; min-width: 2px; }
+.segment + .segment { box-shadow: -0.5px 0 0 var(--bg-group-cell); }
+.storageText { font: var(--type-caption); color: var(--label-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); font: var(--type-caption); color: var(--label-secondary); }
+.legendItem { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+
+/* Footnote line that carries a button (Permissions › Relaunch). */
+.footnoteAction { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-1); }
+
+/* Pane intro paragraph (Connect to Claude). */
+.intro { font: var(--type-caption); color: var(--label-secondary); padding: 0 var(--s-1); margin-bottom: calc(-1 * var(--s-2)); }
+
+/* Shortcut recorder: the key cap takes the focus ring while listening. */
+.keycap { display: inline-flex; border-radius: 3px; }
+.listening { box-shadow: var(--focus-ring); }
+.listening kbd { color: var(--label-secondary); }
+
+/* Progress rows (downloads, model copy). */
+.progress { width: 100%; }
+
+/* Sensitivity slider width in its row. */
+.slider { width: 220px; }
+

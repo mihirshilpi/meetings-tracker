@@ -1,0 +1,118 @@
+/* Filmstrip block (UI-SPEC §2.1): 80 px strip (60 thumb + 6 gap + 14 caption), 14 px frame caption, 24 px scrubber. */
+.block { flex: none; display: flex; flex-direction: column; gap: 6px; padding: var(--s-1) 0 var(--s-2); }
+
+.strip {
+  position: relative;
+  display: flex;
+  gap: var(--s-2);
+  height: var(--h-filmstrip);
+  padding: 0 var(--s-4);
+  scroll-padding: 0 var(--s-4);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  outline: none;
+}
+.strip::-webkit-scrollbar { display: none; }
+.strip:focus-visible { box-shadow: none; }
+.strip:focus-visible .thumb[aria-selected="true"] .img { box-shadow: var(--shadow-thumb), var(--focus-ring); }
+
+.thumb {
+  position: relative;
+  flex: none;
+  width: var(--w-thumb);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  scroll-snap-align: start;
+  content-visibility: auto;
+  contain-intrinsic-size: var(--w-thumb) var(--h-filmstrip);
+}
+.imgWrap { position: relative; width: var(--w-thumb); height: var(--h-thumb); }
+.img {
+  display: block;
+  width: var(--w-thumb);
+  height: var(--h-thumb);
+  object-fit: cover;
+  border-radius: var(--r-control);
+  background: var(--fill-quaternary);
+  box-shadow: var(--shadow-thumb);
+}
+/* 2 px accent ring with a 2 px gap, drawn inside the thumb with box-shadow (no layout change, never clipped). */
+.ring {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-control);
+  box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 4px var(--bg-content);
+  pointer-events: none;
+}
+.thumbCaption {
+  position: relative;
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+  height: var(--h-caption);
+  line-height: var(--h-caption);
+}
+.newDot {
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* No snapshots: the strip collapses to a 32 px row (UI-SPEC §2.11). */
+.none {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--s-4);
+  font: var(--type-caption);
+  color: var(--label-secondary);
+}
+
+.caption {
+  height: var(--h-caption);
+  padding: 0 var(--s-4);
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.captionSkim { color: var(--label-tertiary); }
+
+/* Scrubber: 2 px track, 24 px hit zone. */
+.scrubber {
+  position: relative;
+  height: var(--h-scrubber-hit);
+  margin: 0 var(--s-4);
+  border-radius: var(--r-control);
+  touch-action: none;
+}
+.scrubber:focus-visible { box-shadow: var(--focus-ring); }
+.track { position: absolute; left: 0; right: 0; top: 11px; height: 2px; background: var(--fill-primary); border-radius: 1px; }
+.tick { position: absolute; top: 10px; width: 1px; height: 4px; background: var(--label-tertiary); }
+.hit { position: absolute; top: 9px; width: 1px; height: 6px; background: var(--accent); }
+.ghost { position: absolute; top: 7px; width: 1px; height: 10px; background: var(--label-tertiary); margin-left: -0.5px; }
+.playhead { position: absolute; top: 6px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--accent); }
+.tip {
+  position: absolute;
+  top: -24px;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-window);
+  color: var(--label-primary);
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.18), 0 0 0 0.5px var(--separator);
+  white-space: nowrap;
+  pointer-events: none;
+}

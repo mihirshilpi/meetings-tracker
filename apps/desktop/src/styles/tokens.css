@@ -1,0 +1,198 @@
+/* Meetings Tracker — design tokens (UI-SPEC §7). Sonoma values.
+   The Rust side overwrites --accent / --accent-text at runtime and sets
+   data-theme, data-reduce-motion, data-reduce-transparency and
+   data-increase-contrast on <html>. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Accent: overwritten at runtime from NSColor.controlAccentColor */
+  --accent:                 #007AFF;
+  --accent-text:            #FFFFFF;
+  --accent-red:             #FF3B30;   /* REC dot, destructive */
+  --accent-orange:          #FF9500;   /* problems */
+  --accent-green:           #34C759;   /* granted, saved */
+
+  /* Labels (NSColor.labelColor family) */
+  --label-primary:          rgba(0,0,0,0.85);
+  --label-secondary:        rgba(0,0,0,0.50);
+  --label-tertiary:         rgba(0,0,0,0.25);
+  --label-quaternary:       rgba(0,0,0,0.10);
+
+  /* Fills (NSColor.*Fill) */
+  --fill-primary:           rgba(0,0,0,0.10);
+  --fill-secondary:         rgba(0,0,0,0.08);
+  --fill-tertiary:          rgba(0,0,0,0.05);
+  --fill-quaternary:        rgba(0,0,0,0.03);
+  --fill-selected:          var(--accent);                 /* key window */
+  --fill-selected-inactive: rgba(0,0,0,0.10);              /* non-key window */
+  --fill-highlight:         rgba(255,204,0,0.35);          /* find match, seek flash */
+
+  /* Backgrounds */
+  --bg-window:              #ECECEC;   /* windowBackgroundColor */
+  --bg-content:             #FFFFFF;   /* textBackgroundColor: list + detail */
+  --bg-grouped:             #F2F2F7;   /* settings canvas */
+  --bg-group-cell:          #FFFFFF;
+  --separator:              rgba(0,0,0,0.10);
+  --separator-opaque:       #D9D9D9;
+  --scrim:                  rgba(0,0,0,0.20);
+
+  /* Materials: painted on top of the transparent webview; NSVisualEffectView
+     sits behind the window (Sidebar) and the HUD panel (HudWindow). */
+  --material-sidebar:       rgba(236,236,236,0.60);
+  --material-popover:       rgba(255,255,255,0.80);
+  --material-hud:           rgba(30,30,30,0.72);           /* always dark, white text */
+  --material-blur:          blur(30px) saturate(1.8);
+
+  /* Speaker colours: name labels and avatars only, never body text.
+     Index = cluster index mod 8; "Me" is always 0. */
+  --speaker-0: #0A84FF; --speaker-1: #30B0C7; --speaker-2: #FF9F0A; --speaker-3: #BF5AF2;
+  --speaker-4: #34C759; --speaker-5: #FF375F; --speaker-6: #AC8E68; --speaker-7: #5E5CE6;
+
+  /* Type */
+  --font-ui:    -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono:  "SF Mono", ui-monospace, Menlo, monospace;
+  --type-title:          600 17px/22px var(--font-ui);
+  --type-headline:       600 15px/20px var(--font-ui);
+  --type-body:           400 13px/16px var(--font-ui);
+  --type-body-reading:   400 13px/20px var(--font-ui);   /* transcript */
+  --type-body-strong:    600 13px/16px var(--font-ui);
+  --type-caption:        400 11px/14px var(--font-ui);
+  --type-caption-strong: 600 11px/14px var(--font-ui);
+  --type-mono:           400 11px/16px var(--font-mono);
+  --type-timer:          600 13px/16px var(--font-ui);   /* + tabular-nums */
+
+  /* Spacing (4 px base) */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-10: 40px;
+
+  /* Fixed geometry */
+  --h-toolbar: 52px; --h-pill: 32px; --h-banner: 36px; --h-sidebar-row: 28px; --h-list-row: 64px;
+  --h-section-header: 24px; --h-form-row: 36px; --h-form-row-desc: 44px; --h-search: 28px;
+  --h-filmstrip: 80px; --w-thumb: 96px; --h-thumb: 60px; --h-caption: 14px; --h-scrubber-hit: 24px;
+  --gutter-transcript: 72px; --measure-transcript: 68ch;
+
+  /* Column defaults (persisted in ui-state.json) */
+  --w-sidebar: 200px; --w-list: 320px;
+  --titlebar-inset: 52px;  /* traffic lights at (20,20); content starts below */
+
+  /* Radii */
+  --r-control: 6px;   /* buttons, fields, selection, thumbnails, chips */
+  --r-group:   10px;  /* inset groups, popovers, lightbox image */
+  --r-banner:  8px;
+  --r-hud:     14px;
+  --r-pill:    999px;
+
+  /* Shadows and hairlines (0.5 px on Retina, never 1 px) */
+  --hairline:        0 0 0 0.5px var(--separator);
+  --shadow-thumb:    0 0 0 0.5px var(--separator);
+  --shadow-popover:  0 8px 24px rgba(0,0,0,0.18), 0 0 0 0.5px rgba(0,0,0,0.12);
+  --shadow-hud:      0 10px 30px rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.10);
+  --shadow-capsule:  0 1px 3px rgba(0,0,0,0.12), 0 0 0 0.5px var(--separator);
+  --shadow-control:  0 0.5px 1px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(0,0,0,0.08);   /* push buttons, pop-ups */
+
+  /* Focus */
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 50%, transparent);
+
+  /* Hover (CSS, not framer) */
+  --t-hover: background-color 80ms linear;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --accent-red:             #FF453A;
+    --accent-orange:          #FF9F0A;
+    --accent-green:           #30D158;
+    --label-primary:          rgba(255,255,255,0.85);
+    --label-secondary:        rgba(255,255,255,0.55);
+    --label-tertiary:         rgba(255,255,255,0.25);
+    --label-quaternary:       rgba(255,255,255,0.10);
+    --fill-primary:           rgba(255,255,255,0.10);
+    --fill-secondary:         rgba(255,255,255,0.08);
+    --fill-tertiary:          rgba(255,255,255,0.05);
+    --fill-quaternary:        rgba(255,255,255,0.03);
+    --fill-selected-inactive: rgba(255,255,255,0.10);
+    --fill-highlight:         rgba(255,214,10,0.30);
+    --bg-window:              #1E1E1E;
+    --bg-content:             #1E1E1E;
+    --bg-grouped:             #1C1C1E;
+    --bg-group-cell:          #2C2C2E;
+    --separator:              rgba(255,255,255,0.10);
+    --separator-opaque:       #3A3A3C;
+    --scrim:                  rgba(0,0,0,0.40);
+    --material-sidebar:       rgba(40,40,40,0.55);
+    --material-popover:       rgba(44,44,46,0.80);
+    --shadow-popover:         0 8px 24px rgba(0,0,0,0.50), inset 0 0 0 0.5px rgba(255,255,255,0.10);
+    --shadow-control:         0 0.5px 1px rgba(0,0,0,0.40), 0 0 0 0.5px rgba(255,255,255,0.10);
+    -webkit-font-smoothing: antialiased;   /* AppKit smooths only in dark */
+  }
+}
+
+/* Explicit dark (data-theme="dark" wins over the media query) */
+:root[data-theme="dark"] {
+  --accent-red:             #FF453A;
+  --accent-orange:          #FF9F0A;
+  --accent-green:           #30D158;
+  --label-primary:          rgba(255,255,255,0.85);
+  --label-secondary:        rgba(255,255,255,0.55);
+  --label-tertiary:         rgba(255,255,255,0.25);
+  --label-quaternary:       rgba(255,255,255,0.10);
+  --fill-primary:           rgba(255,255,255,0.10);
+  --fill-secondary:         rgba(255,255,255,0.08);
+  --fill-tertiary:          rgba(255,255,255,0.05);
+  --fill-quaternary:        rgba(255,255,255,0.03);
+  --fill-selected-inactive: rgba(255,255,255,0.10);
+  --fill-highlight:         rgba(255,214,10,0.30);
+  --bg-window:              #1E1E1E;
+  --bg-content:             #1E1E1E;
+  --bg-grouped:             #1C1C1E;
+  --bg-group-cell:          #2C2C2E;
+  --separator:              rgba(255,255,255,0.10);
+  --separator-opaque:       #3A3A3C;
+  --scrim:                  rgba(0,0,0,0.40);
+  --material-sidebar:       rgba(40,40,40,0.55);
+  --material-popover:       rgba(44,44,46,0.80);
+  --shadow-popover:         0 8px 24px rgba(0,0,0,0.50), inset 0 0 0 0.5px rgba(255,255,255,0.10);
+  --shadow-control:         0 0.5px 1px rgba(0,0,0,0.40), 0 0 0 0.5px rgba(255,255,255,0.10);
+  -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
+
+/* Reduce Transparency: materials fall back to opaque colours; HUD, popovers and pill gain a hairline. */
+:root[data-reduce-transparency="true"] {
+  --material-sidebar: var(--bg-window);
+  --material-popover: var(--bg-group-cell);
+  --material-hud:     #2C2C2E;
+  --material-blur:    none;
+}
+
+/* Increase Contrast (UI-SPEC §9) */
+:root[data-increase-contrast="true"] {
+  --separator:        rgba(0,0,0,0.25);
+  --label-secondary:  rgba(0,0,0,0.65);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-increase-contrast="true"]:not([data-theme="light"]) {
+    --separator:        rgba(255,255,255,0.25);
+    --label-secondary:  rgba(255,255,255,0.70);
+  }
+}
+:root[data-increase-contrast="true"][data-theme="dark"] {
+  --separator:        rgba(255,255,255,0.25);
+  --label-secondary:  rgba(255,255,255,0.70);
+}
+
+/* Reduce Motion: springs and slides become 150 ms fades (framer reads data-reduce-motion
+   through MotionProvider); CSS transitions other than hover/press are removed. */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+}
+:root[data-reduce-motion="true"] .mt-keeps-motion,
+:root[data-reduce-motion="true"] .mt-keeps-motion * {
+  animation-duration: revert !important;
+  animation-iteration-count: revert !important;
+}

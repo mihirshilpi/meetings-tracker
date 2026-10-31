@@ -1,0 +1,12 @@
+.toolbar { flex: none; background: var(--bg-content); }
+.titlebar {
+  height: var(--titlebar-inset);
+  display: flex;
+  align-items: flex-end;
+  padding: 0 10px 10px;
+}
+/* Sidebar collapsed: the shell's toggle sits at 78–102 px; the field starts after it. */
+.clearToggle { padding-left: 110px; }
+.fieldWrap { flex: 1; min-width: 0; -webkit-app-region: no-drag; }
+.scope { display: flex; padding: 0 10px var(--s-2); }
+.segmented { width: 100%; }

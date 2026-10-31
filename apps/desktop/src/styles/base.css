@@ -1,0 +1,120 @@
+/* Meetings Tracker — base styles. Reset, typography, scrollbars, selection,
+   focus rings. Everything here reads like AppKit defaults. */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font: var(--type-body);
+  color: var(--label-primary);
+  /* The webview is transparent: NSVisualEffectView behind the window provides
+     the sidebar material. Columns paint their own backgrounds. */
+  background: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: subpixel-antialiased;
+  -webkit-tap-highlight-color: transparent;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+
+/* In a plain browser there is no vibrancy behind the webview, so the window
+   background shows. Tauri sets data-host="tauri" on <html>. */
+html:not([data-host="tauri"]) body { background: var(--bg-window); }
+
+body {
+  font: inherit;
+  color: inherit;
+  overscroll-behavior: none;
+}
+
+#root { display: flex; flex-direction: column; }
+
+h1, h2, h3, h4, p, ul, ol, figure, blockquote, dl, dd { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+img, svg, video { display: block; max-width: 100%; }
+img { -webkit-user-drag: none; }
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+}
+button { cursor: default; text-align: inherit; }
+button:disabled { cursor: default; }
+input, textarea { user-select: text; -webkit-user-select: text; cursor: text; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, kbd, pre, samp { font: var(--type-mono); }
+hr { border: 0; height: 0.5px; background: var(--separator); margin: 0; }
+strong, b { font-weight: 600; }
+::placeholder { color: var(--label-tertiary); opacity: 1; }
+
+/* Text that is meant to be selected (transcript body, code blocks) opts in. */
+.mt-selectable, .mt-selectable * { user-select: text; -webkit-user-select: text; cursor: text; }
+
+/* Selection: AppKit uses the accent at reduced alpha. */
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; }
+
+/* Focus ring: 3 px accent at 50 %, 2 px offset, only on :focus-visible. */
+:focus { outline: none; }
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--r-control);
+}
+
+/* Scrollbars: overlay style as macOS draws them. */
+* { scrollbar-width: thin; scrollbar-color: rgba(128,128,128,0.45) transparent; }
+::-webkit-scrollbar { width: 11px; height: 11px; background: transparent; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(128,128,128,0.45);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(128,128,128,0.65); background-clip: padding-box; border: 2px solid transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* Numerals that must not jitter. */
+.mt-tabular { font-variant-numeric: tabular-nums; }
+
+/* Visually hidden, still read by VoiceOver (role="status" node etc.). */
+.mt-visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Window drag region: the titlebar strip. Tauri honours data-tauri-drag-region. */
+[data-tauri-drag-region] { -webkit-app-region: drag; }
+[data-tauri-drag-region] button, [data-tauri-drag-region] input { -webkit-app-region: no-drag; }
+
+/* Truncation helpers */
+.mt-truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+
+/* Indeterminate 2 px bar (UI-SPEC §2.3 / §2.11), 1.2 s linear loop. */
+@keyframes mt-indeterminate {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(300%); }
+}
+
+/* Caret blink: 530 ms on / 530 ms off, step, no fade. Marked as data so it survives reduce-motion. */
+@keyframes mt-caret { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0; } }

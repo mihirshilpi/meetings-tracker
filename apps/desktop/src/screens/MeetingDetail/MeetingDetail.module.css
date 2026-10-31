@@ -1,0 +1,58 @@
+.column {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-content);
+  color: var(--label-primary);
+}
+.loading { position: absolute; top: 0; left: 0; right: 0; z-index: 5; animation: loadingReveal 1ms linear 200ms both; }
+/* §2.11: the opening indicator appears only when a load takes longer than 200 ms. */
+@keyframes loadingReveal { from { visibility: hidden; } to { visibility: visible; } }
+.body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+/* Centred states (UI-SPEC §2.11 / §2.12) */
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  padding: var(--s-10);
+  text-align: center;
+}
+.emptyGlyph { color: var(--label-quaternary); margin-bottom: var(--s-2); }
+.emptyTitle { font: var(--type-title); color: var(--label-primary); }
+.emptyBody { font: var(--type-body); color: var(--label-secondary); max-width: 320px; line-height: 18px; }
+.emptyActions { margin-top: var(--s-3); display: flex; flex-direction: column; align-items: center; gap: var(--s-2); }
+.footnote { font: var(--type-caption); color: var(--label-secondary); display: flex; gap: var(--s-1); align-items: center; }
+
+/* Blank titlebar strip when nothing is selected (keeps the drag region). */
+.blankStrip { height: var(--h-toolbar); flex: none; }
+
+/* "● Recording · 12:41 · Show" capsule, bottom-centre */
+.capsuleLayer {
+  position: absolute;
+  left: 0; right: 0; bottom: var(--s-4);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+.capsule {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 28px;
+  padding: 0 var(--s-1) 0 var(--s-3);
+  border-radius: var(--r-pill) !important;
+  font: var(--type-body);
+  color: var(--label-primary);
+  white-space: nowrap;
+}
+.recDot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-red); flex: none; }
+.capsuleText { font-variant-numeric: tabular-nums; }

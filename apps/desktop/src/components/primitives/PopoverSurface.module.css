@@ -1,0 +1,9 @@
+.layer { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+.surface {
+  position: fixed;
+  pointer-events: auto;
+  padding: var(--s-3);
+  color: var(--label-primary);
+  outline: none;
+}
+.frame { padding: 0; overflow: hidden; }

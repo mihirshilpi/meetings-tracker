@@ -1,0 +1,66 @@
+//! Command registration (BACKEND-SPEC 1.5.2: every invoke of UI-SPEC 10.2 / 10.3). Errors serialise as
+//! `{code, message}` (`mt_core::ipc::InvokeError`).
+
+pub mod library;
+pub mod mcp;
+pub mod misc;
+pub mod models;
+pub mod permissions;
+pub mod recording;
+pub mod settings;
+
+pub type CmdResult<T> = std::result::Result<T, mt_core::ipc::InvokeError>;
+
+/// The `invoke_handler` for `tauri::Builder`.
+pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        library::list_meetings,
+        library::get_meeting,
+        library::get_transcript,
+        library::get_frames,
+        library::search,
+        library::get_recent_segments,
+        library::get_suggestions,
+        library::set_title,
+        library::rename_speaker,
+        library::rerun_diarization,
+        library::delete_meeting,
+        library::export_markdown,
+        library::copy_transcript,
+        library::copy_text,
+        library::reveal_in_finder,
+        library::save_frame,
+        recording::get_recording_state,
+        recording::start_recording,
+        recording::stop_recording,
+        recording::keep_recording,
+        recording::ignore_call,
+        recording::switch_recording,
+        recording::subscribe_levels,
+        recording::unsubscribe_levels,
+        recording::start_test_recording,
+        recording::hud_action,
+        settings::get_settings,
+        settings::set_settings,
+        settings::get_ui_state,
+        settings::set_ui_state,
+        settings::get_storage,
+        settings::choose_storage_location,
+        settings::get_appearance,
+        permissions::get_permissions,
+        permissions::request_permission,
+        permissions::open_privacy_pane,
+        permissions::relaunch,
+        models::get_models,
+        models::link_external_models,
+        models::copy_external_models,
+        models::download_model,
+        models::cancel_download,
+        models::set_active_engine,
+        mcp::get_mcp_config,
+        mcp::check_mcp,
+        misc::show_main_window,
+        misc::report_issue,
+        misc::open_logs,
+    ]
+}

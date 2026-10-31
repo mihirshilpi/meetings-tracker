@@ -1,0 +1,153 @@
+/* Transcript (UI-SPEC §2.1, §2.2, §4): virtualised speaker groups with inline screen-change markers. */
+.region {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  outline: none;
+}
+.region:focus-visible { box-shadow: none; }
+.inner { position: relative; width: 100%; }
+.row { position: absolute; left: 0; right: 0; }
+
+/* Group row: 72 px gutter, body at 13/20, groups 16 px apart. */
+.groupRow { padding: 0 var(--s-2) var(--s-4) var(--s-2); }
+.groupBox {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(var(--gutter-transcript) - var(--s-2)) minmax(0, 1fr) 24px;
+  align-items: start;
+  padding: 3px 4px 4px 0;
+  border-radius: var(--r-control);
+  transition: var(--t-hover);
+}
+.groupBox:hover { background: var(--fill-quaternary); }
+.groupBox.selected, .groupBox.selected:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.bar {
+  position: absolute;
+  left: calc(64px - var(--s-2));
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--accent);
+}
+.time {
+  justify-self: start;
+  margin-left: var(--s-2);
+  height: 20px;
+  min-width: 36px;
+  padding: 0 2px;
+  border-radius: 4px;
+  font: var(--type-caption);
+  line-height: 20px;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  transition: var(--t-hover);
+}
+.time:hover { color: var(--label-primary); background: var(--fill-tertiary); }
+.content { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+
+.nameStack { display: grid; height: 20px; justify-content: start; }
+.nameStack > * { grid-area: 1 / 1; }
+.name {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border-radius: 4px;
+  font: var(--type-body-strong);
+  white-space: nowrap;
+  transition: var(--t-hover);
+}
+.name:hover { background: var(--fill-tertiary); }
+.unnamed { color: var(--label-secondary); }
+
+.body {
+  font: var(--type-body-reading);
+  color: var(--label-primary);
+  max-width: var(--measure-transcript);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.partialText { color: var(--label-tertiary); }
+.caret {
+  display: inline-block;
+  width: 1px;
+  height: 14px;
+  margin-left: 1px;
+  vertical-align: -2px;
+  animation: mt-caret 1.06s step-end infinite;
+}
+.copy { justify-self: end; margin-top: 2px; opacity: 0; transition: opacity 80ms linear; }
+.groupBox:hover .copy, .copy:focus-visible { opacity: 1; }
+
+.mark { background: var(--fill-highlight); color: inherit; border-radius: 2px; }
+
+@keyframes mt-flash { from { background-color: var(--fill-highlight); } to { background-color: transparent; } }
+.flash { animation: mt-flash 300ms ease-out; }
+
+/* Screen-change marker: 24 px, hairline each side, 24×15 thumbnail at right. */
+.markerRow { padding: 0 var(--s-4) var(--s-2) var(--gutter-transcript); }
+.marker {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  height: 24px;
+  border-radius: var(--r-control);
+  font: var(--type-caption);
+  color: var(--label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: var(--t-hover);
+}
+.marker:hover { color: var(--label-secondary); }
+.markerLine { flex: 1; height: 0.5px; background: var(--separator); }
+.markerThumb {
+  width: 24px; height: 15px;
+  border-radius: 2px;
+  object-fit: cover;
+  background: var(--fill-quaternary);
+  box-shadow: var(--shadow-thumb);
+  flex: none;
+}
+
+/* Empty transcript */
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+  font: var(--type-body);
+  color: var(--label-secondary);
+  text-align: center;
+  padding: var(--s-8);
+}
+.emptySub { font: var(--type-caption); color: var(--label-tertiary); }
+
+/* ↓ Latest capsule, bottom-right, 16 px margins */
+.latestLayer { position: absolute; right: var(--s-4); bottom: var(--s-4); z-index: 6; }
+.capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 var(--s-3) 0 10px;
+  border-radius: var(--r-pill) !important;
+  font: var(--type-body);
+  color: var(--label-primary);
+  white-space: nowrap;
+  cursor: default;
+}
+.capsule:hover { filter: brightness(0.97); }
+
+/* Frame preview popover (240×150) */
+.preview { display: block; width: 240px; height: 150px; object-fit: cover; border-radius: var(--r-group); background: var(--fill-quaternary); }
+.capsuleButton { display: block; border-radius: var(--r-pill); }

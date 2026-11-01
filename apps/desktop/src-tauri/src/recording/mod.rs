@@ -1046,22 +1046,30 @@ impl RecordingController {
     /// last meeting resumed). `false` means the detector should treat it as a new call.
     pub async fn try_rejoin(&self, call_id: &CallId) -> bool {
         let Ok(deps) = self.deps() else { return false };
-        let mut guard = self.live.lock().await;
-        if let Some(live) = guard.as_mut() {
-            let live_call = self.info.lock().as_ref().and_then(|i| i.call_id.clone());
-            if live.grace.is_some() && live_call.as_ref() == Some(call_id) {
-                self.cancel_grace(live, true);
-                return true;
+        let last = {
+            let mut guard = self.live.lock().await;
+            if let Some(rejoined) = self.rejoin_live(&mut guard, call_id) {
+                return rejoined;
             }
-            return live_call.as_ref() == Some(call_id);
-        }
-        let window = Duration::from_millis(self.cfg.read().resume_window_ms);
-        let last = self.last_finished.lock().clone();
-        let Some(last) =
-            last.filter(|f| f.call_id.as_ref() == Some(call_id) && f.at.elapsed() < window)
-        else {
-            return false;
+            match self.resumable(call_id) {
+                Some(last) => last,
+                None => return false,
+            }
         };
+        // Cancelling the meeting's processing can take seconds (a diarizer being killed). The live lock is not held
+        // meanwhile, so a stop, a start or the ticker are not queued behind it.
+        deps.processing.cancel_and_wait(&last.meeting_id).await;
+        let mut guard = self.live.lock().await;
+        if let Some(rejoined) = self.rejoin_live(&mut guard, call_id) {
+            // Something started (or another rejoin resumed this meeting) while processing was being cancelled.
+            return rejoined;
+        }
+        if self
+            .resumable(call_id)
+            .is_none_or(|l| l.meeting_id != last.meeting_id)
+        {
+            return false;
+        }
         match self.resume(deps, &mut guard, &last.meeting_id).await {
             Ok(()) => {
                 *self.last_finished.lock() = None;
@@ -1075,14 +1083,36 @@ impl RecordingController {
         }
     }
 
+    /// The rejoin of a live recording: `Some(true)` when it is (or was in grace for) `call_id`, `Some(false)` for
+    /// another live recording, `None` when nothing is live.
+    fn rejoin_live(&self, slot: &mut Option<Live>, call_id: &CallId) -> Option<bool> {
+        let live = slot.as_mut()?;
+        let live_call = self.info.lock().as_ref().and_then(|i| i.call_id.clone());
+        if live.grace.is_some() && live_call.as_ref() == Some(call_id) {
+            self.cancel_grace(live, true);
+            return Some(true);
+        }
+        Some(live_call.as_ref() == Some(call_id))
+    }
+
+    /// The last finished meeting, when it was `call_id` and is still inside the resume window.
+    fn resumable(&self, call_id: &CallId) -> Option<Finished> {
+        let window = Duration::from_millis(self.cfg.read().resume_window_ms);
+        self.last_finished
+            .lock()
+            .clone()
+            .filter(|f| f.call_id.as_ref() == Some(call_id) && f.at.elapsed() < window)
+    }
+
     async fn resume(
         &self,
         deps: &ControllerDeps,
         slot: &mut Option<Live>,
         id: &MeetingId,
     ) -> Result<()> {
+        // The caller cancelled the meeting's processing (without holding the live lock); this only makes sure.
+        deps.processing.cancel(id);
         self.set_state(ControllerState::Starting);
-        deps.processing.cancel_and_wait(id).await;
         let paths = deps.paths.read().clone();
         let store = MeetingStore::new(paths.clone());
         let loaded = store.open(id)?;

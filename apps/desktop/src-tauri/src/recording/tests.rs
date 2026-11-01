@@ -247,6 +247,10 @@ fn test_cfg() -> ControllerConfig {
 }
 
 fn harness() -> Harness {
+    harness_with(Arc::new(NoDiarizer))
+}
+
+fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
     let paths = AppPaths::for_root(&root);
@@ -267,7 +271,7 @@ fn harness() -> Harness {
         problems: problems.clone(),
         events: sink.clone(),
         hooks: Arc::new(NoopHooks),
-        diarizer: Arc::new(NoDiarizer),
+        diarizer,
         on_stage: Some(ctrl.stage_callback()),
     });
     let cap = FakeCaptures::default();
@@ -1227,5 +1231,92 @@ async fn buffered_audio_survives_backpressure_while_flushing() {
     let offsets: Vec<u64> = lines.iter().map(|l| l.offset_ms).collect();
     assert_eq!(offsets, vec![0, 100, 200, 300, 400, 500]);
     assert!(!MeetingJson::read(&dir).expect("meeting").truncated);
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// A diarizer whose first run only ends when cancelled, and then takes `stall` to do so (a sidecar slow to die);
+/// later runs fail at once.
+struct StallingDiarizer {
+    stall: Duration,
+    started: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl DiarizeBackend for StallingDiarizer {
+    fn available(&self) -> bool {
+        true
+    }
+    fn run<'a>(
+        &'a self,
+        _wav: &'a camino::Utf8Path,
+        _progress: mpsc::Sender<f32>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, mt_transcribe::Result<DiarizeOutcome>> {
+        let first = !self.started.swap(true, std::sync::atomic::Ordering::SeqCst);
+        let stall = self.stall;
+        Box::pin(async move {
+            if !first {
+                return Err(mt_transcribe::Error::Diarize("second run".into()));
+            }
+            cancel.cancelled().await;
+            tokio::time::sleep(stall).await;
+            Err(mt_transcribe::Error::Cancelled)
+        })
+    }
+}
+
+/// A rejoin that resumes a meeting must not hold the live lock while it waits for the meeting's processing to be
+/// cancelled: a stop (or a start, the ticker) issued meanwhile goes through at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_waits_for_processing_without_holding_the_live_lock() {
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let h = harness_with(Arc::new(StallingDiarizer {
+        stall: Duration::from_millis(1_500),
+        started: started.clone(),
+    }));
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    // Enough system audio (padded to 25 s) for diarization to run.
+    h.cap.pcm(Source::System, 0).await;
+    h.cap.pcm(Source::System, 25_000).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 2).await;
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "diarization never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let ctrl = h.ctrl.clone();
+    let id = call_id.clone();
+    let rejoin = tokio::spawn(async move { ctrl.try_rejoin(&id).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !rejoin.is_finished(),
+        "the rejoin is waiting for processing"
+    );
+    let began = Instant::now();
+    let _ = h.ctrl.snapshot();
+    tokio::time::timeout(Duration::from_millis(500), h.ctrl.stop(StopCause::User))
+        .await
+        .expect("stop was blocked behind the rejoin")
+        .expect("stop");
+    assert!(began.elapsed() < Duration::from_millis(500));
+
+    assert!(
+        rejoin.await.expect("join"),
+        "the rejoin resumes the meeting"
+    );
+    assert_eq!(
+        h.ctrl.live_meeting().map(|l| l.0),
+        Some(ev.meeting_id.clone())
+    );
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_RESUMED), 1);
+    h.ctrl.stop(StopCause::User).await.expect("stop");
     h.ctrl.wait_processing_idle().await;
 }

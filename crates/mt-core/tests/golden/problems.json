@@ -1,0 +1,117 @@
+{
+  "audio_tap": {
+    "action": {
+      "command": "open_logs",
+      "label": "Open Log"
+    },
+    "affects": [
+      "system_audio"
+    ],
+    "body": "Try leaving and rejoining the call. Your microphone is still recording.",
+    "code": "audio_tap",
+    "title": "Can't capture Teams audio"
+  },
+  "ax_adapter": {
+    "action": {
+      "command": "report_issue:ax_adapter",
+      "label": "Report"
+    },
+    "affects": [
+      "names"
+    ],
+    "body": "",
+    "code": "ax_adapter",
+    "title": "Speaker names from Teams aren't available right now"
+  },
+  "diarization_failed": {
+    "action": {
+      "command": "rerun_diarization",
+      "label": "Try Again"
+    },
+    "affects": [
+      "names"
+    ],
+    "body": "Names from Teams were kept.",
+    "code": "diarization_failed",
+    "title": "Couldn't separate speakers this time"
+  },
+  "disk_full": {
+    "action": {
+      "command": "open_settings:storage",
+      "label": "Open Storage Settings"
+    },
+    "affects": [],
+    "body": "The disk is almost full, so recording stopped.",
+    "code": "disk_full",
+    "title": "Saved what fit"
+  },
+  "disk_low": {
+    "action": {
+      "command": "open_settings:storage",
+      "label": "Open Storage Settings"
+    },
+    "affects": [
+      "snapshots"
+    ],
+    "body": "Snapshots are paused; the transcript continues.",
+    "code": "disk_low",
+    "title": "Less than 2 GB free"
+  },
+  "frames_sidecar": {
+    "action": {
+      "command": "open_logs",
+      "label": "Open Log"
+    },
+    "affects": [
+      "snapshots"
+    ],
+    "body": "Snapshots unavailable for the rest of this meeting.",
+    "code": "frames_sidecar",
+    "title": "Snapshots unavailable"
+  },
+  "mic_revoked": {
+    "action": {
+      "command": "open_privacy_pane:microphone",
+      "label": "Open System Settings"
+    },
+    "affects": [
+      "mic"
+    ],
+    "body": "Your voice won't be transcribed.",
+    "code": "mic_revoked",
+    "title": "Microphone access is off"
+  },
+  "model_missing": {
+    "action": {
+      "command": "open_settings:transcription",
+      "label": "Open Transcription Settings"
+    },
+    "affects": [],
+    "body": "No speech model is installed. Snapshots are still recorded.",
+    "code": "model_missing",
+    "title": "Transcription is off"
+  },
+  "model_missing:engine_crashed": {
+    "action": {
+      "command": "open_logs",
+      "label": "Open Logs"
+    },
+    "affects": [],
+    "body": "Transcription stopped — the speech engine crashed and could not be restarted. Audio is still being recorded.",
+    "code": "model_missing",
+    "title": "Transcription stopped"
+  },
+  "screen_revoked": {
+    "action": {
+      "command": "open_privacy_pane:screen",
+      "label": "Open System Settings"
+    },
+    "affects": [
+      "system_audio",
+      "snapshots"
+    ],
+    "body": "Recording your microphone only.",
+    "code": "screen_revoked",
+    "title": "Screen Recording was turned off"
+  }
+}

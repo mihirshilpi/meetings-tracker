@@ -2,14 +2,53 @@
 //! writers, `LevelsMeter`, `ActivityMonitor`; `EngineEvent::Segment` → `SpeakerResolver` → `TranscriptWriter` →
 //! `index.append_segment` → `transcript://segment`; partials rate-limited to 10 Hz; frames → `process_new_frame` →
 //! `FrameIndex::upsert` + save → `frames://kept`; journal heartbeat every 5 s.
+//!
+//! One task owns the transcript writer, the WAV writers and the engine stream handles; everything it shares with
+//! the controller (meeting.json, speakers, in-memory lines, frames, stream flags) lives in [`LiveMeta`]. The
+//! ActivityMonitor and LevelsMeter are fed inside the capture session; the pipeline forwards activity and mic
+//! ownership to the controller as [`PipelineEvent`]s and samples the meter for `recording://levels`.
 
-use mt_capture::session::CaptureEvent;
-use mt_transcribe::engine::EngineEvent;
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use camino::{Utf8Path, Utf8PathBuf};
+use mt_capture::levels::LevelsMeter;
+use mt_capture::screen_frames::{FramesEvent, PresentingMode};
+use mt_capture::session::{CaptureEvent, StreamKind};
+use mt_core::ids::{MeetingId, SegmentId, SpeakerKey};
+use mt_core::index::Index;
+use mt_core::ipc::{self, ProblemCode, Source};
+use mt_core::problem::ProblemSet;
+use mt_core::store::frames::{FrameEntry, FrameIndex, process_new_frame};
+use mt_core::store::meeting_json::MeetingJson;
+use mt_core::store::speakers::{SpeakerStats, SpeakerTable, normalise_name};
+use mt_core::store::transcript::{TranscriptLine, TranscriptWriter, rewrite_transcript};
+use mt_transcribe::engine::{Engine, EngineEvent, SourceStream, StreamHandle};
+use mt_transcribe::gate::Gate;
+use parking_lot::Mutex;
+use tokio::sync::{mpsc, oneshot};
+
+use super::capture::SharedCapture;
+use super::speakers::SpeakerResolver;
+use crate::events::{self, EventSink};
+use crate::hooks::UiHooks;
+
+/// Capacity of the pipeline → controller channel (activity / ownership / faults; lossy when full).
+const PIPELINE_EVENT_CAPACITY: usize = 256;
+/// Capacity of the merged engine-event channel.
+const ENGINE_EVENT_CAPACITY: usize = 512;
+/// Roster changes are written to meeting.json at most this often.
+const ROSTER_DEBOUNCE_MS: u64 = 5_000;
+/// Samples per millisecond at 16 kHz.
+const SAMPLES_PER_MS: u64 = 16;
+/// Gaps in a WAV shorter than this are not padded (PCM chunk jitter).
+const WAV_PAD_SLACK_SAMPLES: u64 = 3_200;
 
 /// Handles of the running per-meeting tasks; dropped/awaited on Finishing.
 pub struct Pipeline {
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    cmd: Option<mpsc::Sender<PipelineCmd>>,
 }
 
 /// What the pipeline reports back to the controller.
@@ -21,14 +60,262 @@ pub enum PipelineEvent {
     ExternalMic(mt_capture::mic_listener::ExternalMicState),
 }
 
+/// Everything about the live meeting that the pipeline and the controller both read or change.
+pub struct LiveMeta {
+    /// The meeting (`test` for the onboarding test recording).
+    pub meeting_id: MeetingId,
+    /// The meeting folder; `None` for the test recording (nothing is written).
+    pub dir: Option<Utf8PathBuf>,
+    /// meeting.json as it will be written.
+    pub meeting: MeetingJson,
+    /// The speaker table (mirrored into `meeting.speakers` on every write).
+    pub speakers: SpeakerTable,
+    /// AX active-speaker timeline and roster.
+    pub resolver: SpeakerResolver,
+    /// Every final line of this meeting, in arrival order (served to `get_transcript` while live).
+    pub lines: Vec<TranscriptLine>,
+    /// frames/frames.json.
+    pub frames: FrameIndex,
+    /// What is delivering right now (`RecordingState.streams`).
+    pub streams: ipc::Streams,
+    /// End of the newest segment (journal heartbeat).
+    pub last_segment_end_ms: u64,
+    /// WAV data bytes (journal heartbeat).
+    pub system_wav_bytes: u64,
+    /// WAV data bytes (journal heartbeat).
+    pub mic_wav_bytes: u64,
+    /// Last call-window title seen (frames' `window_title`).
+    pub window_title: Option<String>,
+    /// Some engine stream lost audio (meeting.json `truncated`).
+    pub truncated: bool,
+}
+
+impl LiveMeta {
+    /// Fresh state for a meeting (or the resumed one: `lines` / `frames` / `speakers` carry over).
+    pub fn new(
+        meeting: MeetingJson,
+        dir: Option<Utf8PathBuf>,
+        lines: Vec<TranscriptLine>,
+        frames: FrameIndex,
+    ) -> Self {
+        let speakers = SpeakerTable::from_json(&meeting);
+        let mut resolver = SpeakerResolver::new();
+        resolver.record_roster(&meeting.roster);
+        let last_segment_end_ms = lines.iter().map(TranscriptLine::end_ms).max().unwrap_or(0);
+        Self {
+            meeting_id: meeting.id.clone(),
+            dir,
+            meeting,
+            speakers,
+            resolver,
+            lines,
+            frames,
+            streams: ipc::Streams::default(),
+            last_segment_end_ms,
+            system_wav_bytes: 0,
+            mic_wav_bytes: 0,
+            window_title: None,
+            truncated: false,
+        }
+    }
+
+    /// Mirrors speakers/participants into meeting.json and writes it atomically (no-op for the test recording).
+    pub fn write_meeting_json(&mut self) -> crate::Result<()> {
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        let stats = SpeakerStats::from_lines(&self.lines);
+        self.meeting.speakers = self.speakers.records().to_vec();
+        self.meeting.participants = self.speakers.participants(&stats, &self.meeting.roster);
+        self.meeting.write(&dir)?;
+        Ok(())
+    }
+
+    /// The `ipc::Speaker` list of the live meeting.
+    pub fn speakers_ipc(&self) -> Vec<ipc::Speaker> {
+        self.speakers.to_ipc(&SpeakerStats::from_lines(&self.lines))
+    }
+
+    /// Key of an existing speaker named `name` (AX name or display name), without allocating.
+    fn existing_key_for(&self, name: &str) -> Option<SpeakerKey> {
+        let norm = normalise_name(name);
+        self.speakers
+            .records()
+            .iter()
+            .find(|r| {
+                [r.name.as_deref(), r.ax_name.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|n| normalise_name(n) == norm)
+            })
+            .map(|r| r.key.clone())
+    }
+}
+
+/// Shared handle of the live meeting state.
+pub type SharedMeta = Arc<Mutex<LiveMeta>>;
+
+/// Inputs of [`Pipeline::start`].
+pub struct PipelineContext {
+    /// Event sink for `transcript://*`, `frames://kept`, `speaker://active`, `recording://levels`, `meeting://updated`.
+    pub events: Arc<dyn EventSink>,
+    /// HUD D for mid-recording problems.
+    pub hooks: Arc<dyn UiHooks>,
+    /// Live index updates; `None` for the test recording.
+    pub index: Option<Arc<Mutex<Index>>>,
+    /// Problems raised by the capture session.
+    pub problems: Arc<Mutex<ProblemSet>>,
+    /// The live meeting.
+    pub meta: SharedMeta,
+    /// For presenting-mode switches.
+    pub capture: SharedCapture,
+    /// The capture's levels meter.
+    pub levels: Option<Arc<Mutex<LevelsMeter>>>,
+    /// `recording://levels` runs while this is `> 0`.
+    pub levels_subscribers: Arc<AtomicUsize>,
+    /// The transcription engine (`None` when unavailable: wavs still written).
+    pub engine: Option<Arc<dyn Engine>>,
+    /// Meeting offset where the engine streams start (0, or the resume offset).
+    pub source_start_ms: u64,
+    /// Next segment sequence numbers `(mic, system)`.
+    pub next_seqs: (u32, u32),
+    /// Write `audio/system.wav`.
+    pub write_system_wav: bool,
+    /// Write `audio/mic.wav` (keep_audio).
+    pub write_mic_wav: bool,
+    /// The meeting clock's monotonic origin.
+    pub t0: Instant,
+}
+
+/// Commands from the controller.
+pub enum PipelineCmd {
+    /// Drain the (stopped) capture, finish the engine streams, finalise WAVs.
+    Finish(oneshot::Sender<PipelineStats>),
+    /// (Re)open the engine stream for a source at the current offset (permission re-grant, wake from sleep).
+    OpenStream(Source),
+    /// Rename on the live meeting (the writer must be reopened after the rewrite).
+    Rename {
+        /// Speaker to rename (ignored when `segment_ids` is not empty).
+        key: SpeakerKey,
+        /// New name.
+        name: String,
+        /// Only these lines move to `name`.
+        segment_ids: Vec<SegmentId>,
+        /// `(speakers, relabels)` for `meeting://speakers_updated`.
+        reply: oneshot::Sender<crate::Result<(Vec<ipc::Speaker>, Vec<ipc::Relabel>)>>,
+    },
+}
+
 impl Pipeline {
+    /// A pipeline that only forwards capture activity / ownership / stream loss (no engine, no writers). Used where
+    /// nothing must be persisted; the controller uses [`Pipeline::start`].
     pub fn spawn(capture: mpsc::Receiver<CaptureEvent>) -> (Self, mpsc::Receiver<PipelineEvent>) {
-        todo!()
+        let (tx, rx) = mpsc::channel(PIPELINE_EVENT_CAPACITY);
+        let task = tokio::spawn(async move {
+            let mut capture = capture;
+            while let Some(ev) = capture.recv().await {
+                if let Some(pe) = forwardable(&ev) {
+                    send_lossy(&tx, pe);
+                }
+            }
+        });
+        (
+            Self {
+                tasks: vec![task],
+                cmd: None,
+            },
+            rx,
+        )
+    }
+
+    /// Opens the engine streams and the writers, then spawns the per-meeting task.
+    pub async fn start(
+        ctx: PipelineContext,
+        capture: mpsc::Receiver<CaptureEvent>,
+    ) -> crate::Result<(Self, mpsc::Receiver<PipelineEvent>)> {
+        let (tx, rx) = mpsc::channel(PIPELINE_EVENT_CAPACITY);
+        let (cmd_tx, cmd_rx) = mpsc::channel(16);
+        let (meeting_id, dir) = {
+            let m = ctx.meta.lock();
+            (m.meeting_id.clone(), m.dir.clone())
+        };
+        let writer = match &dir {
+            Some(d) => Some(TranscriptWriter::open(d)?),
+            None => None,
+        };
+        let mut wav_system = None;
+        let mut wav_mic = None;
+        if let Some(d) = &dir {
+            let audio = d.join(mt_core::store::layout::AUDIO_DIR);
+            if ctx.write_system_wav {
+                wav_system = Some(AlignedWav::open(&audio.join("system.wav"))?);
+            }
+            if ctx.write_mic_wav {
+                wav_mic = Some(AlignedWav::open(&audio.join("mic.wav"))?);
+            }
+        }
+        let (eng_tx, eng_rx) = mpsc::channel(ENGINE_EVENT_CAPACITY);
+        let mut task = PipelineTask {
+            meeting_id,
+            dir,
+            ctx,
+            out: tx,
+            writer,
+            wav_system,
+            wav_mic,
+            streams: [None, None],
+            gates: [Gate::new(), Gate::new()],
+            eng_tx: Some(eng_tx),
+            limiter: PartialLimiter::new(crate::consts::PARTIAL_MAX_HZ),
+            presenting: None,
+            roster_dirty_since: None,
+            segments: 0,
+            truncated: false,
+            engine_failed: false,
+        };
+        for source in [Source::Mic, Source::System] {
+            let start = task.ctx.source_start_ms;
+            task.open_stream(source, start).await;
+        }
+        let handle = tokio::spawn(task.run(capture, eng_rx, cmd_rx));
+        Ok((
+            Self {
+                tasks: vec![handle],
+                cmd: Some(cmd_tx),
+            },
+            rx,
+        ))
+    }
+
+    /// A command sender for live operations (rename, stream re-open); `None` for a forwarder-only pipeline.
+    pub fn commands(&self) -> Option<mpsc::Sender<PipelineCmd>> {
+        self.cmd.clone()
     }
 
     /// Drains engine streams (`finish`) and finalises WAV headers.
     pub async fn finish(self) -> crate::Result<PipelineStats> {
-        todo!()
+        let mut stats = PipelineStats::default();
+        if let Some(cmd) = &self.cmd {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if cmd.send(PipelineCmd::Finish(reply_tx)).await.is_ok() {
+                let hard = Duration::from_millis(crate::consts::FINISH_HARD_TIMEOUT_MS + 5_000);
+                match tokio::time::timeout(hard, reply_rx).await {
+                    Ok(Ok(s)) => stats = s,
+                    Ok(Err(_)) => tracing::warn!("pipeline ended without reporting stats"),
+                    Err(_) => {
+                        tracing::error!("pipeline finish exceeded the hard timeout; aborting");
+                        stats.truncated = true;
+                    }
+                }
+            }
+        }
+        for t in self.tasks {
+            if !t.is_finished() {
+                t.abort();
+            }
+            let _ = t.await;
+        }
+        Ok(stats)
     }
 }
 
@@ -38,6 +325,836 @@ pub struct PipelineStats {
     pub truncated: bool,
     pub system_wav_bytes: u64,
     pub mic_wav_bytes: u64,
+}
+
+fn forwardable(ev: &CaptureEvent) -> Option<PipelineEvent> {
+    match ev {
+        CaptureEvent::Activity(a) => Some(PipelineEvent::Activity(*a)),
+        CaptureEvent::ExternalMic(s) => Some(PipelineEvent::ExternalMic(s.clone())),
+        CaptureEvent::StreamDown {
+            kind,
+            permanent: true,
+            ..
+        } => match kind {
+            StreamKind::Mic => Some(PipelineEvent::StreamLost(Source::Mic)),
+            StreamKind::System => Some(PipelineEvent::StreamLost(Source::System)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn send_lossy(tx: &mpsc::Sender<PipelineEvent>, ev: PipelineEvent) {
+    match tx.try_send(ev) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(ev)) => {
+            tracing::warn!(?ev, "pipeline → controller channel full; event dropped")
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
+}
+
+fn src_idx(s: Source) -> usize {
+    match s {
+        Source::Mic => 0,
+        Source::System => 1,
+    }
+}
+
+fn is_disk_full(e: &mt_core::Error) -> bool {
+    matches!(e, mt_core::Error::Io { source, .. } if source.kind() == std::io::ErrorKind::StorageFull)
+}
+
+/// A WAV writer that keeps the file aligned to the meeting clock: gaps in the PCM (stream restarts, the time
+/// between a meeting and its resume) are padded with silence so that `offset_ms` in the transcript equals the
+/// position in the file (the diarizer assumes the wav starts at offset 0).
+struct AlignedWav {
+    writer: mt_core::audio::WavWriter16k,
+    samples: u64,
+}
+
+impl AlignedWav {
+    /// Creates the file, carrying over the samples of an existing file at `path` (resume).
+    fn open(path: &Utf8Path) -> crate::Result<Self> {
+        let previous = if path.exists() {
+            match read_wav_samples(path) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    tracing::warn!(%path, error = %e, "existing wav unreadable; starting a new one");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut writer = mt_core::audio::WavWriter16k::create(path)?;
+        let mut samples = 0;
+        if let Some(prev) = previous {
+            for chunk in prev.chunks(16_000) {
+                writer.write(chunk)?;
+            }
+            samples = prev.len() as u64;
+        }
+        Ok(Self { writer, samples })
+    }
+
+    fn write_at(&mut self, offset_ms: u64, chunk: &[i16]) -> mt_core::Result<()> {
+        let target = offset_ms.saturating_mul(SAMPLES_PER_MS);
+        if target > self.samples + WAV_PAD_SLACK_SAMPLES {
+            let mut missing = target - self.samples;
+            let zeros = vec![0i16; 16_000];
+            while missing > 0 {
+                let n = missing.min(zeros.len() as u64) as usize;
+                self.writer.write(&zeros[..n])?;
+                missing -= n as u64;
+                self.samples += n as u64;
+            }
+        }
+        self.writer.write(chunk)?;
+        self.samples += chunk.len() as u64;
+        Ok(())
+    }
+
+    fn data_bytes(&self) -> u64 {
+        self.writer.data_bytes()
+    }
+
+    fn finalize(self) -> mt_core::Result<()> {
+        self.writer.finalize()
+    }
+}
+
+/// PCM16 samples of a WAV written by `WavWriter16k` (header sizes may be stale: the data runs to end of file).
+fn read_wav_samples(path: &Utf8Path) -> std::io::Result<Vec<i16>> {
+    let bytes = std::fs::read(path)?;
+    let pos = bytes
+        .windows(4)
+        .take(4096)
+        .position(|w| w == b"data")
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no data chunk"))?;
+    let start = pos + 8;
+    let data = bytes.get(start..).unwrap_or_default();
+    Ok(data
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect())
+}
+
+struct PipelineTask {
+    meeting_id: MeetingId,
+    dir: Option<Utf8PathBuf>,
+    ctx: PipelineContext,
+    out: mpsc::Sender<PipelineEvent>,
+    writer: Option<TranscriptWriter>,
+    wav_system: Option<AlignedWav>,
+    wav_mic: Option<AlignedWav>,
+    streams: [Option<Box<dyn StreamHandle>>; 2],
+    gates: [Gate; 2],
+    eng_tx: Option<mpsc::Sender<EngineEvent>>,
+    limiter: PartialLimiter,
+    presenting: Option<bool>,
+    roster_dirty_since: Option<Instant>,
+    segments: u32,
+    truncated: bool,
+    engine_failed: bool,
+}
+
+impl PipelineTask {
+    fn now_ms(&self) -> u64 {
+        self.ctx.t0.elapsed().as_millis() as u64
+    }
+
+    async fn open_stream(&mut self, source: Source, start_ms: u64) {
+        let Some(engine) = self.ctx.engine.clone() else {
+            return;
+        };
+        let Some(eng_tx) = self.eng_tx.clone() else {
+            return;
+        };
+        let next_seq = {
+            let meta = self.ctx.meta.lock();
+            meta.lines
+                .iter()
+                .filter(|l| l.source == source)
+                .map(|l| l.id.seq().saturating_add(1))
+                .max()
+                .unwrap_or(0)
+                .max(match source {
+                    Source::Mic => self.ctx.next_seqs.0,
+                    Source::System => self.ctx.next_seqs.1,
+                })
+        };
+        if let Some(old) = self.streams[src_idx(source)].take() {
+            // Keep what the old stream already has: finish it in the background, its events still arrive.
+            tokio::spawn(old.finish());
+        }
+        match engine
+            .open(SourceStream {
+                source,
+                source_start_ms: start_ms,
+                next_seq,
+            })
+            .await
+        {
+            Ok((handle, mut rx)) => {
+                self.streams[src_idx(source)] = Some(handle);
+                self.gates[src_idx(source)].reset();
+                tokio::spawn(async move {
+                    while let Some(ev) = rx.recv().await {
+                        if eng_tx.send(ev).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tracing::info!(meeting_id = %self.meeting_id, ?source, start_ms, next_seq, "engine stream opened");
+            }
+            Err(e) => {
+                tracing::warn!(meeting_id = %self.meeting_id, ?source, error = %e, "engine stream failed to open");
+                self.raise_engine_problem();
+            }
+        }
+    }
+
+    fn raise_engine_problem(&mut self) {
+        if self.engine_failed {
+            return;
+        }
+        self.engine_failed = true;
+        let ev = self.ctx.problems.lock().raise_variant(
+            ProblemCode::ModelMissing,
+            mt_core::problem::ProblemVariant::EngineCrashed,
+            Some(self.meeting_id.clone()),
+        );
+        if let Some(ev) = ev {
+            events::emit_problem_raised(self.ctx.events.as_ref(), &ev);
+            self.ctx.hooks.problem_raised(&ev, true);
+        }
+    }
+
+    async fn run(
+        mut self,
+        mut capture: mpsc::Receiver<CaptureEvent>,
+        mut eng_rx: mpsc::Receiver<EngineEvent>,
+        mut cmd_rx: mpsc::Receiver<PipelineCmd>,
+    ) {
+        let mut partial_tick = tokio::time::interval(Duration::from_millis(100));
+        partial_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let level_ms = 1000 / u64::from(crate::consts::LEVELS_HZ.max(1));
+        let mut levels_tick = tokio::time::interval(Duration::from_millis(level_ms));
+        levels_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut capture_open = true;
+        let finish_reply = loop {
+            tokio::select! {
+                ev = capture.recv(), if capture_open => match ev {
+                    Some(ev) => self.on_capture(ev).await,
+                    None => capture_open = false,
+                },
+                Some(ev) = eng_rx.recv() => self.on_engine(ev),
+                cmd = cmd_rx.recv() => match cmd {
+                    Some(PipelineCmd::Finish(reply)) => break Some(reply),
+                    Some(PipelineCmd::OpenStream(source)) => {
+                        let at = self.now_ms();
+                        self.open_stream(source, at).await;
+                    }
+                    Some(PipelineCmd::Rename { key, name, segment_ids, reply }) => {
+                        let r = self.rename(&key, &name, &segment_ids);
+                        let _ = reply.send(r);
+                    }
+                    None => break None,
+                },
+                _ = partial_tick.tick() => self.on_partial_tick(),
+                _ = levels_tick.tick() => self.on_levels_tick(),
+            }
+        };
+        let stats = self.finish(capture, eng_rx).await;
+        if let Some(reply) = finish_reply {
+            let _ = reply.send(stats);
+        }
+    }
+
+    async fn finish(
+        mut self,
+        mut capture: mpsc::Receiver<CaptureEvent>,
+        mut eng_rx: mpsc::Receiver<EngineEvent>,
+    ) -> PipelineStats {
+        // 1. Whatever the stopped capture still had buffered.
+        let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match tokio::time::timeout_at(drain_deadline, capture.recv()).await {
+                Ok(Some(ev)) => self.on_capture(ev).await,
+                Ok(None) => break,
+                Err(_) => {
+                    tracing::warn!(meeting_id = %self.meeting_id, "capture did not close within 5 s; continuing");
+                    break;
+                }
+            }
+        }
+        // 2. Engine streams: finish in parallel while their remaining finals are consumed.
+        self.eng_tx = None;
+        let finishes: Vec<_> = self
+            .streams
+            .iter_mut()
+            .filter_map(Option::take)
+            .map(|h| h.finish())
+            .collect();
+        let mut all = Box::pin(futures::future::join_all(finishes));
+        let hard = tokio::time::sleep(Duration::from_millis(crate::consts::FINISH_HARD_TIMEOUT_MS));
+        tokio::pin!(hard);
+        let mut finished = false;
+        // Once every stream reported its outcome, late events get a short quiet window (the engines close their
+        // channels on finish; this only bounds a misbehaving one).
+        let quiet = Duration::from_secs(2);
+        loop {
+            let idle = tokio::time::sleep(if finished {
+                quiet
+            } else {
+                Duration::from_secs(86_400)
+            });
+            tokio::select! {
+                outcomes = &mut all, if !finished => {
+                    finished = true;
+                    for o in outcomes {
+                        self.truncated |= o.truncated;
+                    }
+                }
+                ev = eng_rx.recv() => match ev {
+                    Some(ev) => self.on_engine(ev),
+                    None => break,
+                },
+                _ = idle => break,
+                _ = &mut hard => {
+                    tracing::warn!(meeting_id = %self.meeting_id, "engine finish hit the hard timeout");
+                    self.truncated = true;
+                    break;
+                }
+            }
+        }
+        while let Ok(ev) = eng_rx.try_recv() {
+            self.on_engine(ev);
+        }
+        for source in [Source::Mic, Source::System] {
+            if let Some(text) = self.limiter.flush(source) {
+                self.emit_partial(source, text);
+            }
+        }
+        // 3. WAV headers.
+        let mut stats = PipelineStats {
+            segments: self.segments,
+            truncated: self.truncated,
+            ..Default::default()
+        };
+        if let Some(w) = self.wav_system.take() {
+            stats.system_wav_bytes = w.data_bytes();
+            if let Err(e) = w.finalize() {
+                tracing::error!(error = %e, "system.wav finalize failed");
+            }
+        }
+        if let Some(w) = self.wav_mic.take() {
+            stats.mic_wav_bytes = w.data_bytes();
+            if let Err(e) = w.finalize() {
+                tracing::error!(error = %e, "mic.wav finalize failed");
+            }
+        }
+        {
+            let mut meta = self.ctx.meta.lock();
+            meta.truncated |= self.truncated;
+            meta.system_wav_bytes = stats.system_wav_bytes;
+            meta.mic_wav_bytes = stats.mic_wav_bytes;
+            if let Err(e) = meta.write_meeting_json() {
+                tracing::error!(error = %e, "meeting.json write at finish failed");
+            }
+        }
+        tracing::info!(meeting_id = %self.meeting_id, ?stats, "pipeline finished");
+        stats
+    }
+
+    async fn on_capture(&mut self, ev: CaptureEvent) {
+        if let Some(pe) = forwardable(&ev) {
+            send_lossy(&self.out, pe);
+        }
+        match ev {
+            CaptureEvent::Pcm {
+                source,
+                offset_ms,
+                samples,
+            } => self.on_pcm(source, offset_ms, &samples),
+            CaptureEvent::FrameKept { entry_raw } => self.on_frame(entry_raw).await,
+            CaptureEvent::StreamUp(kind) => self.set_stream(kind, true),
+            CaptureEvent::StreamDown {
+                kind,
+                reason,
+                permanent,
+            } => {
+                tracing::info!(meeting_id = %self.meeting_id, ?kind, %reason, permanent, "stream down");
+                if permanent {
+                    self.set_stream(kind, false);
+                }
+            }
+            CaptureEvent::Observer(ev) => self.on_observer(ev),
+            CaptureEvent::Problem(code) => {
+                let ev = self
+                    .ctx
+                    .problems
+                    .lock()
+                    .raise(code, Some(self.meeting_id.clone()));
+                if let Some(ev) = ev {
+                    events::emit_problem_raised(self.ctx.events.as_ref(), &ev);
+                    self.ctx.hooks.problem_raised(&ev, true);
+                }
+            }
+            CaptureEvent::ProblemCleared(code) => {
+                let ev = self.ctx.problems.lock().clear(code);
+                if let Some(ev) = ev {
+                    events::emit_problem_cleared(self.ctx.events.as_ref(), &ev);
+                    self.ctx.hooks.problem_cleared(code);
+                }
+            }
+            CaptureEvent::Activity(_) | CaptureEvent::ExternalMic(_) => {}
+        }
+    }
+
+    fn set_stream(&mut self, kind: StreamKind, up: bool) {
+        let mut meta = self.ctx.meta.lock();
+        match kind {
+            StreamKind::Mic => meta.streams.mic = up,
+            StreamKind::System => meta.streams.system = up,
+            StreamKind::Snapshots => meta.streams.snapshots = up,
+            StreamKind::Names => meta.streams.names = up,
+        }
+        if up {
+            let seen = &mut meta.meeting.streams;
+            match kind {
+                StreamKind::Mic => seen.mic = true,
+                StreamKind::System => seen.system = true,
+                StreamKind::Snapshots => seen.snapshots = true,
+                StreamKind::Names => seen.names = true,
+            }
+        }
+        drop(meta);
+        self.ctx.hooks.state_changed();
+    }
+
+    fn on_pcm(&mut self, source: Source, offset_ms: u64, samples: &[i16]) {
+        let wav = match source {
+            Source::System => self.wav_system.as_mut(),
+            Source::Mic => self.wav_mic.as_mut(),
+        };
+        if let Some(w) = wav {
+            if let Err(e) = w.write_at(offset_ms, samples) {
+                if is_disk_full(&e) {
+                    send_lossy(&self.out, PipelineEvent::DiskFull);
+                } else {
+                    tracing::error!(?source, error = %e, "wav write failed");
+                }
+            }
+            let bytes = w.data_bytes();
+            let mut meta = self.ctx.meta.lock();
+            match source {
+                Source::System => meta.system_wav_bytes = bytes,
+                Source::Mic => meta.mic_wav_bytes = bytes,
+            }
+        }
+        let i = src_idx(source);
+        if self.streams[i].is_some() && self.gates[i].should_send(offset_ms, samples) {
+            let failed = self.streams[i]
+                .as_mut()
+                .map(|h| h.push(offset_ms, samples))
+                .and_then(Result::err);
+            if let Some(e) = failed {
+                match e {
+                    mt_transcribe::Error::Backpressure { queued_ms } => {
+                        tracing::warn!(?source, queued_ms, "engine backpressure; chunk dropped");
+                        self.truncated = true;
+                    }
+                    other => {
+                        tracing::warn!(?source, error = %other, "engine push failed; stream closed");
+                        if let Some(h) = self.streams[i].take() {
+                            h.abort();
+                        }
+                        self.truncated = true;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn on_frame(&mut self, raw: FramesEvent) {
+        let FramesEvent::Frame {
+            path,
+            offset_ms,
+            source,
+            reason,
+            change_score,
+            width,
+            height,
+        } = raw
+        else {
+            return;
+        };
+        let Some(dir) = self.dir.clone() else { return };
+        let jpg = Utf8PathBuf::from(path);
+        let dir2 = dir.clone();
+        let jpg2 = jpg.clone();
+        let processed =
+            match tokio::task::spawn_blocking(move || process_new_frame(&dir2, &jpg2)).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::error!(error = %e, "frame processing task failed");
+                    return;
+                }
+            };
+        let (thumb, phash) = match processed {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(%jpg, error = %e, "frame dropped: thumbnail failed");
+                return;
+            }
+        };
+        let source_enum = serde_json::from_value(serde_json::Value::String(source))
+            .unwrap_or(mt_core::store::frames::FrameSource::Display);
+        let reason_enum = serde_json::from_value(serde_json::Value::String(reason))
+            .unwrap_or(mt_core::store::frames::FrameReason::Change);
+        let is_teams = source_enum == mt_core::store::frames::FrameSource::TeamsWindow;
+        let (frame_ipc, frames_snapshot) = {
+            let mut meta = self.ctx.meta.lock();
+            let entry = FrameEntry {
+                offset_ms,
+                file: jpg.file_name().unwrap_or_default().to_owned(),
+                thumb,
+                source: source_enum,
+                reason: reason_enum,
+                change_score,
+                width,
+                height,
+                window_title: meta.window_title.clone(),
+                app: is_teams.then(|| "Microsoft Teams".to_owned()),
+                phash: Some(phash),
+            };
+            let idx = meta.frames.upsert(entry);
+            if let Err(e) = meta.frames.save(&dir) {
+                tracing::error!(error = %e, "frames.json write failed");
+            }
+            meta.meeting.frame_count = meta.frames.len() as u32;
+            meta.streams.snapshots = true;
+            meta.meeting.streams.snapshots = true;
+            let ipc_frames = meta.frames.to_ipc(&dir);
+            (ipc_frames.get(idx).cloned(), meta.frames.clone())
+        };
+        if let Some(index) = &self.ctx.index
+            && let Err(e) = index
+                .lock()
+                .replace_frames(&self.meeting_id, &frames_snapshot)
+        {
+            tracing::warn!(error = %e, "index: replace_frames failed");
+        }
+        if let Some(frame) = frame_ipc {
+            events::emit_frames_kept(
+                self.ctx.events.as_ref(),
+                &ipc::FramesKeptEvent {
+                    meeting_id: self.meeting_id.clone(),
+                    frame,
+                },
+            );
+        }
+    }
+
+    fn on_observer(&mut self, ev: mt_capture::observer::ObserverEvent) {
+        use mt_capture::observer::ObserverEvent as O;
+        match ev {
+            O::Windows(w) => {
+                if let Some(title) = w.meeting_title() {
+                    self.apply_title(&title);
+                }
+                let presenting = w.is_presenting();
+                if self.presenting != Some(presenting) {
+                    let first = self.presenting.is_none();
+                    self.presenting = Some(presenting);
+                    if !(first && !presenting) {
+                        let capture = self.ctx.capture.clone();
+                        let mode = if presenting {
+                            PresentingMode::On
+                        } else {
+                            PresentingMode::Off
+                        };
+                        tokio::spawn(async move {
+                            if let Some(c) = capture.lock().await.as_mut()
+                                && let Err(e) = c.set_presenting(mode).await
+                            {
+                                tracing::debug!(error = %e, "set_presenting failed");
+                            }
+                        });
+                    }
+                }
+            }
+            O::Roster { participants, .. } => {
+                let names: Vec<String> = participants.into_iter().map(|p| p.name).collect();
+                let changed = {
+                    let mut meta = self.ctx.meta.lock();
+                    meta.resolver.record_roster(&names);
+                    meta.meeting
+                        .add_roster_names(names.iter().map(String::as_str))
+                };
+                if changed && self.roster_dirty_since.is_none() {
+                    self.roster_dirty_since = Some(Instant::now());
+                }
+            }
+            O::ActiveSpeaker {
+                name, available, ..
+            } => {
+                let at = self.now_ms();
+                self.ctx
+                    .meta
+                    .lock()
+                    .resolver
+                    .record_active_speaker(at, name.clone());
+                events::emit_speaker_active(
+                    self.ctx.events.as_ref(),
+                    &ipc::SpeakerActiveEvent {
+                        meeting_id: self.meeting_id.clone(),
+                        name,
+                        available,
+                    },
+                );
+            }
+            O::AxStatus { available, .. } => {
+                self.set_stream(StreamKind::Names, available);
+                if !available {
+                    events::emit_speaker_active(
+                        self.ctx.events.as_ref(),
+                        &ipc::SpeakerActiveEvent {
+                            meeting_id: self.meeting_id.clone(),
+                            name: None,
+                            available: false,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_title(&mut self, title: &str) {
+        let summary = {
+            let mut meta = self.ctx.meta.lock();
+            meta.window_title = Some(title.to_owned());
+            if !meta.meeting.apply_observed_title(title) {
+                return;
+            }
+            if let Err(e) = meta.write_meeting_json() {
+                tracing::warn!(error = %e, "meeting.json title write failed");
+            }
+            meta.meeting.to_summary(None)
+        };
+        self.upsert_index_row();
+        events::emit_meeting_updated(self.ctx.events.as_ref(), &summary);
+    }
+
+    fn upsert_index_row(&self) {
+        let (Some(index), Some(dir)) = (&self.ctx.index, &self.dir) else {
+            return;
+        };
+        let meeting = self.ctx.meta.lock().meeting.clone();
+        if let Err(e) = index.lock().upsert_meeting(&meeting, dir, false) {
+            tracing::warn!(error = %e, "index: live upsert failed");
+        }
+    }
+
+    fn on_engine(&mut self, ev: EngineEvent) {
+        match ev {
+            EngineEvent::Partial { source, text } => {
+                let now = self.now_ms();
+                if let Some(text) = self.limiter.offer(source, now, text) {
+                    self.emit_partial(source, text);
+                }
+            }
+            EngineEvent::Segment(line) => self.on_segment(line),
+            EngineEvent::StreamError {
+                source,
+                error,
+                fatal,
+            } => {
+                tracing::warn!(meeting_id = %self.meeting_id, ?source, %error, fatal, "engine stream error");
+                if fatal {
+                    if let Some(h) = self.streams[src_idx(source)].take() {
+                        h.abort();
+                    }
+                    self.truncated = true;
+                    self.raise_engine_problem();
+                }
+            }
+            EngineEvent::Drained { source, truncated } => {
+                tracing::debug!(?source, truncated, "engine stream drained");
+                self.truncated |= truncated;
+            }
+            EngineEvent::Unavailable { reason } => {
+                tracing::warn!(%reason, "engine unavailable");
+                self.raise_engine_problem();
+            }
+        }
+    }
+
+    fn emit_partial(&self, source: Source, text: String) {
+        let speaker_key = match source {
+            Source::Mic => SpeakerKey::me(),
+            Source::System => {
+                let meta = self.ctx.meta.lock();
+                meta.resolver
+                    .name_at(self.now_ms())
+                    .and_then(|n| meta.existing_key_for(n))
+                    .unwrap_or_else(SpeakerKey::unresolved)
+            }
+        };
+        events::emit_transcript_partial(
+            self.ctx.events.as_ref(),
+            &ipc::TranscriptPartialEvent {
+                meeting_id: self.meeting_id.clone(),
+                partial: ipc::Partial {
+                    source,
+                    speaker_key,
+                    text,
+                },
+            },
+        );
+    }
+
+    fn on_segment(&mut self, mut line: TranscriptLine) {
+        if line.text.trim().is_empty() {
+            return;
+        }
+        let new_speaker = {
+            let mut meta = self.ctx.meta.lock();
+            let before = meta.speakers.records().len();
+            let LiveMeta {
+                resolver, speakers, ..
+            } = &mut *meta;
+            resolver.resolve(&mut line, speakers);
+            meta.lines.push(line.clone());
+            meta.last_segment_end_ms = meta.last_segment_end_ms.max(line.end_ms());
+            meta.truncated |= line.truncated;
+            meta.speakers.records().len() != before
+        };
+        if let Some(w) = self.writer.as_mut()
+            && let Err(e) = w.append(&line)
+        {
+            if is_disk_full(&e) {
+                send_lossy(&self.out, PipelineEvent::DiskFull);
+            }
+            tracing::error!(segment = %line.id, error = %e, "transcript append failed");
+        }
+        if new_speaker && let Err(e) = self.ctx.meta.lock().write_meeting_json() {
+            tracing::warn!(error = %e, "meeting.json speaker write failed");
+        }
+        if let Some(index) = &self.ctx.index {
+            let name = line.speaker.clone().unwrap_or_default();
+            if let Err(e) = index.lock().append_segment(&self.meeting_id, &line, &name) {
+                tracing::warn!(error = %e, "index: append_segment failed");
+            }
+        }
+        self.segments += 1;
+        events::emit_transcript_segment(
+            self.ctx.events.as_ref(),
+            &ipc::TranscriptSegmentEvent {
+                meeting_id: self.meeting_id.clone(),
+                segment: line.to_ipc(),
+            },
+        );
+    }
+
+    fn on_partial_tick(&mut self) {
+        let now = self.now_ms();
+        for source in [Source::Mic, Source::System] {
+            if let Some(text) = self.limiter.poll(source, now) {
+                self.emit_partial(source, text);
+            }
+        }
+        if let Some(since) = self.roster_dirty_since
+            && since.elapsed() >= Duration::from_millis(ROSTER_DEBOUNCE_MS)
+        {
+            self.roster_dirty_since = None;
+            if let Err(e) = self.ctx.meta.lock().write_meeting_json() {
+                tracing::warn!(error = %e, "meeting.json roster write failed");
+            }
+        }
+    }
+
+    fn on_levels_tick(&mut self) {
+        if self.ctx.levels_subscribers.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let Some(levels) = &self.ctx.levels else {
+            return;
+        };
+        let sample = levels.lock().sample();
+        events::emit_recording_levels(self.ctx.events.as_ref(), &sample);
+    }
+
+    fn rename(
+        &mut self,
+        key: &SpeakerKey,
+        name: &str,
+        segment_ids: &[SegmentId],
+    ) -> crate::Result<(Vec<ipc::Speaker>, Vec<ipc::Relabel>)> {
+        let mut meta = self.ctx.meta.lock();
+        let mut relabels = Vec::new();
+        if segment_ids.is_empty() {
+            let (surviving, removed) = meta.speakers.rename(key, name)?;
+            if let Some(removed) = removed {
+                for l in meta.lines.iter_mut().filter(|l| l.speaker_key == removed) {
+                    l.speaker_key = surviving.clone();
+                    l.speaker_source = ipc::SpeakerSource::User;
+                    relabels.push(ipc::Relabel {
+                        segment_id: l.id.clone(),
+                        speaker_key: surviving.clone(),
+                    });
+                }
+            }
+        } else {
+            if let Some(missing) = segment_ids
+                .iter()
+                .find(|s| !meta.lines.iter().any(|l| &l.id == *s))
+            {
+                return Err(mt_core::Error::InvalidId(missing.to_string()).into());
+            }
+            let target = meta.speakers.key_for_user_name(name)?;
+            let mut vacated = Vec::new();
+            for l in meta
+                .lines
+                .iter_mut()
+                .filter(|l| segment_ids.contains(&l.id) && l.speaker_key != target)
+            {
+                vacated.push(l.speaker_key.clone());
+                l.speaker_key = target.clone();
+                l.speaker_source = ipc::SpeakerSource::User;
+                relabels.push(ipc::Relabel {
+                    segment_id: l.id.clone(),
+                    speaker_key: target.clone(),
+                });
+            }
+            let stats = SpeakerStats::from_lines(&meta.lines);
+            for k in vacated {
+                meta.speakers.remove_unused(&k, &stats);
+            }
+        }
+        let LiveMeta {
+            lines, speakers, ..
+        } = &mut *meta;
+        for l in lines.iter_mut() {
+            l.speaker = Some(speakers.display_name(&l.speaker_key));
+        }
+        if let Some(dir) = self.dir.clone() {
+            // The writer appends to the inode it opened: reopen it after the atomic rewrite.
+            self.writer = None;
+            rewrite_transcript(&dir, &meta.lines)?;
+            self.writer = Some(TranscriptWriter::open(&dir)?);
+            meta.write_meeting_json()?;
+            if let Some(index) = &self.ctx.index {
+                index
+                    .lock()
+                    .replace_segments(&self.meeting_id, &meta.lines, &meta.speakers)?;
+            }
+        }
+        Ok((meta.speakers_ipc(), relabels))
+    }
 }
 
 /// Last-value-wins rate limiter for `transcript://partial` (10 Hz per source).
@@ -63,11 +1180,118 @@ impl PartialLimiter {
         now_ms: u64,
         text: String,
     ) -> Option<String> {
-        todo!()
+        let i = src_idx(source);
+        if self.due(i, now_ms) {
+            self.last_emit_ms[i] = Some(now_ms);
+            self.pending[i] = None;
+            Some(text)
+        } else {
+            self.pending[i] = Some(text);
+            None
+        }
     }
 
     /// Flushes a pending value whose interval has elapsed.
     pub fn poll(&mut self, source: mt_core::ipc::Source, now_ms: u64) -> Option<String> {
-        todo!()
+        let i = src_idx(source);
+        if self.pending[i].is_some() && self.due(i, now_ms) {
+            self.last_emit_ms[i] = Some(now_ms);
+            self.pending[i].take()
+        } else {
+            None
+        }
+    }
+
+    /// Takes a pending value regardless of the interval (stream end).
+    pub fn flush(&mut self, source: mt_core::ipc::Source) -> Option<String> {
+        self.pending[src_idx(source)].take()
+    }
+
+    fn due(&self, i: usize, now_ms: u64) -> bool {
+        self.last_emit_ms[i].is_none_or(|t| now_ms.saturating_sub(t) >= self.min_interval_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_limiter_last_value_wins() {
+        let mut l = PartialLimiter::new(10);
+        assert_eq!(l.offer(Source::Mic, 0, "a".into()).as_deref(), Some("a"));
+        assert_eq!(l.offer(Source::Mic, 30, "ab".into()), None);
+        assert_eq!(l.offer(Source::Mic, 60, "abc".into()), None);
+        // Independent per source.
+        assert_eq!(
+            l.offer(Source::System, 60, "x".into()).as_deref(),
+            Some("x")
+        );
+        assert_eq!(l.poll(Source::Mic, 90), None, "interval not elapsed");
+        assert_eq!(l.poll(Source::Mic, 100).as_deref(), Some("abc"));
+        assert_eq!(l.poll(Source::Mic, 300), None, "nothing pending");
+        assert_eq!(l.offer(Source::Mic, 150, "d".into()), None);
+        assert_eq!(l.flush(Source::Mic).as_deref(), Some("d"));
+        assert_eq!(l.flush(Source::Mic), None);
+    }
+
+    #[test]
+    fn partial_limiter_zero_hz_is_clamped() {
+        let mut l = PartialLimiter::new(0);
+        assert!(l.offer(Source::Mic, 0, "a".into()).is_some());
+        assert!(l.offer(Source::Mic, 999, "b".into()).is_none());
+        assert!(l.poll(Source::Mic, 1000).is_some());
+    }
+
+    #[test]
+    fn aligned_wav_pads_gaps_and_carries_over() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(tmp.path().join("system.wav")).expect("utf8");
+        let mut w = AlignedWav::open(&path).expect("open");
+        w.write_at(0, &[1; 1600]).expect("w");
+        // 1 s gap: padded with silence.
+        w.write_at(1_100, &[2; 1600]).expect("w");
+        assert_eq!(w.samples, 1_100 * 16 + 1600);
+        // Small jitter is not padded.
+        w.write_at(1_250, &[3; 1600]).expect("w");
+        assert_eq!(w.samples, 1_100 * 16 + 3200);
+        w.finalize().expect("finalize");
+        let samples = read_wav_samples(&path).expect("read");
+        assert_eq!(samples.len() as u64, 1_100 * 16 + 3200);
+        assert_eq!(samples[0], 1);
+        assert_eq!(samples[1600], 0);
+        assert_eq!(samples[1_100 * 16], 2);
+        // Resume: the old samples are kept and the clock continues.
+        let mut w = AlignedWav::open(&path).expect("reopen");
+        assert_eq!(w.samples, 1_100 * 16 + 3200);
+        w.write_at(5_000, &[4; 160]).expect("w");
+        w.finalize().expect("finalize");
+        let samples = read_wav_samples(&path).expect("read");
+        assert_eq!(samples.len(), 5_000 * 16 + 160);
+        assert_eq!(samples[5_000 * 16], 4);
+    }
+
+    #[test]
+    fn forwarder_reports_activity_and_permanent_loss() {
+        let ev = CaptureEvent::StreamDown {
+            kind: StreamKind::System,
+            reason: "x".into(),
+            permanent: true,
+        };
+        assert!(matches!(
+            forwardable(&ev),
+            Some(PipelineEvent::StreamLost(Source::System))
+        ));
+        let ev = CaptureEvent::StreamDown {
+            kind: StreamKind::System,
+            reason: "x".into(),
+            permanent: false,
+        };
+        assert!(forwardable(&ev).is_none());
+        let ev = CaptureEvent::Activity(mt_capture::activity::Activity {
+            mic_active: true,
+            system_active: false,
+        });
+        assert!(matches!(forwardable(&ev), Some(PipelineEvent::Activity(_))));
     }
 }

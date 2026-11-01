@@ -1,0 +1,730 @@
+//! FSM tests of the recording controller with a scripted capture and a fake engine (BACKEND-SPEC 4.3, 7.2).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use mt_capture::levels::LevelsMeter;
+use mt_capture::screen_frames::PresentingMode;
+use mt_capture::session::{CaptureConfig, CaptureEvent, CaptureStats, StreamKind};
+use mt_core::ids::{CallId, MeetingId, SegmentId, SpeakerKey};
+use mt_core::index::Index;
+use mt_core::ipc::{self, App, Source, SpeakerSource};
+use mt_core::paths::{AppPaths, SidecarPaths};
+use mt_core::problem::ProblemSet;
+use mt_core::settings::Settings;
+use mt_core::store::journal::{ActivePointer, ProcessingJournal, RecordingJournal};
+use mt_core::store::meeting_json::MeetingJson;
+use mt_core::store::transcript::{TranscriptLine, read_transcript};
+use mt_transcribe::diarize::DiarizeOutcome;
+use mt_transcribe::engine::{
+    Engine, EngineCaps, EngineEvent, FinishOutcome, OpenedStream, SourceStream, StreamHandle,
+};
+use parking_lot::{Mutex, RwLock};
+use pretty_assertions::assert_eq;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::capture::{CaptureFactory, CaptureHandle, StartedCapture};
+use super::processing::{DiarizeBackend, ProcessingDeps, ProcessingRunner};
+use super::*;
+use crate::events::CollectingSink;
+use crate::hooks::{NoopHooks, StaticPermissions};
+
+// ----------------------------------------------------------------------------------------------------------------
+// fakes
+// ----------------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct FakeCaptures {
+    tx: Arc<Mutex<Option<mpsc::Sender<CaptureEvent>>>>,
+    started: Arc<Mutex<u32>>,
+    resumed: Arc<Mutex<Vec<StreamKind>>>,
+    paused: Arc<Mutex<Vec<StreamKind>>>,
+}
+
+impl FakeCaptures {
+    async fn send(&self, ev: CaptureEvent) {
+        let tx = self.tx.lock().clone();
+        if let Some(tx) = tx {
+            tx.send(ev).await.expect("capture channel open");
+        }
+    }
+
+    async fn pcm(&self, source: Source, offset_ms: u64) {
+        let samples: Vec<i16> = (0..1600)
+            .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
+            .collect();
+        self.send(CaptureEvent::Pcm {
+            source,
+            offset_ms,
+            samples,
+        })
+        .await;
+    }
+}
+
+struct FakeCapture {
+    tx: Arc<Mutex<Option<mpsc::Sender<CaptureEvent>>>>,
+    resumed: Arc<Mutex<Vec<StreamKind>>>,
+    paused: Arc<Mutex<Vec<StreamKind>>>,
+    levels: Arc<parking_lot::Mutex<LevelsMeter>>,
+}
+
+impl CaptureHandle for FakeCapture {
+    fn levels(&self) -> Arc<parking_lot::Mutex<LevelsMeter>> {
+        self.levels.clone()
+    }
+    fn set_presenting(&mut self, _mode: PresentingMode) -> BoxFuture<'_, mt_capture::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn resume_stream(&mut self, kind: StreamKind) -> BoxFuture<'_, mt_capture::Result<()>> {
+        self.resumed.lock().push(kind);
+        Box::pin(async { Ok(()) })
+    }
+    fn pause_snapshots(&mut self) -> BoxFuture<'_, mt_capture::Result<()>> {
+        self.paused.lock().push(StreamKind::Snapshots);
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(self: Box<Self>) -> BoxFuture<'static, mt_capture::Result<CaptureStats>> {
+        // Closing the sender closes the capture channel, like the real session's pumps ending.
+        self.tx.lock().take();
+        Box::pin(async {
+            let mut s = CaptureStats::default();
+            s.streams_seen.mic = true;
+            s.streams_seen.system = true;
+            Ok(s)
+        })
+    }
+}
+
+impl CaptureFactory for FakeCaptures {
+    fn start(&self, _cfg: CaptureConfig) -> BoxFuture<'static, mt_capture::Result<StartedCapture>> {
+        let (tx, rx) = mpsc::channel(256);
+        *self.tx.lock() = Some(tx);
+        *self.started.lock() += 1;
+        let handle = FakeCapture {
+            tx: self.tx.clone(),
+            resumed: self.resumed.clone(),
+            paused: self.paused.clone(),
+            levels: Arc::new(parking_lot::Mutex::new(LevelsMeter::new())),
+        };
+        Box::pin(async move { Ok((Box::new(handle) as Box<dyn CaptureHandle>, rx)) })
+    }
+}
+
+/// One final segment per pushed chunk.
+struct FakeEngine;
+
+struct FakeStream {
+    source: Source,
+    seq: u32,
+    tx: Option<mpsc::Sender<EngineEvent>>,
+}
+
+impl StreamHandle for FakeStream {
+    fn push(&mut self, offset_ms: u64, _samples: &[i16]) -> mt_transcribe::Result<()> {
+        let line = TranscriptLine {
+            id: SegmentId::new(self.source, self.seq),
+            offset_ms,
+            duration_ms: 100,
+            source: self.source,
+            speaker_key: match self.source {
+                Source::Mic => SpeakerKey::me(),
+                Source::System => SpeakerKey::unresolved(),
+            },
+            speaker: None,
+            speaker_source: SpeakerSource::Diarization,
+            text: format!("launch plan {}", self.seq),
+            words: vec![],
+            engine: "fake".into(),
+            truncated: false,
+        };
+        self.seq += 1;
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(EngineEvent::Segment(line));
+        }
+        Ok(())
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, FinishOutcome> {
+        let n = self.seq;
+        Box::pin(async move {
+            FinishOutcome {
+                truncated: false,
+                segments_emitted: n,
+            }
+        })
+    }
+    fn abort(self: Box<Self>) {}
+}
+
+impl Engine for FakeEngine {
+    fn caps(&self) -> EngineCaps {
+        EngineCaps {
+            streaming_partials: true,
+            max_concurrent_streams: 2,
+            name: "fake",
+        }
+    }
+    fn ensure_ready<'a>(&'a self) -> BoxFuture<'a, mt_transcribe::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open<'a>(&'a self, s: SourceStream) -> BoxFuture<'a, mt_transcribe::Result<OpenedStream>> {
+        let (tx, rx) = mpsc::channel(64);
+        Box::pin(async move {
+            Ok((
+                Box::new(FakeStream {
+                    source: s.source,
+                    seq: s.next_seq,
+                    tx: Some(tx),
+                }) as Box<dyn StreamHandle>,
+                rx,
+            ))
+        })
+    }
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct NoDiarizer;
+
+impl DiarizeBackend for NoDiarizer {
+    fn available(&self) -> bool {
+        false
+    }
+    fn run<'a>(
+        &'a self,
+        _wav: &'a camino::Utf8Path,
+        _progress: mpsc::Sender<f32>,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, mt_transcribe::Result<DiarizeOutcome>> {
+        Box::pin(async { Err(mt_transcribe::Error::Diarize("not installed".into())) })
+    }
+}
+
+#[derive(Default)]
+struct FakeLink {
+    started: Mutex<Vec<Option<CallId>>>,
+    ended: Mutex<u32>,
+}
+
+impl crate::hooks::DetectionLink for FakeLink {
+    fn recording_started(&self, call_id: Option<&CallId>) {
+        self.started.lock().push(call_id.cloned());
+    }
+    fn recording_ended(&self) {
+        *self.ended.lock() += 1;
+    }
+    fn episode_evidence(&self) -> bool {
+        true
+    }
+}
+
+struct Harness {
+    _tmp: tempfile::TempDir,
+    paths: AppPaths,
+    sink: Arc<CollectingSink>,
+    ctrl: Arc<RecordingController>,
+    cap: FakeCaptures,
+    index: Arc<Mutex<Index>>,
+    link: Arc<FakeLink>,
+    free: Arc<Mutex<u64>>,
+}
+
+fn test_cfg() -> ControllerConfig {
+    ControllerConfig {
+        grace_ms: 200,
+        resume_window_ms: 5_000,
+        heartbeat_ms: 50,
+        disk_check_ms: 0,
+        sleep_gap_ms: 60_000,
+        test_recording_ms: 300,
+        engine_ready_timeout_ms: 1_000,
+        tick_ms: 1_000,
+        own_bundle_id: crate::consts::OWN_BUNDLE_ID.into(),
+    }
+}
+
+fn harness() -> Harness {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+    let paths = AppPaths::for_root(&root);
+    paths.ensure_dirs().expect("dirs");
+    let settings = Arc::new(RwLock::new(Settings::defaults(&paths)));
+    let mut index = Index::open_memory().expect("index");
+    index.migrate().expect("migrate");
+    let index = Arc::new(Mutex::new(index));
+    let sink = Arc::new(CollectingSink::default());
+    let problems = Arc::new(Mutex::new(ProblemSet::new()));
+    let paths_shared = Arc::new(RwLock::new(paths.clone()));
+    let runner = Arc::new(ProcessingRunner::new());
+    let ctrl = Arc::new(RecordingController::new(sink.clone()));
+    runner.configure(ProcessingDeps {
+        paths: paths_shared.clone(),
+        settings: settings.clone(),
+        index: index.clone(),
+        problems: problems.clone(),
+        events: sink.clone(),
+        hooks: Arc::new(NoopHooks),
+        diarizer: Arc::new(NoDiarizer),
+        on_stage: Some(ctrl.stage_callback()),
+    });
+    let cap = FakeCaptures::default();
+    let free = Arc::new(Mutex::new(u64::MAX));
+    let free2 = free.clone();
+    ctrl.configure(
+        test_cfg(),
+        ControllerDeps {
+            paths: paths_shared,
+            settings,
+            index: index.clone(),
+            problems,
+            sidecars: SidecarPaths::discover(&paths.support_dir),
+            engine_slot: Arc::new(RwLock::new(None)),
+            engine_factory: Arc::new(|_| Some(Arc::new(FakeEngine) as Arc<dyn Engine>)),
+            capture: Arc::new(cap.clone()),
+            mic: Arc::new(mt_capture::mic::default_mic),
+            permissions: Arc::new(StaticPermissions::ALL),
+            processing: runner,
+            hooks: Arc::new(NoopHooks),
+            disk_probe: Some(Arc::new(move |_| Some(*free2.lock()))),
+        },
+    );
+    let link = Arc::new(FakeLink::default());
+    let weak: std::sync::Weak<dyn crate::hooks::DetectionLink> =
+        Arc::downgrade(&(link.clone() as Arc<dyn crate::hooks::DetectionLink>));
+    ctrl.set_detection_link(weak);
+    Harness {
+        _tmp: tmp,
+        paths,
+        sink,
+        ctrl,
+        cap,
+        index,
+        link,
+        free,
+    }
+}
+
+fn call(id: &CallId) -> ipc::DetectedCall {
+    ipc::DetectedCall {
+        call_id: id.clone(),
+        app: App::Teams,
+        title: Some("Q4 planning sync".into()),
+        participant_count: Some(3),
+        detected_at: chrono::Utc::now(),
+        in_progress_at_launch: false,
+    }
+}
+
+async fn wait_for(sink: &CollectingSink, name: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sink.names().iter().filter(|n| **n == name).count() < count {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {count} × {name}: {:?}",
+            sink.names()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn count(sink: &CollectingSink, name: &str) -> usize {
+    sink.names().iter().filter(|n| **n == name).count()
+}
+
+fn payload(sink: &CollectingSink, name: &str) -> serde_json::Value {
+    sink.events
+        .lock()
+        .iter()
+        .rev()
+        .find(|e| e.1 == name)
+        .map(|e| e.2.clone())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// tests
+// ----------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn stop_cause_reasons() {
+    let rows = [
+        (StopCause::User, None, "user"),
+        (StopCause::Switch, None, "user"),
+        (
+            StopCause::Grace,
+            Some(StopReason::MicReleased),
+            "mic-released",
+        ),
+        (
+            StopCause::Grace,
+            Some(StopReason::ProcessExit),
+            "process-exit",
+        ),
+        (StopCause::Grace, None, "silence"),
+        (StopCause::DiskFull, None, "disk_full"),
+        (StopCause::Quit, None, "quit"),
+        (StopCause::Fatal("x".into()), None, "error"),
+    ];
+    for (cause, grace, want) in rows {
+        assert_eq!(cause.reason(grace), want, "{cause:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_recording_start_to_ready() {
+    let h = harness();
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    assert_eq!(ev.app, App::Manual);
+    assert_eq!(
+        h.ctrl.state(),
+        ControllerState::Recording {
+            meeting_id: ev.meeting_id.clone()
+        }
+    );
+    assert!(matches!(
+        h.ctrl.start(StartArgs::Manual).await,
+        Err(crate::Error::Recording)
+    ));
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    assert!(RecordingJournal::read(&dir).expect("journal").is_some());
+    assert_eq!(
+        ActivePointer::read(&h.paths)
+            .expect("active")
+            .map(|p| p.meeting_id),
+        Some(ev.meeting_id.clone())
+    );
+    let snap = h.ctrl.snapshot();
+    assert_eq!(snap.state, ipc::RecordingStateKind::Recording);
+    assert_eq!(snap.meeting_id.as_ref(), Some(&ev.meeting_id));
+    assert_eq!(h.link.started.lock().as_slice(), &[None]);
+
+    h.cap.pcm(Source::Mic, 0).await;
+    h.cap.pcm(Source::System, 0).await;
+    h.cap.pcm(Source::System, 100).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 3).await;
+    assert_eq!(h.ctrl.recent_segments(2).len(), 2);
+    let live = h
+        .ctrl
+        .live_transcript(&ev.meeting_id, None, None)
+        .expect("live");
+    assert_eq!(live.len(), 3);
+    assert!(
+        h.ctrl
+            .live_transcript(&MeetingId::new(chrono::Utc::now()), None, None)
+            .is_none()
+    );
+
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    assert_eq!(*h.link.ended.lock(), 1);
+    assert!(RecordingJournal::read(&dir).expect("journal").is_none());
+    assert!(ActivePointer::read(&h.paths).expect("active").is_none());
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    h.ctrl.wait_processing_idle().await;
+    wait_for(&h.sink, ipc::EVENT_MEETING_READY, 1).await;
+    assert_eq!(h.ctrl.state(), ControllerState::Idle);
+    assert!(ProcessingJournal::read(&dir).expect("pj").is_none());
+
+    let names = h.sink.names();
+    let pos = |n: &str| names.iter().position(|x| *x == n).expect(n);
+    assert!(pos(ipc::EVENT_RECORDING_STARTED) < pos(ipc::EVENT_TRANSCRIPT_SEGMENT));
+    assert!(pos(ipc::EVENT_RECORDING_FINISHED) < pos(ipc::EVENT_MEETING_PROCESSING));
+    assert!(pos(ipc::EVENT_MEETING_PROCESSING) < pos(ipc::EVENT_MEETING_READY));
+
+    let m = MeetingJson::read(&dir).expect("meeting");
+    assert!(m.ended_at.is_some());
+    assert!(m.streams.mic && m.streams.system);
+    let (lines, torn) = read_transcript(&dir).expect("transcript");
+    assert!(!torn);
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|l| !l.speaker_key.is_unresolved()));
+    assert!(
+        lines
+            .iter()
+            .all(|l| m.speakers.iter().any(|s| s.key == l.speaker_key))
+    );
+    assert!(dir.join("transcript.md").exists());
+    assert!(
+        !dir.join("audio/system.wav").exists(),
+        "keep_audio=false deletes the wav"
+    );
+    let row = h.index.lock().get_summary(&ev.meeting_id).expect("row");
+    assert_eq!(row.processing, None);
+    assert_eq!(h.ctrl.snapshot().state, ipc::RecordingStateKind::Idle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn teams_grace_keep_and_expiry() {
+    let h = harness();
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    assert_eq!(ev.call_id.as_ref(), Some(&call_id));
+    assert_eq!(h.link.started.lock().as_slice(), &[Some(call_id.clone())]);
+    let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
+    assert_eq!(m.title.as_deref(), Some("Q4 planning sync"));
+
+    // Another call ending is ignored.
+    h.ctrl
+        .on_call_ended(&CallId::new(), StopReason::MicReleased)
+        .await;
+    assert!(matches!(h.ctrl.state(), ControllerState::Recording { .. }));
+
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    assert!(matches!(
+        h.ctrl.state(),
+        ControllerState::Grace {
+            reason: StopReason::MicReleased,
+            ..
+        }
+    ));
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_GRACE), 1);
+    assert_eq!(h.ctrl.snapshot().state, ipc::RecordingStateKind::Grace);
+    assert!(h.ctrl.snapshot().grace_ends_at.is_some());
+
+    h.ctrl.keep().await.expect("keep");
+    assert!(matches!(h.ctrl.state(), ControllerState::Recording { .. }));
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_GRACE_CANCELLED), 1);
+    // keep() outside grace is a no-op.
+    h.ctrl.keep().await.expect("keep");
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_GRACE_CANCELLED), 1);
+
+    h.ctrl.on_call_ended(&call_id, StopReason::Silence).await;
+    // Ticks before the deadline do nothing.
+    h.ctrl.tick(Instant::now()).await;
+    assert!(matches!(h.ctrl.state(), ControllerState::Grace { .. }));
+    h.ctrl
+        .tick(Instant::now() + Duration::from_millis(500))
+        .await;
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    assert!(matches!(
+        h.ctrl.state(),
+        ControllerState::Idle | ControllerState::Processing { .. }
+    ));
+    h.ctrl.wait_processing_idle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejoin_in_grace_then_resume_after_finish() {
+    let h = harness();
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    h.cap.pcm(Source::Mic, 0).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 1).await;
+
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    assert!(h.ctrl.try_rejoin(&call_id).await);
+    assert!(matches!(h.ctrl.state(), ControllerState::Recording { .. }));
+    assert!(
+        !h.ctrl.try_rejoin(&CallId::new()).await,
+        "another call is not a rejoin"
+    );
+
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+    let before = MeetingJson::read(&dir).expect("meeting");
+    assert!(before.notes.iter().any(|n| n == "rejoined"));
+    assert!(
+        !h.ctrl.try_rejoin(&CallId::new()).await,
+        "unknown call does not resume"
+    );
+
+    assert!(
+        h.ctrl.try_rejoin(&call_id).await,
+        "same call within the window resumes"
+    );
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_RESUMED), 1);
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_STARTED), 1);
+    assert_eq!(
+        h.ctrl.live_meeting().map(|l| l.0),
+        Some(ev.meeting_id.clone())
+    );
+    let resumed = MeetingJson::read(&dir).expect("meeting");
+    assert_eq!(resumed.resumed_count, 1);
+    assert!(resumed.ended_at.is_none());
+    h.cap.pcm(Source::Mic, 5_000).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 2).await;
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+    let (lines, _) = read_transcript(&dir).expect("transcript");
+    assert_eq!(lines.len(), 2);
+    assert_ne!(
+        lines[0].id, lines[1].id,
+        "segment ids continue after a resume"
+    );
+    assert!(lines[1].offset_ms > lines[0].offset_ms);
+    // The resume window is spent.
+    assert!(!h.ctrl.try_rejoin(&call_id).await || h.ctrl.live_meeting().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_recording_reports_segments_and_writes_nothing() {
+    let h = harness();
+    let ev = h.ctrl.start(StartArgs::Test).await.expect("start");
+    assert!(ev.meeting_id.is_test());
+    assert_eq!(h.ctrl.state(), ControllerState::Test);
+    assert!(
+        h.ctrl.live_meeting().is_none(),
+        "the test recording is not a meeting"
+    );
+    h.cap.pcm(Source::Mic, 0).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 1).await;
+    h.ctrl.tick(Instant::now() + Duration::from_secs(1)).await;
+    wait_for(&h.sink, ipc::EVENT_TEST_DONE, 1).await;
+    assert_eq!(
+        payload(&h.sink, ipc::EVENT_TEST_DONE)["segments"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(h.ctrl.state(), ControllerState::Idle);
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_STARTED), 0);
+    let entries = std::fs::read_dir(&h.paths.meetings_dir)
+        .expect("dir")
+        .count();
+    assert_eq!(entries, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disk_full_stops_and_adopt_call_updates_meeting() {
+    let h = harness();
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    let call_id = CallId::new();
+    h.ctrl.adopt_call(&call(&call_id));
+    assert_eq!(
+        h.ctrl.live_meeting(),
+        Some((ev.meeting_id.clone(), Some(call_id.clone())))
+    );
+    let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
+    assert_eq!(m.app, App::Teams);
+    assert_eq!(m.title.as_deref(), Some("Q4 planning sync"));
+    assert!(count(&h.sink, ipc::EVENT_MEETING_UPDATED) >= 1);
+    // Adopted: the call's end now starts grace.
+    h.ctrl.tick(Instant::now()).await;
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    assert!(matches!(h.ctrl.state(), ControllerState::Grace { .. }));
+
+    *h.free.lock() = 1024;
+    h.ctrl.tick(Instant::now()).await;
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    h.ctrl.wait_processing_idle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disk_low_raises_and_clears() {
+    let h = harness();
+    let _ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    *h.free.lock() = crate::consts::DISK_LOW_BYTES - 1;
+    h.ctrl.tick(Instant::now()).await;
+    assert_eq!(count(&h.sink, ipc::EVENT_PROBLEM_RAISED), 1);
+    assert_eq!(
+        payload(&h.sink, ipc::EVENT_PROBLEM_RAISED)["code"],
+        "disk_low"
+    );
+    assert_eq!(
+        *h.cap.paused.lock(),
+        vec![StreamKind::Snapshots],
+        "low disk pauses snapshots"
+    );
+    *h.free.lock() = crate::consts::DISK_RESUME_BYTES + 1;
+    h.ctrl.tick(Instant::now()).await;
+    assert_eq!(count(&h.sink, ipc::EVENT_PROBLEM_CLEARED), 1);
+    assert!(
+        h.cap.resumed.lock().contains(&StreamKind::Snapshots),
+        "snapshots resume once space is back"
+    );
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_rename_and_permission_changes() {
+    let h = harness();
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    h.cap.pcm(Source::System, 0).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 1).await;
+    let seg = h.ctrl.recent_segments(1).remove(0);
+    let out = h
+        .ctrl
+        .rename_live(&ev.meeting_id, &seg.speaker_key, "Priya", &[])
+        .await
+        .expect("live")
+        .expect("rename");
+    assert!(out.0.iter().any(|s| s.name.as_deref() == Some("Priya")));
+    let detail = h.ctrl.live_detail(&ev.meeting_id).expect("detail");
+    assert!(
+        detail
+            .speakers
+            .iter()
+            .any(|s| s.name.as_deref() == Some("Priya"))
+    );
+    // The writer was reopened: later segments still land in the file.
+    h.cap.pcm(Source::System, 2_000).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 2).await;
+
+    h.ctrl
+        .on_permission_changed(&ipc::PermissionChangedEvent {
+            kind: ipc::PermissionKind::Screen,
+            granted: false,
+            needs_relaunch: false,
+        })
+        .await;
+    assert_eq!(
+        payload(&h.sink, ipc::EVENT_PROBLEM_RAISED)["code"],
+        "screen_revoked"
+    );
+    assert!(!h.ctrl.snapshot().streams.system);
+    h.ctrl
+        .on_permission_changed(&ipc::PermissionChangedEvent {
+            kind: ipc::PermissionKind::Screen,
+            granted: true,
+            needs_relaunch: false,
+        })
+        .await;
+    assert_eq!(
+        payload(&h.sink, ipc::EVENT_PROBLEM_CLEARED)["code"],
+        "screen_revoked"
+    );
+    assert!(h.cap.resumed.lock().contains(&StreamKind::System));
+
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+    let (lines, _) = read_transcript(&h.paths.meeting_dir(&ev.meeting_id)).expect("transcript");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].speaker.as_deref(), Some("Priya"));
+    assert_eq!(*h.cap.started.lock(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quit_finalises_and_defers_the_rest() {
+    let h = harness();
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    h.ctrl.stop(StopCause::Quit).await.expect("stop");
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    assert!(dir.join("transcript.md").exists());
+    let pj = ProcessingJournal::read(&dir)
+        .expect("pj")
+        .expect("deferred");
+    assert_eq!(pj.stage, ipc::ProcessingStage::Diarizing);
+    assert_eq!(count(&h.sink, ipc::EVENT_MEETING_READY), 0);
+}

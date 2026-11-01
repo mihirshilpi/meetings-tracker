@@ -2,8 +2,6 @@
 //!
 //! Depends on nothing else in the workspace (BACKEND-SPEC section 1.0). The public API is the contract in
 //! BACKEND-SPEC section 1.1; `ipc` is frozen (Appendix B). Everything else is WP1's to implement.
-// Stub phase: every body below is `todo!()` until WP1 lands. Remove this allow with the implementation.
-#![allow(dead_code, unused, clippy::ptr_arg)]
 
 pub mod audio;
 pub mod consts;
@@ -22,7 +20,8 @@ pub mod store;
 pub mod time;
 pub mod ui_state;
 
-#[cfg(feature = "test-util")]
+/// Deterministic fixture storage root (feature `test-util`; always compiled for this crate's own tests).
+#[cfg(any(test, feature = "test-util"))]
 pub mod fixture_builder;
 
 pub use error::{Error, Result};

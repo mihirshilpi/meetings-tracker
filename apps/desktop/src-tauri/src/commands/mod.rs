@@ -11,6 +11,17 @@ pub mod settings;
 
 pub type CmdResult<T> = std::result::Result<T, mt_core::ipc::InvokeError>;
 
+/// Runs blocking filesystem / SQLite work off the async runtime.
+pub(crate) async fn blocking<T, F>(f: F) -> crate::Result<T>
+where
+    F: FnOnce() -> crate::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| crate::Error::Internal(format!("blocking task: {e}")))?
+}
+
 /// The `invoke_handler` for `tauri::Builder`.
 pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
@@ -56,11 +67,18 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         models::copy_external_models,
         models::download_model,
         models::cancel_download,
+        models::cancel_copy_external_models,
         models::set_active_engine,
         mcp::get_mcp_config,
         mcp::check_mcp,
         misc::show_main_window,
         misc::report_issue,
         misc::open_logs,
+        misc::reveal_path,
+        misc::get_app_info,
+        misc::open_settings,
+        misc::open_onboarding,
+        misc::close_onboarding,
+        mcp::reinstall_mcp,
     ]
 }

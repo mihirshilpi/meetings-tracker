@@ -1,0 +1,489 @@
+[
+ {
+  "at_ms": 0,
+  "emit": {
+   "type": "apps",
+   "apps": [
+    {
+     "bundle_id": "com.microsoft.teams2",
+     "pid": 4812,
+     "name": "Microsoft Teams",
+     "helper_pids": [
+      4830,
+      4841
+     ],
+     "launched_at": 1730369000000
+    }
+   ]
+  }
+ },
+ {
+  "at_ms": 6000,
+  "emit": {
+   "type": "windows",
+   "owner_pid": 4812,
+   "call_window": {
+    "id": 9123,
+    "title": "Q4 planning sync | Microsoft Teams",
+    "meeting_name": "Q4 planning sync",
+    "bounds": {
+     "x": 120,
+     "y": 80,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "call"
+   },
+   "main_window": {
+    "id": 9001,
+    "title": "Chat | Microsoft Teams",
+    "meeting_name": null,
+    "bounds": {
+     "x": 0,
+     "y": 0,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "main"
+   },
+   "compact_window": null,
+   "popout_windows": [],
+   "presenting_toolbar": null,
+   "sharing": "none",
+   "all": []
+  }
+ },
+ {
+  "at_ms": 6500,
+  "emit": {
+   "type": "ax_status",
+   "available": true,
+   "reason": null,
+   "web_area_pid": 4830
+  }
+ },
+ {
+  "at_ms": 10000,
+  "emit": {
+   "type": "roster",
+   "source": "tiles",
+   "participants": [
+    {
+     "name": "Priya Natarajan",
+     "muted": false,
+     "speaking": true,
+     "role": null
+    },
+    {
+     "name": "Jon Doe",
+     "muted": true,
+     "speaking": false,
+     "role": "Organizer"
+    },
+    {
+     "name": "Alex Kim",
+     "muted": true,
+     "speaking": false,
+     "role": null
+    }
+   ],
+   "count": 3,
+   "truncated": false,
+   "available": true
+  }
+ },
+ {
+  "at_ms": 12000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 32000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 52000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 72000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 92000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 112000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 132000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 152000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 172000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 192000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 212000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 232000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 240000,
+  "emit": {
+   "type": "windows",
+   "owner_pid": 4812,
+   "call_window": {
+    "id": 9123,
+    "title": "Q4 planning sync | Microsoft Teams",
+    "meeting_name": "Q4 planning sync",
+    "bounds": {
+     "x": 120,
+     "y": 80,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "call"
+   },
+   "main_window": {
+    "id": 9001,
+    "title": "Chat | Microsoft Teams",
+    "meeting_name": null,
+    "bounds": {
+     "x": 0,
+     "y": 0,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "main"
+   },
+   "compact_window": null,
+   "popout_windows": [],
+   "presenting_toolbar": {
+    "id": 9200,
+    "title": null,
+    "meeting_name": null,
+    "bounds": {
+     "x": 600,
+     "y": 0,
+     "w": 400,
+     "h": 40
+    },
+    "layer": 25,
+    "on_screen": true,
+    "class": "toolbar"
+   },
+   "sharing": "local",
+   "all": []
+  }
+ },
+ {
+  "at_ms": 252000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 272000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 292000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 300000,
+  "emit": {
+   "type": "windows",
+   "owner_pid": 4812,
+   "call_window": {
+    "id": 9123,
+    "title": "Q4 planning sync | Microsoft Teams",
+    "meeting_name": "Q4 planning sync",
+    "bounds": {
+     "x": 120,
+     "y": 80,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "call"
+   },
+   "main_window": {
+    "id": 9001,
+    "title": "Chat | Microsoft Teams",
+    "meeting_name": null,
+    "bounds": {
+     "x": 0,
+     "y": 0,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "main"
+   },
+   "compact_window": null,
+   "popout_windows": [],
+   "presenting_toolbar": null,
+   "sharing": "none",
+   "all": []
+  }
+ },
+ {
+  "at_ms": 312000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 332000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 352000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 372000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 392000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 412000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 432000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 452000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 472000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 492000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 512000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 532000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 552000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 572000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Priya Natarajan",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 592000,
+  "emit": {
+   "type": "active_speaker",
+   "name": "Jon Doe",
+   "confidence": "ax_speaking_suffix",
+   "available": true
+  }
+ },
+ {
+  "at_ms": 600500,
+  "emit": {
+   "type": "windows",
+   "owner_pid": 4812,
+   "call_window": null,
+   "main_window": {
+    "id": 9001,
+    "title": "Chat | Microsoft Teams",
+    "meeting_name": null,
+    "bounds": {
+     "x": 0,
+     "y": 0,
+     "w": 1440,
+     "h": 900
+    },
+    "layer": 0,
+    "on_screen": true,
+    "class": "main"
+   },
+   "compact_window": null,
+   "popout_windows": [],
+   "presenting_toolbar": null,
+   "sharing": "none",
+   "all": []
+  }
+ }
+]

@@ -54,7 +54,7 @@ tokio-tungstenite = "0.30"
 # mcp
 rmcp = { version = "3", features = ["server", "transport-io", "macros", "schemars"] }
 # tauri (app crate only)
-tauri = { version = "2.12", features = ["tray-icon", "macos-private-api", "image-png"] }
+tauri = { version = "2.12", features = ["tray-icon", "macos-private-api", "image-png", "protocol-asset"] }
 tauri-build = "2.7"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"
@@ -78,5 +78,9 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+[profile.dev]
+debug = "line-tables-only"   # keeps target/ small in CI and the container
+
 [profile.dev.package."*"]
-opt-level = 1          # image/jpeg decode in tests is slow at opt-level 0
+opt-level = 1
+debug = false          # image/jpeg decode in tests is slow at opt-level 0

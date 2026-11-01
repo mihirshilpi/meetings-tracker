@@ -1,7 +1,5 @@
 //! `mt-transcribe`: the `Engine` trait, sherpa-onnx WebSocket engines, segment accumulation, diarization, speaker
 //! merge and the model manager (BACKEND-SPEC section 1.3). Depends on `mt-core` and on `mt_capture::supervisor` only.
-// Stub phase: bodies are `todo!()` until WP3 lands. Remove this allow with the implementation.
-#![allow(dead_code, unused)]
 
 pub mod accumulator;
 pub mod constants;
@@ -20,6 +18,7 @@ pub use engine::{
 };
 use mt_core::ipc::EngineKind;
 
+/// The one error type of this crate (BACKEND-SPEC 1.3.9).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -45,4 +44,5 @@ pub enum Error {
     Cancelled,
 }
 
+/// `Result` with this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;

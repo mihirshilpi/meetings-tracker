@@ -1,11 +1,34 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions",
-  "windows": [
-    "main"
-  ],
+  "description": "Every app window: core window/event APIs and the plugin calls the pages make. Sidecars are spawned by Rust only (no shell permission).",
+  "windows": ["main", "settings", "onboarding", "hud"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:event:default",
+    "core:window:allow-set-focus",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [
+        { "path": "$HOME/Library/Application Support/MeetingsTracker/**" },
+        { "path": "$HOME/Library/Logs/MeetingsTracker/**" }
+      ]
+    },
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "x-apple.systempreferences:*" }, { "url": "https://*" }]
+    },
+    "opener:allow-reveal-item-in-dir",
+    "global-shortcut:default",
+    "autostart:default",
+    "deep-link:default",
+    "os:default",
+    "clipboard-manager:allow-write-text",
+    "dialog:default",
+    "notification:default"
   ]
 }

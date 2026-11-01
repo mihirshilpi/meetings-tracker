@@ -26,3 +26,5 @@ pub const HUD_MARGIN: f64 = 12.0;
 pub const REPORT_ISSUE_MAX_BYTES: usize = 6 * 1024;
 pub const DEEP_LINK_SCHEME: &str = "meetingstracker";
 pub const OWN_BUNDLE_ID: &str = "com.mihirshilpi.meetingstracker";
+/// HUD C headline after a disk-full stop (UI-SPEC 2.12 / BACKEND-SPEC 3.6).
+pub const HUD_SAVED_DISK_FULL_TITLE: &str = "Saved what fit";

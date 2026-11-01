@@ -1,0 +1,31 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "macOS": {
+      "minimumSystemVersion": "14.2",
+      "entitlements": "entitlements.plist",
+      "hardenedRuntime": true,
+      "signingIdentity": null,
+      "files": {
+        "../MacOS/libonnxruntime.dylib": "../binaries/libonnxruntime.dylib",
+        "../MacOS/libonnxruntime.1.28.2.dylib": "../binaries/libonnxruntime.1.28.2.dylib",
+        "../MacOS/teams-adapter.json": "../../../native/meeting-observer/teams-adapter.json"
+      }
+    },
+    "externalBin": [
+      "../binaries/macos-audio-tap",
+      "../binaries/macos-mic-listener",
+      "../binaries/macos-screen-keyframes",
+      "../binaries/macos-meeting-observer",
+      "../binaries/sherpa-onnx-online-ws",
+      "../binaries/sherpa-onnx-ws",
+      "../binaries/sherpa-onnx-diarize",
+      "../binaries/meetings-mcp"
+    ],
+    "resources": {
+      "../../../native/meeting-observer/teams-adapter.json": "teams-adapter.json",
+      "icons/tray/": "icons/tray/"
+    }
+  }
+}

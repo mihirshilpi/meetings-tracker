@@ -12,18 +12,42 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Meetings Tracker",
-        "width": 800,
-        "height": 600,
+        "url": "index.html",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 560,
         "resizable": true,
         "fullscreen": false,
-        "label": "main"
+        "visible": false,
+        "transparent": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 20,
+          "y": 20
+        },
+        "windowEffects": {
+          "effects": [
+            "sidebar"
+          ],
+          "state": "followsWindowActiveState"
+        }
       }
     ],
+    "macOSPrivateApi": true,
     "security": {
-      "csp": null
-    },
-    "macOSPrivateApi": true
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$APPDATA/**",
+          "$HOME/Library/Application Support/MeetingsTracker/**"
+        ]
+      }
+    }
   },
   "bundle": {
     "active": true,
@@ -34,9 +58,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ],
-    "android": {
-      "debugApplicationIdSuffix": ".debug"
+    ]
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "meetingstracker"
+        ]
+      }
     }
   }
 }

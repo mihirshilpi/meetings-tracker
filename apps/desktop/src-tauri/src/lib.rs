@@ -1,14 +1,13 @@
 //! Tauri app crate (`app_lib`, BACKEND-SPEC 1.5). Runtime code (anything touching `tauri`) is behind
 //! `#[cfg(feature = "desktop")]` so `cargo test -p app --no-default-features` builds the pure logic on Linux (7.5).
 //! macOS APIs live in `macos/` (WP7); `platform_stub` stands in for them elsewhere (WP5).
-// Stub phase: bodies are `todo!()` until WP5 lands. Remove this allow with the implementation.
-#![allow(dead_code, unused)]
 
 pub mod appearance;
 pub mod consts;
 pub mod deeplink;
 pub mod detection;
 pub mod events;
+pub mod hooks;
 pub mod hud;
 pub mod logging;
 pub mod permissions;
@@ -88,13 +87,104 @@ impl From<Error> for InvokeError {
     }
 }
 
-/// Tauri entry point: plugins (single-instance FIRST, deep-link, global-shortcut, autostart, opener, dialog,
-/// clipboard, nspanel, notification), `setup()` (bootstrap order of 1.5.1), `invoke_handler`.
+/// Tauri entry point: logging + panic hook, plugins (single-instance FIRST, deep-link, global-shortcut, autostart,
+/// opener, dialog, clipboard, nspanel, notification, os), `setup()` (bootstrap order of 1.5.1), `invoke_handler`,
+/// Dock reopen → `main`, and an exit path that finishes a live recording first.
+// 6.3 config: the asset protocol is on (`protocol-asset` feature, revision R1) with the default storage location in
+// the static scope; `state::allow_asset_scope` adds a user-chosen location at runtime. The macOS-only bundle keys
+// (`externalBin`, `bundle.macOS.files`,
+// resources, entitlements) live in `tauri.macos.conf.json`, so Linux builds do not require the Mac sidecar binaries.
+// `nspanel:default` is not granted: the HUD page never calls nspanel commands and the permission does not exist on
+// Linux, where capabilities are validated too.
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    use tauri::Manager;
+
+    // Logging first, so bootstrap failures are on disk. The guard lives until `run` returns.
+    let _log_guard = match mt_core::paths::AppPaths::discover() {
+        Ok(p) => match logging::init(&p.logs_dir, tauri::is_dev()) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                eprintln!("logging unavailable: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            eprintln!("app paths unavailable: {e}");
+            None
+        }
+    };
+    logging::install_panic_hook();
+
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            deeplink::handle_args(app, &args);
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![deeplink::BACKGROUND_FLAG]),
+        ))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_os::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    let app = builder
+        .setup(|app| {
+            let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let state = state::AppState::bootstrap(&handle).map_err(|e| {
+                tracing::error!(error = %e, "bootstrap failed");
+                Box::new(e) as Box<dyn std::error::Error>
+            })?;
+            app.manage(state);
+            state::post_setup(&handle).map_err(|e| {
+                tracing::error!(error = %e, "post-setup failed");
+                Box::new(e) as Box<dyn std::error::Error>
+            })?;
+            Ok(())
+        })
         .invoke_handler(commands::handler())
-        .run(tauri::generate_context!())
-        .expect("error while running Meetings Tracker");
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!(error = %e, "Meetings Tracker could not start");
+            eprintln!("Meetings Tracker could not start: {e}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|handle, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => {
+            if let Err(e) = windows::show_main(handle) {
+                tracing::warn!(error = %e, "reopen: main unavailable");
+            }
+        }
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            // `app.exit(0)` from `state::quit` passes through here with `quitting` set.
+            let quitting = handle
+                .try_state::<state::AppState>()
+                .is_none_or(|s| s.quitting.load(std::sync::atomic::Ordering::SeqCst));
+            if quitting {
+                return;
+            }
+            // The app lives in the menu bar: closing the last window is not an exit.
+            if code.is_none() {
+                api.prevent_exit();
+                return;
+            }
+            api.prevent_exit();
+            let handle = handle.clone();
+            tauri::async_runtime::spawn(async move { state::quit(&handle).await });
+        }
+        _ => {}
+    });
 }

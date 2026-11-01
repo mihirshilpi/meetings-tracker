@@ -38,3 +38,34 @@ pub const THUMB_JPEG_QUALITY: u8 = 80;
 pub fn frame_file_name(offset_ms: u64) -> String {
     format!("{FRAME_FILE_PREFIX}{offset_ms:09}{FRAME_FILE_EXT}")
 }
+
+/// True for a half-written atomic-write target (`<name>.tmp-<pid>-<rand>`) or a temp dir (`.tmp-<rand>`).
+pub fn is_tmp_file_name(name: &str) -> bool {
+    name.contains(TMP_FILE_PREFIX)
+}
+
+/// Parses the offset out of a helper frame name (`frame-000061230.jpg` → 61 230). `None` for anything else.
+pub fn parse_frame_file_name(name: &str) -> Option<u64> {
+    let digits = name
+        .strip_prefix(FRAME_FILE_PREFIX)?
+        .strip_suffix(FRAME_FILE_EXT)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_names_round_trip() {
+        assert_eq!(frame_file_name(61_230), "frame-000061230.jpg");
+        assert_eq!(parse_frame_file_name("frame-000061230.jpg"), Some(61_230));
+        assert_eq!(parse_frame_file_name("frame-.jpg"), None);
+        assert_eq!(parse_frame_file_name("thumb-000061230.jpg"), None);
+        assert!(is_tmp_file_name("meeting.json.tmp-42-abcdef"));
+        assert!(!is_tmp_file_name("meeting.json"));
+    }
+}

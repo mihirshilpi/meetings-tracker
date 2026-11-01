@@ -81,3 +81,6 @@ Argument naming: the frontend sends `#[tauri::command]` default names (top-level
 - `settings` (720×520, not resizable, `hiddenTitle`, overlay title bar; the page hides its drawn traffic lights under `data-host="tauri"`), `onboarding` (560×440), `hud` (360×76 panel) — all loading `index.html?window=…` / `hud.html`.
 - Capabilities: add `settings`, `onboarding`, `hud` to `windows`, and `core:window:allow-start-dragging` (needed for `data-tauri-drag-region` on the titlebar strips), `core:event:default`.
 - Native menu (UI-SPEC §6) should send the chords as key events or call the same commands; the page binds ⌘F, ⌘N, ⌘., ⌘,, ⌘1/2/3, ⌥⌘S, ⌘G/⇧⌘G, ⌘L, ⌘E, ⇧⌘C, ⇧⌘R, ⌘⌫ itself.
+
+## Build environment note (2026-11-01 01:10 UTC)
+- Container disk filled during WP4 (target/ reached 22 GB). Set `[profile.dev] debug = "line-tables-only"` and deps `debug = false` in the workspace Cargo.toml, removed target/debug. Expect one full rebuild.

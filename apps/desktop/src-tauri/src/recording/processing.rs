@@ -1,10 +1,106 @@
 //! `ProcessingRunner`: finalising → diarizing → indexing with `.processing.json`, retries (BACKEND-SPEC 4.3).
+//!
+//! Jobs run one at a time in FIFO order on a background task (one job per meeting: queuing a meeting that is
+//! already queued replaces its job). Every stage first writes `.processing.json{stage, attempt}` so a crash resumes
+//! at that stage on the next launch; a stage whose attempt count reached [`crate::consts::PROCESSING_MAX_ATTEMPTS`]
+//! is skipped and noted in meeting.json (a diarizer that crashes the app can never block indexing). Cancellation
+//! (resume within the resume window) takes effect at the next stage boundary.
 
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use chrono::Utc;
+use futures::future::BoxFuture;
 use mt_core::ids::MeetingId;
-use mt_core::ipc::ProcessingStage;
+use mt_core::index::Index;
+use mt_core::ipc::{self, ProblemCode, ProcessingStage};
+use mt_core::paths::AppPaths;
+use mt_core::problem::ProblemSet;
+use mt_core::settings::Settings;
+use mt_core::store::journal::ProcessingJournal;
+use mt_core::store::layout::AUDIO_DIR;
+use mt_core::store::meeting_json::DiarizationStatus;
+use mt_core::store::transcript::{rewrite_transcript, sort_lines};
+use mt_core::store::{LoadedMeeting, MeetingStore};
+use mt_transcribe::diarize::{DiarizeOutcome, Diarizer};
+use mt_transcribe::merge::{
+    MergeOptions, cap_speaker_clusters, merge_clusters, reconcile_ax_names,
+};
+use parking_lot::{Mutex, RwLock};
+use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use crate::events::{self, EventSink};
+use crate::hooks::UiHooks;
+
+/// Minimum system audio for diarization (BACKEND-SPEC 4.3 "system.wav duration ≥ 20 s").
+pub const DIARIZE_MIN_WAV_MS: u64 = 20_000;
+/// `meeting://processing{progress}` is emitted at most this often.
+const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The diarizer as the runner sees it (the app uses [`Diarizer`]; tests script clusters).
+pub trait DiarizeBackend: Send + Sync + 'static {
+    /// Binary and models present.
+    fn available(&self) -> bool;
+    /// Runs on a 16 kHz mono wav; progress in 0..=1 goes to `progress`.
+    fn run<'a>(
+        &'a self,
+        wav: &'a camino::Utf8Path,
+        progress: mpsc::Sender<f32>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, mt_transcribe::Result<DiarizeOutcome>>;
+}
+
+impl DiarizeBackend for Diarizer {
+    fn available(&self) -> bool {
+        Diarizer::available(self)
+    }
+
+    fn run<'a>(
+        &'a self,
+        wav: &'a camino::Utf8Path,
+        progress: mpsc::Sender<f32>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, mt_transcribe::Result<DiarizeOutcome>> {
+        Box::pin(Diarizer::run(self, wav, progress, cancel))
+    }
+}
+
+/// Called with `Some((meeting, stage))` when a stage starts and `None` when the runner goes idle.
+pub type StageCallback = Arc<dyn Fn(Option<(MeetingId, ProcessingStage)>) + Send + Sync>;
+
+/// What the runner needs; set once with [`ProcessingRunner::configure`].
+pub struct ProcessingDeps {
+    /// Meeting folders.
+    pub paths: Arc<RwLock<AppPaths>>,
+    /// `diarize`, `keep_audio`.
+    pub settings: Arc<RwLock<Settings>>,
+    /// The rw index.
+    pub index: Arc<Mutex<Index>>,
+    /// `diarization_failed`.
+    pub problems: Arc<Mutex<ProblemSet>>,
+    /// `meeting://processing|speakers_updated|ready`, `storage://changed`.
+    pub events: Arc<dyn EventSink>,
+    /// HUD C.
+    pub hooks: Arc<dyn UiHooks>,
+    /// The diarizer.
+    pub diarizer: Arc<dyn DiarizeBackend>,
+    /// Stage changes (the controller mirrors them into `ControllerState::Processing`).
+    pub on_stage: Option<StageCallback>,
+}
 
 pub struct ProcessingRunner {
-    queue: parking_lot::Mutex<std::collections::VecDeque<ProcessingJob>>,
+    inner: Arc<RunnerInner>,
+}
+
+struct RunnerInner {
+    queue: Mutex<VecDeque<ProcessingJob>>,
+    deps: OnceLock<ProcessingDeps>,
+    worker: Mutex<bool>,
+    running: Mutex<Option<(MeetingId, CancellationToken)>>,
+    idle: Notify,
+    disk_full: Mutex<HashSet<MeetingId>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +122,21 @@ pub enum StageDecision {
 impl ProcessingRunner {
     pub fn new() -> Self {
         Self {
-            queue: parking_lot::Mutex::new(Default::default()),
+            inner: Arc::new(RunnerInner {
+                queue: Mutex::new(VecDeque::new()),
+                deps: OnceLock::new(),
+                worker: Mutex::new(false),
+                running: Mutex::new(None),
+                idle: Notify::new(),
+                disk_full: Mutex::new(HashSet::new()),
+            }),
+        }
+    }
+
+    /// Wires the runner. A second call is ignored (logged).
+    pub fn configure(&self, deps: ProcessingDeps) {
+        if self.inner.deps.set(deps).is_err() {
+            tracing::warn!("processing: already configured");
         }
     }
 
@@ -37,18 +147,488 @@ impl ProcessingRunner {
         from: ProcessingStage,
         force: bool,
     ) -> crate::Result<()> {
-        todo!()
+        self.enqueue(ProcessingJob {
+            meeting_id,
+            from,
+            force,
+            attempt: 1,
+        })
+    }
+
+    /// Queues a job with an explicit attempt count (recovery: `attempt + 1`).
+    pub fn enqueue(&self, job: ProcessingJob) -> crate::Result<()> {
+        if self.inner.deps.get().is_none() {
+            return Err(crate::Error::Internal(
+                "processing runner not configured".into(),
+            ));
+        }
+        {
+            let mut q = self.inner.queue.lock();
+            q.retain(|j| j.meeting_id != job.meeting_id);
+            tracing::info!(meeting_id = %job.meeting_id, from = ?job.from, force = job.force, attempt = job.attempt, "processing queued");
+            q.push_back(job);
+        }
+        let mut worker = self.inner.worker.lock();
+        if !*worker {
+            *worker = true;
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move { inner.work().await });
+        }
+        Ok(())
     }
 
     /// Cancels at the next stage boundary (resume within RESUME_WINDOW).
     pub fn cancel(&self, meeting_id: &MeetingId) -> bool {
-        todo!()
+        let mut found = false;
+        {
+            let mut q = self.inner.queue.lock();
+            let before = q.len();
+            q.retain(|j| &j.meeting_id != meeting_id);
+            found |= q.len() != before;
+        }
+        if let Some((id, token)) = self.inner.running.lock().as_ref()
+            && id == meeting_id
+        {
+            token.cancel();
+            found = true;
+        }
+        if found {
+            tracing::info!(meeting_id = %meeting_id, "processing cancelled");
+        }
+        found
+    }
+
+    /// [`ProcessingRunner::cancel`], then waits until the job is no longer running.
+    pub async fn cancel_and_wait(&self, meeting_id: &MeetingId) -> bool {
+        let found = self.cancel(meeting_id);
+        loop {
+            let notified = self.inner.idle.notified();
+            if !self.is_running(meeting_id) {
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), notified).await;
+        }
+        found
+    }
+
+    /// Whether `meeting_id` is the job being processed right now.
+    pub fn is_running(&self, meeting_id: &MeetingId) -> bool {
+        self.inner
+            .running
+            .lock()
+            .as_ref()
+            .is_some_and(|(id, _)| id == meeting_id)
+    }
+
+    /// The meeting and stage being processed, if any (for `get_recording_state` when no recording is live).
+    pub fn busy(&self) -> bool {
+        *self.inner.worker.lock()
+    }
+
+    /// Waits until the queue is empty and nothing runs (tests, quit).
+    pub async fn wait_idle(&self) {
+        loop {
+            let notified = self.inner.idle.notified();
+            if !*self.inner.worker.lock() {
+                return;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), notified).await;
+        }
+    }
+
+    /// Remembers that `meeting_id` stopped on a full disk (HUD C "Saved what fit").
+    pub fn mark_disk_full(&self, meeting_id: &MeetingId) {
+        self.inner.disk_full.lock().insert(meeting_id.clone());
+    }
+
+    /// App exit: runs `finalising` now and leaves `.processing.json{diarizing}` so the next launch continues.
+    pub async fn finalise_only(&self, meeting_id: &MeetingId) -> crate::Result<()> {
+        let deps = self.inner.deps()?;
+        let ctx = StageCtx::new(deps, meeting_id.clone(), false, CancellationToken::new());
+        ctx.journal(ProcessingStage::Finalising, 1)?;
+        ctx.finalise()?;
+        ctx.journal(ProcessingStage::Diarizing, 1)?;
+        if let Err(e) = deps
+            .index
+            .lock()
+            .mark_processing(meeting_id, Some(ProcessingStage::Diarizing))
+        {
+            tracing::warn!(error = %e, "index: mark_processing failed");
+        }
+        Ok(())
+    }
+}
+
+impl RunnerInner {
+    fn deps(&self) -> crate::Result<&ProcessingDeps> {
+        self.deps
+            .get()
+            .ok_or_else(|| crate::Error::Internal("processing runner not configured".into()))
+    }
+
+    async fn work(self: Arc<Self>) {
+        loop {
+            let job = {
+                let mut q = self.queue.lock();
+                match q.pop_front() {
+                    Some(j) => j,
+                    None => {
+                        // Under the queue lock so a concurrent `enqueue` either sees the worker or spawns one.
+                        *self.worker.lock() = false;
+                        drop(q);
+                        if let Some(cb) = self.deps.get().and_then(|d| d.on_stage.clone()) {
+                            cb(None);
+                        }
+                        self.idle.notify_waiters();
+                        return;
+                    }
+                }
+            };
+            let token = CancellationToken::new();
+            *self.running.lock() = Some((job.meeting_id.clone(), token.clone()));
+            let id = job.meeting_id.clone();
+            match self.process(&job, token).await {
+                Ok(true) => tracing::info!(meeting_id = %id, "processing done"),
+                Ok(false) => tracing::info!(meeting_id = %id, "processing stopped (cancelled)"),
+                Err(e) => tracing::error!(meeting_id = %id, error = %e, "processing failed"),
+            }
+            *self.running.lock() = None;
+            self.idle.notify_waiters();
+        }
+    }
+
+    /// Runs the stages of `job`. `Ok(false)` when cancelled.
+    async fn process(&self, job: &ProcessingJob, cancel: CancellationToken) -> crate::Result<bool> {
+        let deps = self.deps()?;
+        let ctx = StageCtx::new(deps, job.meeting_id.clone(), job.force, cancel);
+        let mut stage = job.from;
+        let mut attempt = job.attempt.max(1);
+        loop {
+            if ctx.cancel.is_cancelled() {
+                return Ok(false);
+            }
+            ctx.journal(stage, attempt)?;
+            if let Err(e) = deps
+                .index
+                .lock()
+                .mark_processing(&job.meeting_id, Some(stage))
+            {
+                tracing::debug!(error = %e, "index: mark_processing (row may not exist yet)");
+            }
+            events::emit_meeting_processing(
+                deps.events.as_ref(),
+                &ipc::MeetingProcessingEvent {
+                    meeting_id: job.meeting_id.clone(),
+                    stage,
+                    progress: None,
+                },
+            );
+            if let Some(cb) = &deps.on_stage {
+                cb(Some((job.meeting_id.clone(), stage)));
+            }
+            tracing::info!(meeting_id = %job.meeting_id, ?stage, attempt, "processing stage");
+            match stage_decision(attempt) {
+                StageDecision::Skip => ctx.skip(stage, attempt)?,
+                StageDecision::Run => match stage {
+                    ProcessingStage::Finalising => ctx.finalise()?,
+                    ProcessingStage::Diarizing => ctx.diarize().await?,
+                    ProcessingStage::Indexing => {
+                        let disk_full = self.disk_full.lock().remove(&job.meeting_id);
+                        ctx.index(disk_full)?;
+                    }
+                },
+            }
+            match next_stage(stage) {
+                Some(next) => {
+                    stage = next;
+                    attempt = 1;
+                }
+                None => return Ok(true),
+            }
+        }
     }
 }
 
 impl Default for ProcessingRunner {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// One job's stage implementations.
+struct StageCtx<'a> {
+    deps: &'a ProcessingDeps,
+    id: MeetingId,
+    store: MeetingStore,
+    force: bool,
+    cancel: CancellationToken,
+}
+
+impl<'a> StageCtx<'a> {
+    fn new(
+        deps: &'a ProcessingDeps,
+        id: MeetingId,
+        force: bool,
+        cancel: CancellationToken,
+    ) -> Self {
+        let paths = deps.paths.read().clone();
+        Self {
+            deps,
+            id,
+            store: MeetingStore::new(paths),
+            force,
+            cancel,
+        }
+    }
+
+    fn dir(&self) -> camino::Utf8PathBuf {
+        self.store.meeting_dir(&self.id)
+    }
+
+    fn journal(&self, stage: ProcessingStage, attempt: u32) -> crate::Result<()> {
+        ProcessingJournal {
+            stage,
+            started_at: Utc::now(),
+            attempt,
+        }
+        .write(&self.dir())?;
+        Ok(())
+    }
+
+    fn open(&self) -> crate::Result<LoadedMeeting> {
+        Ok(self.store.open(&self.id)?)
+    }
+
+    fn save(&self, loaded: &mut LoadedMeeting) -> crate::Result<()> {
+        let stats = loaded.stats();
+        let dir = loaded.dir.clone();
+        self.store
+            .save_meeting_json(&dir, &mut loaded.meeting, &loaded.speakers, &stats)?;
+        Ok(())
+    }
+
+    fn skip(&self, stage: ProcessingStage, attempt: u32) -> crate::Result<()> {
+        tracing::warn!(meeting_id = %self.id, ?stage, attempt, "processing stage skipped after repeated failures");
+        let mut loaded = self.open()?;
+        loaded.meeting.notes.push(
+            format!("{stage:?} skipped after {} failed attempts", attempt - 1).to_lowercase(),
+        );
+        if stage == ProcessingStage::Diarizing {
+            loaded.meeting.diarization.status = DiarizationStatus::Failed;
+        }
+        self.save(&mut loaded)
+    }
+
+    /// transcript.md, mic.wav (unless keep_audio), participants, index rows.
+    fn finalise(&self) -> crate::Result<()> {
+        let mut loaded = self.open()?;
+        let sorted = loaded
+            .lines
+            .windows(2)
+            .all(|p| (p[0].offset_ms, p[0].source as u8) <= (p[1].offset_ms, p[1].source as u8));
+        if loaded.torn_tail || !sorted {
+            sort_lines(&mut loaded.lines);
+            rewrite_transcript(&loaded.dir, &loaded.lines)?;
+        }
+        // After a crash meeting.json can lag frames.json (frames are saved as they arrive); the folder is the truth.
+        loaded.meeting.frame_count = u32::try_from(loaded.frames.len()).unwrap_or(u32::MAX);
+        self.save(&mut loaded)?;
+        self.store.render_markdown(&loaded)?;
+        if !self.deps.settings.read().keep_audio {
+            remove_file_logged(&loaded.dir.join(AUDIO_DIR).join("mic.wav"));
+        }
+        let mut index = self.deps.index.lock();
+        index.upsert_meeting(&loaded.meeting, &loaded.dir, false)?;
+        index.replace_segments(&self.id, &loaded.lines, &loaded.speakers)?;
+        index.replace_frames(&self.id, &loaded.frames)?;
+        index.set_folder_bytes(&self.id, mt_core::store::dir_size(&loaded.dir))?;
+        Ok(())
+    }
+
+    async fn diarize(&self) -> crate::Result<()> {
+        let mut loaded = self.open()?;
+        let wav = loaded.dir.join(AUDIO_DIR).join("system.wav");
+        let enabled = self.force || self.deps.settings.read().diarize;
+        let wav_ms = mt_core::audio::wav_duration_ms(&wav).unwrap_or(0);
+        let skip_reason = if !enabled {
+            Some("diarization is turned off".to_owned())
+        } else if !loaded.meeting.streams.system && wav_ms == 0 {
+            Some("no system audio was recorded".to_owned())
+        } else if wav_ms < DIARIZE_MIN_WAV_MS {
+            Some(format!("{} s of system audio is too short", wav_ms / 1000))
+        } else if !self.deps.diarizer.available() {
+            Some("the diarization models are not installed".to_owned())
+        } else {
+            None
+        };
+        if let Some(reason) = skip_reason {
+            tracing::info!(meeting_id = %self.id, %reason, "diarization skipped");
+            loaded.meeting.diarization.status = DiarizationStatus::Skipped;
+            loaded
+                .meeting
+                .notes
+                .push(format!("diarization skipped: {reason}"));
+            return self.save(&mut loaded);
+        }
+
+        let (ptx, mut prx) = mpsc::channel::<f32>(16);
+        let events = self.deps.events.clone();
+        let id = self.id.clone();
+        let forward = tokio::spawn(async move {
+            let mut last: Option<std::time::Instant> = None;
+            while let Some(p) = prx.recv().await {
+                if last.is_some_and(|t| t.elapsed() < PROGRESS_MIN_INTERVAL) {
+                    continue;
+                }
+                last = Some(std::time::Instant::now());
+                events::emit_meeting_processing(
+                    events.as_ref(),
+                    &ipc::MeetingProcessingEvent {
+                        meeting_id: id.clone(),
+                        stage: ProcessingStage::Diarizing,
+                        progress: Some(p.clamp(0.0, 1.0)),
+                    },
+                );
+            }
+        });
+        let outcome = self
+            .deps
+            .diarizer
+            .run(&wav, ptx, self.cancel.child_token())
+            .await;
+        let _ = forward.await;
+        let outcome = match outcome {
+            Ok(o) => o,
+            Err(mt_transcribe::Error::Cancelled) => return Err(crate::Error::Cancelled),
+            Err(e) => {
+                tracing::warn!(meeting_id = %self.id, error = %e, "diarization failed");
+                return self.diarization_failed(loaded, &e.to_string());
+            }
+        };
+        if outcome.clusters.is_empty() {
+            if outcome.exit_code != 0 || outcome.timed_out {
+                let why = if outcome.timed_out {
+                    "timed out".to_owned()
+                } else {
+                    format!("exit {}: {}", outcome.exit_code, outcome.stderr_tail.trim())
+                };
+                return self.diarization_failed(loaded, &why);
+            }
+            loaded.meeting.diarization.status = DiarizationStatus::Skipped;
+            loaded.meeting.notes.push(format!(
+                "diarization skipped: {}",
+                outcome.stderr_tail.trim()
+            ));
+            return self.save(&mut loaded);
+        }
+
+        let before: Vec<_> = loaded
+            .lines
+            .iter()
+            .map(|l| (l.id.clone(), l.speaker_key.clone()))
+            .collect();
+        let clusters = cap_speaker_clusters(outcome.clusters, crate::consts::MAX_SPEAKER_COUNT);
+        let merged = merge_clusters(
+            &loaded.lines,
+            &clusters,
+            &mut loaded.speakers,
+            &MergeOptions::default(),
+        );
+        let mut lines = merged.lines;
+        reconcile_ax_names(&mut lines, &mut loaded.speakers);
+        for l in &mut lines {
+            l.speaker = Some(loaded.speakers.display_name(&l.speaker_key));
+        }
+        let relabels: Vec<ipc::Relabel> = lines
+            .iter()
+            .zip(before.iter())
+            .filter(|(l, (id, key))| &l.id == id && &l.speaker_key != key)
+            .map(|(l, _)| ipc::Relabel {
+                segment_id: l.id.clone(),
+                speaker_key: l.speaker_key.clone(),
+            })
+            .collect();
+        sort_lines(&mut lines);
+        rewrite_transcript(&loaded.dir, &lines)?;
+        loaded.lines = lines;
+        loaded.meeting.diarization.status = DiarizationStatus::Done;
+        loaded.meeting.diarization.clusters = merged.clusters_used;
+        loaded.meeting.diarization.ran_at = Some(Utc::now());
+        loaded.meeting.diarization.elapsed_ms = Some(outcome.elapsed.as_millis() as u64);
+        self.save(&mut loaded)?;
+        self.store.render_markdown(&loaded)?;
+        let stats = loaded.stats();
+        events::emit_meeting_speakers_updated(
+            self.deps.events.as_ref(),
+            &ipc::MeetingSpeakersUpdatedEvent {
+                meeting_id: self.id.clone(),
+                speakers: loaded.speakers.to_ipc(&stats),
+                relabels,
+            },
+        );
+        Ok(())
+    }
+
+    fn diarization_failed(&self, mut loaded: LoadedMeeting, why: &str) -> crate::Result<()> {
+        loaded.meeting.diarization.status = DiarizationStatus::Failed;
+        loaded
+            .meeting
+            .notes
+            .push(format!("diarization failed: {why}"));
+        self.save(&mut loaded)?;
+        let ev = self
+            .deps
+            .problems
+            .lock()
+            .raise(ProblemCode::DiarizationFailed, Some(self.id.clone()));
+        if let Some(ev) = ev {
+            events::emit_problem_raised(self.deps.events.as_ref(), &ev);
+            self.deps.hooks.problem_raised(&ev, false);
+        }
+        Ok(())
+    }
+
+    /// transcript.md, index rows, audio cleanup, journal removal, `meeting://ready`.
+    fn index(&self, disk_full: bool) -> crate::Result<()> {
+        let loaded = self.open()?;
+        self.store.render_markdown(&loaded)?;
+        if !self.deps.settings.read().keep_audio {
+            for f in ["system.wav", "mic.wav"] {
+                remove_file_logged(&loaded.dir.join(AUDIO_DIR).join(f));
+            }
+        }
+        ProcessingJournal::remove(&loaded.dir)?;
+        {
+            let mut index = self.deps.index.lock();
+            index.upsert_meeting(&loaded.meeting, &loaded.dir, false)?;
+            index.replace_segments(&self.id, &loaded.lines, &loaded.speakers)?;
+            index.replace_frames(&self.id, &loaded.frames)?;
+            index.set_folder_bytes(&self.id, mt_core::store::dir_size(&loaded.dir))?;
+            index.mark_processing(&self.id, None)?;
+        }
+        let summary = loaded.meeting.to_summary(None);
+        events::emit_meeting_ready(
+            self.deps.events.as_ref(),
+            &ipc::MeetingReadyEvent {
+                meeting_id: self.id.clone(),
+                summary: summary.clone(),
+            },
+        );
+        let paths = self.deps.paths.read().clone();
+        match crate::storage::compute(&paths) {
+            Ok(s) => events::emit_storage_changed(self.deps.events.as_ref(), &s),
+            Err(e) => tracing::warn!(error = %e, "storage computation failed"),
+        }
+        self.deps.hooks.meeting_ready(&summary, disk_full);
+        Ok(())
+    }
+}
+
+fn remove_file_logged(path: &camino::Utf8Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => tracing::debug!(%path, "removed"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(%path, error = %e, "remove failed"),
     }
 }
 

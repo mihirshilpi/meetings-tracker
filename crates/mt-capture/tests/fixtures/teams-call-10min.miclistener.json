@@ -1,0 +1,17 @@
+[
+ {
+  "step": "cap",
+  "mode": "pid",
+  "at_ms": 0
+ },
+ {
+  "step": "start",
+  "pid": 4830,
+  "at_ms": 5000
+ },
+ {
+  "step": "stop",
+  "pid": 4830,
+  "at_ms": 600000
+ }
+]

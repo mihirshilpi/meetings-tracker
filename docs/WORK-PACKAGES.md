@@ -292,3 +292,6 @@ Merge order follows the dependency graph: WP1 → WP2 → WP3/WP4 → WP5. WP6 a
 | `macos::displays::display_for_rect` | `CGRect` | `platform_api::Rect` | Keeps one signature that compiles on both targets |
 | `macos::recycle::recycle` | `(path)` | `(path, storage_root)` | The Linux stub needs the root for `.trash`; macOS ignores it |
 | `ModelManager::status` | `()` | `(active_engine: EngineKind)` | It has no access to Settings |
+| `tauri` (workspace) | features `tray-icon`, `macos-private-api`, `image-png` | adds `protocol-asset` (integration, BACKEND-SPEC revision R1) | 6.3 enables `assetProtocol`; tauri-build refuses it without the feature |
+| app `Cargo.toml` (macOS deps) | objc2 crates only | adds `block2 = "0.6"` (revision R1) | Completion handlers for the mic request and NSAlert sheets |
+| `ipc.rs` | Appendix B | `HudVariant::Grace`, `HudShowEvent.{grace_ends_at,title}`, `RenameSpeakerArgs.segment_ids` (revision R1) | frontend-gaps "Backend needs" |

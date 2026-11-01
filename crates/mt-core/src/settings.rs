@@ -1,10 +1,12 @@
 //! `Settings` persistence (BACKEND-SPEC 1.1.5). The IPC struct is the on-disk struct; the file adds `schema_version`.
 
+use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
 pub use crate::ipc::{EngineKind, OnCall, Settings, SnapshotInterval};
 use crate::paths::AppPaths;
+use crate::store::atomic::{atomic_write_json, io_err};
+use crate::{Error, Result};
 
 /// `support_dir/settings.json`: pretty-printed, trailing newline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -23,32 +25,276 @@ impl SettingsFile {
     }
 }
 
+/// Every field name of `Settings`, in UI-SPEC 10.4 order; `merge_partial` reports changes with these.
+pub const FIELD_NAMES: [&str; 14] = [
+    "on_call",
+    "record_shortcut",
+    "show_menu_bar_timer",
+    "launch_at_login",
+    "snapshots_enabled",
+    "snapshot_interval_s",
+    "snapshot_sensitivity",
+    "read_speaker_names",
+    "diarize",
+    "engine",
+    "keep_audio",
+    "storage_location",
+    "onboarding_complete",
+    "accessibility_nudge_dismissed",
+];
+
+/// UI-SPEC 10.4 default shortcut.
+pub const DEFAULT_RECORD_SHORTCUT: &str = "Control+Alt+Super+R";
+
+/// Modifier names accepted in `record_shortcut` (Tauri global-shortcut syntax, case-insensitive).
+const SHORTCUT_MODIFIERS: [&str; 13] = [
+    "control",
+    "ctrl",
+    "alt",
+    "option",
+    "shift",
+    "super",
+    "cmd",
+    "command",
+    "meta",
+    "commandorcontrol",
+    "commandorctrl",
+    "cmdorctrl",
+    "cmdorcontrol",
+];
+
+/// Named (non-character) keys accepted as the last part of `record_shortcut`.
+const SHORTCUT_NAMED_KEYS: [&str; 22] = [
+    "space",
+    "enter",
+    "return",
+    "tab",
+    "escape",
+    "esc",
+    "backspace",
+    "delete",
+    "insert",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "up",
+    "down",
+    "left",
+    "right",
+    "arrowup",
+    "arrowdown",
+    "arrowleft",
+    "arrowright",
+    "minus",
+];
+
+fn settings_err(msg: impl Into<String>) -> Error {
+    Error::Settings(msg.into())
+}
+
+/// Validates a global shortcut such as `Control+Alt+Super+R`: at least one modifier, exactly one non-modifier key
+/// last (a single printable character, `F1`..`F24`, or a named key).
+pub fn validate_shortcut(shortcut: &str) -> Result<()> {
+    let parts: Vec<&str> = shortcut.split('+').map(str::trim).collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+        return Err(settings_err(format!(
+            "record_shortcut {shortcut:?}: expected Modifier+Key"
+        )));
+    }
+    let (key, mods) = parts
+        .split_last()
+        .ok_or_else(|| settings_err("empty shortcut"))?;
+    for m in mods {
+        if !SHORTCUT_MODIFIERS.contains(&m.to_lowercase().as_str()) {
+            return Err(settings_err(format!(
+                "record_shortcut {shortcut:?}: unknown modifier {m:?}"
+            )));
+        }
+    }
+    let k = key.to_lowercase();
+    let is_char = key.chars().count() == 1 && key.chars().all(|c| c.is_ascii_graphic());
+    let is_fn = k
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    let is_named = SHORTCUT_NAMED_KEYS.contains(&k.as_str())
+        || k.strip_prefix("key").is_some_and(|c| c.len() == 1)
+        || k.strip_prefix("digit").is_some_and(|c| c.len() == 1);
+    if SHORTCUT_MODIFIERS.contains(&k.as_str()) || !(is_char || is_fn || is_named) {
+        return Err(settings_err(format!(
+            "record_shortcut {shortcut:?}: invalid key {key:?}"
+        )));
+    }
+    Ok(())
+}
+
 impl Settings {
     /// UI-SPEC 10.4 defaults. storage_location = paths.support_dir.
     pub fn defaults(paths: &AppPaths) -> Self {
-        todo!()
+        Self {
+            on_call: OnCall::Ask,
+            record_shortcut: DEFAULT_RECORD_SHORTCUT.to_owned(),
+            show_menu_bar_timer: true,
+            launch_at_login: true,
+            snapshots_enabled: true,
+            snapshot_interval_s: SnapshotInterval::S5,
+            snapshot_sensitivity: 3,
+            read_speaker_names: true,
+            diarize: true,
+            engine: EngineKind::Orukeet,
+            keep_audio: false,
+            storage_location: paths.support_dir.to_string(),
+            onboarding_complete: false,
+            accessibility_nudge_dismissed: false,
+            extra: serde_json::Map::new(),
+        }
     }
 
     /// Unknown fields ignored (kept in `extra`), missing fields defaulted, bad JSON -> backup to
     /// `settings.json.bad-<ts>` and defaults.
+    ///
+    /// A field with an invalid value (wrong type, out of range) is reset to its default on its own, with a warning;
+    /// the rest of the file is kept. A missing file is the defaults. Only a file that is not a JSON object is backed
+    /// up. Nothing is written back here; the next `save` persists the repaired settings.
     pub fn load_or_default(paths: &AppPaths) -> Result<Self> {
-        todo!()
+        let path = &paths.settings_path;
+        let defaults = Self::defaults(paths);
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::info!(%path, "settings: no file, using defaults");
+                return Ok(defaults);
+            }
+            Err(e) => return Err(io_err(path, e)),
+        };
+        let object = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(serde_json::Value::Object(map)) => map,
+            Ok(_) | Err(_) => {
+                let backup = backup_bad_file(path)?;
+                tracing::warn!(%path, %backup, "settings: unreadable file backed up; using defaults");
+                return Ok(defaults);
+            }
+        };
+        let mut merged = defaults;
+        let mut file_version = SettingsFile::SCHEMA_VERSION;
+        for (k, v) in object {
+            if k == "schema_version" {
+                file_version = v.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+                continue;
+            }
+            match merged.with_field(&k, v) {
+                Ok(next) => merged = next,
+                Err(e) => {
+                    tracing::warn!(%path, field = %k, error = %e, "settings: invalid value reset to default")
+                }
+            }
+        }
+        if merged.storage_location.trim().is_empty() {
+            merged.storage_location = paths.support_dir.to_string();
+        }
+        if file_version > SettingsFile::SCHEMA_VERSION {
+            tracing::warn!(%path, file_version, "settings: file is from a newer version; unknown fields are kept");
+        }
+        Ok(merged)
     }
 
-    /// `atomic_write` of a `SettingsFile`.
+    /// `self` with one field replaced by `value`, validated; unknown names go to `extra`.
+    fn with_field(&self, name: &str, value: serde_json::Value) -> Result<Self> {
+        let mut obj = match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(m)) => m,
+            _ => return Err(settings_err("settings did not serialise to an object")),
+        };
+        obj.insert(name.to_owned(), value);
+        let next: Settings = serde_json::from_value(serde_json::Value::Object(obj))
+            .map_err(|e| settings_err(format!("{name}: {e}")))?;
+        next.validate()?;
+        Ok(next)
+    }
+
+    /// `atomic_write` of a `SettingsFile`. Invalid settings are refused.
     pub fn save(&self, paths: &AppPaths) -> Result<()> {
-        todo!()
+        self.validate()?;
+        if let Some(dir) = paths.settings_path.parent() {
+            crate::paths::create_private_dir_all(dir)?;
+        }
+        let file = SettingsFile {
+            schema_version: SettingsFile::SCHEMA_VERSION,
+            settings: self.clone(),
+        };
+        atomic_write_json(&paths.settings_path, &file)
     }
 
     /// Applies `Partial<Settings>`; returns the changed field names.
+    ///
+    /// All-or-nothing: the patch must be a JSON object of known field names with valid values, otherwise
+    /// `Error::Settings` is returned and `self` is unchanged. Unknown keys are refused (the UI never sends them).
     pub fn merge_partial(&mut self, patch: serde_json::Value) -> Result<Vec<&'static str>> {
-        todo!()
+        let serde_json::Value::Object(patch) = patch else {
+            return Err(settings_err("settings patch must be a JSON object"));
+        };
+        let mut next = self.clone();
+        for (k, v) in patch {
+            if !FIELD_NAMES.contains(&k.as_str()) {
+                return Err(settings_err(format!("unknown setting {k:?}")));
+            }
+            next = next.with_field(&k, v)?;
+        }
+        if next.storage_location.trim().is_empty() {
+            return Err(settings_err("storage_location must not be empty"));
+        }
+        let before = serde_json::to_value(&*self).map_err(|e| settings_err(e.to_string()))?;
+        let after = serde_json::to_value(&next).map_err(|e| settings_err(e.to_string()))?;
+        let changed: Vec<&'static str> = FIELD_NAMES
+            .iter()
+            .copied()
+            .filter(|f| before.get(f) != after.get(f))
+            .collect();
+        *self = next;
+        Ok(changed)
     }
 
     /// snapshot_interval_s in {2,5,10,30}, sensitivity 1..=5, shortcut parses.
+    ///
+    /// `snapshot_interval_s` is guaranteed by its type. `storage_location` must be an absolute path.
     pub fn validate(&self) -> Result<()> {
-        todo!()
+        if !(1..=5).contains(&self.snapshot_sensitivity) {
+            return Err(settings_err(format!(
+                "snapshot_sensitivity must be 1..=5, got {}",
+                self.snapshot_sensitivity
+            )));
+        }
+        validate_shortcut(&self.record_shortcut)?;
+        if !Utf8Path::new(&self.storage_location).is_absolute() {
+            return Err(settings_err(format!(
+                "storage_location must be an absolute path, got {:?}",
+                self.storage_location
+            )));
+        }
+        Ok(())
     }
+
+    /// The engine actually used: `whisper` is accepted and stored but resolves to Orukeet in v1 (BACKEND-SPEC 5.5).
+    pub fn effective_engine(&self) -> EngineKind {
+        if self.engine == EngineKind::Whisper {
+            tracing::warn!("settings: engine \"whisper\" is not available in v1; using orukeet");
+        }
+        EngineKind::Orukeet
+    }
+}
+
+/// Renames a bad settings/ui-state file to `<name>.bad-<unix_ts>` and returns the backup path.
+pub(crate) fn backup_bad_file(path: &Utf8Path) -> Result<camino::Utf8PathBuf> {
+    let ts = chrono::Utc::now().timestamp();
+    let name = path.file_name().unwrap_or("settings.json");
+    let mut backup = path.with_file_name(format!("{name}.bad-{ts}"));
+    let mut n = 1;
+    while backup.exists() {
+        backup = path.with_file_name(format!("{name}.bad-{ts}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(path, &backup).map_err(|e| io_err(path, e))?;
+    Ok(backup)
 }
 
 /// Sensitivity (1..=5) to the keyframes helper's `--threshold` (fraction of changed thumbnail pixels).
@@ -65,4 +311,181 @@ pub fn sensitivity_to_threshold(sensitivity: u8) -> f64 {
 /// `--settle-ms = min(1500, interval_ms)`.
 pub fn settle_ms_for(interval: SnapshotInterval) -> u32 {
     interval.as_ms().min(1500)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use camino::Utf8PathBuf;
+    use serde_json::json;
+
+    fn paths() -> (tempfile::TempDir, AppPaths) {
+        let d = tempfile::tempdir().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(d.path().to_path_buf()).expect("utf8");
+        (d, AppPaths::for_root(&root))
+    }
+
+    #[test]
+    fn defaults_equal_ui_spec() {
+        let (_d, p) = paths();
+        let s = Settings::defaults(&p);
+        let v = serde_json::to_value(&s).expect("ser");
+        assert_eq!(
+            v,
+            json!({
+                "on_call": "ask",
+                "record_shortcut": "Control+Alt+Super+R",
+                "show_menu_bar_timer": true,
+                "launch_at_login": true,
+                "snapshots_enabled": true,
+                "snapshot_interval_s": 5,
+                "snapshot_sensitivity": 3,
+                "read_speaker_names": true,
+                "diarize": true,
+                "engine": "orukeet",
+                "keep_audio": false,
+                "storage_location": p.support_dir.as_str(),
+                "onboarding_complete": false,
+                "accessibility_nudge_dismissed": false
+            })
+        );
+        s.validate().expect("defaults are valid");
+    }
+
+    #[test]
+    fn save_load_round_trip_with_schema_version() {
+        let (_d, p) = paths();
+        let mut s = Settings::defaults(&p);
+        s.keep_audio = true;
+        s.save(&p).expect("save");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p.settings_path).expect("read"))
+                .expect("json");
+        assert_eq!(raw["schema_version"], 1);
+        assert!(
+            std::fs::read_to_string(&p.settings_path)
+                .expect("read")
+                .ends_with("}\n")
+        );
+        assert_eq!(Settings::load_or_default(&p).expect("load"), s);
+    }
+
+    #[test]
+    fn missing_file_is_defaults_and_missing_fields_default() {
+        let (_d, p) = paths();
+        assert_eq!(
+            Settings::load_or_default(&p).expect("load"),
+            Settings::defaults(&p)
+        );
+        std::fs::write(
+            &p.settings_path,
+            r#"{"schema_version":1,"keep_audio":true,"snapshot_sensitivity":9}"#,
+        )
+        .expect("write");
+        let s = Settings::load_or_default(&p).expect("load");
+        assert!(s.keep_audio);
+        assert_eq!(s.snapshot_sensitivity, 3, "invalid value reset to default");
+        assert_eq!(s.record_shortcut, DEFAULT_RECORD_SHORTCUT);
+    }
+
+    #[test]
+    fn unknown_fields_preserved() {
+        let (_d, p) = paths();
+        std::fs::write(
+            &p.settings_path,
+            r#"{"future_toggle":{"a":1},"diarize":false}"#,
+        )
+        .expect("write");
+        let s = Settings::load_or_default(&p).expect("load");
+        assert!(!s.diarize);
+        assert_eq!(s.extra["future_toggle"], json!({"a": 1}));
+        s.save(&p).expect("save");
+        let raw = std::fs::read_to_string(&p.settings_path).expect("read");
+        assert!(raw.contains("future_toggle"));
+    }
+
+    #[test]
+    fn bad_json_is_backed_up() {
+        let (_d, p) = paths();
+        std::fs::write(&p.settings_path, "{ not json").expect("write");
+        let s = Settings::load_or_default(&p).expect("load");
+        assert_eq!(s, Settings::defaults(&p));
+        assert!(!p.settings_path.exists());
+        let backups: Vec<_> = std::fs::read_dir(&p.support_dir)
+            .expect("ls")
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.json.bad-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn merge_partial_returns_changed_names() {
+        let (_d, p) = paths();
+        let mut s = Settings::defaults(&p);
+        let changed = s
+            .merge_partial(json!({"keep_audio": true, "diarize": true, "snapshot_interval_s": 10}))
+            .expect("merge");
+        assert_eq!(changed, vec!["snapshot_interval_s", "keep_audio"]);
+        assert_eq!(s.snapshot_interval_s, SnapshotInterval::S10);
+
+        let before = s.clone();
+        for bad in [
+            json!({"snapshot_interval_s": 7}),
+            json!({"snapshot_sensitivity": 0}),
+            json!({"record_shortcut": "R"}),
+            json!({"record_shortcut": "Control+Banana"}),
+            json!({"storage_location": "relative/path"}),
+            json!({"nope": 1}),
+            json!({"keep_audio": false, "on_call": "sometimes"}),
+            json!([1]),
+        ] {
+            assert!(s.merge_partial(bad.clone()).is_err(), "{bad}");
+            assert_eq!(
+                s, before,
+                "a failed patch leaves settings unchanged ({bad})"
+            );
+        }
+        assert!(s.merge_partial(json!({})).expect("empty").is_empty());
+    }
+
+    #[test]
+    fn shortcuts() {
+        for ok in [
+            "Control+Alt+Super+R",
+            "CmdOrCtrl+Shift+F12",
+            "Alt+Space",
+            "Ctrl+1",
+            "Super+KeyM",
+        ] {
+            validate_shortcut(ok).expect(ok);
+        }
+        for bad in [
+            "",
+            "R",
+            "Control+",
+            "Control+Alt",
+            "Hyper+R",
+            "Control+F25",
+            "Control+Enterr",
+        ] {
+            assert!(validate_shortcut(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn helper_mappings() {
+        assert_eq!(sensitivity_to_threshold(1), 0.20);
+        assert_eq!(sensitivity_to_threshold(3), 0.10);
+        assert_eq!(settle_ms_for(SnapshotInterval::S2), 1500);
+        assert_eq!(settle_ms_for(SnapshotInterval::S30), 1500);
+        let (_d, p) = paths();
+        let mut s = Settings::defaults(&p);
+        s.engine = EngineKind::Whisper;
+        assert_eq!(s.effective_engine(), EngineKind::Orukeet);
+    }
 }

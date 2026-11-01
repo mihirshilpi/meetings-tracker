@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key><string>Meetings Tracker records your side of a meeting from the microphone.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Meetings Tracker captures the other participants' audio from Microsoft Teams.</string>
+  <key>NSAccessibilityUsageDescription</key><string>Meetings Tracker reads participant names and the meeting title from the Microsoft Teams window.</string>
+  <key>LSUIElement</key><false/>
+  <key>LSMinimumSystemVersion</key><string>14.2</string>
+  <key>NSSupportsAutomaticTermination</key><false/>
+  <key>NSSupportsSuddenTermination</key><false/>
+</dict>
+</plist>

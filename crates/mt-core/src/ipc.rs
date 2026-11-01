@@ -300,7 +300,7 @@ pub enum SearchScope { All, Today, Week }      // UI-SPEC: SidebarScope | "all" 
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct StartRecordingArgs { pub call_id: Option<CallId> }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CallIdArgs { pub call_id: CallId }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SetTitleArgs { pub id: MeetingId, pub title: Option<String> }
-#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct RenameSpeakerArgs { pub id: MeetingId, pub speaker_key: SpeakerKey, pub name: String, pub segment_id: Option<SegmentId> }
+#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct RenameSpeakerArgs { pub id: MeetingId, pub speaker_key: SpeakerKey, pub name: String, pub segment_id: Option<SegmentId>, #[serde(default)] pub segment_ids: Option<Vec<SegmentId>> }   // segment_ids: revision R1
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CopyTranscriptArgs { pub id: MeetingId, pub for_claude: bool }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CopyTextArgs { pub text: String }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SaveFrameArgs { pub id: MeetingId, pub index: u32 }
@@ -425,9 +425,10 @@ pub type SystemAppearanceEvent = Appearance;
 pub struct UiOpenMeetingEvent { pub meeting_id: MeetingId, #[serde(skip_serializing_if = "Option::is_none")] pub offset_ms: Option<u64> }
 
 /// UI-SPEC 2.7 variants. Serialised exactly as the frontend's union: camelCase for `newCall`.
+/// `Grace` (revision R1): the stop-grace panel of frontend-gaps, serialised `"grace"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum HudVariant { Detected, Blocked, Recording, Saved, Problem, NewCall }
+pub enum HudVariant { Detected, Blocked, Recording, Saved, Problem, NewCall, Grace }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HudShowEvent {
@@ -436,6 +437,10 @@ pub struct HudShowEvent {
     #[serde(skip_serializing_if = "Option::is_none")] pub meeting: Option<MeetingSummary>,
     #[serde(skip_serializing_if = "Option::is_none")] pub problem: Option<Problem>,
     pub auto_dismiss_ms: Option<u64>,
+    /// Revision R1: ISO end of the stop grace (variant `grace` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub grace_ends_at: Option<DateTime<Utc>>,
+    /// Revision R1: overrides the variant's default headline (e.g. "Saved what fit" after a disk-full stop).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub title: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)] pub struct TestDoneEvent { pub segments: Vec<Segment> }
 
@@ -465,6 +470,12 @@ mod tests {
         assert_eq!(v["final"], true); assert!(v.get("is_final").is_none());
     }
     #[test] fn hud_variant_camel() { assert_eq!(serde_json::to_string(&HudVariant::NewCall).unwrap(), "\"newCall\""); }
+    #[test] fn hud_grace_r1() {
+        assert_eq!(serde_json::from_str::<HudVariant>("\"grace\"").unwrap(), HudVariant::Grace);
+        let ev = HudShowEvent { variant: HudVariant::Grace, call: None, meeting: None, problem: None, auto_dismiss_ms: None, grace_ends_at: Some("2026-01-01T00:00:00Z".parse().unwrap()), title: None };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["variant"], "grace"); assert_eq!(v["grace_ends_at"], "2026-01-01T00:00:00Z"); assert!(v.get("title").is_none());
+    }
     #[test] fn snapshot_interval_roundtrip() {
         assert_eq!(serde_json::from_str::<SnapshotInterval>("5").unwrap(), SnapshotInterval::S5);
         assert!(serde_json::from_str::<SnapshotInterval>("7").is_err());

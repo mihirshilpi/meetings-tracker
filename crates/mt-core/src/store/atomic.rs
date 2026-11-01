@@ -1,52 +1,244 @@
 //! Atomic file primitives and the disk guard (BACKEND-SPEC 1.1.6).
+//!
+//! Every file in a meeting folder is written through [`atomic_write`] (temp file in the same directory, fsync,
+//! rename, fsync of the directory) except `transcript.jsonl`, which is an [`AppendLog`] with an fsync per line.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 
-use crate::Result;
+use super::layout::TMP_FILE_PREFIX;
+use crate::{Error, Result};
 
 pub use crate::consts::{DISK_FULL_BYTES, DISK_LOW_BYTES};
 
+/// Wraps an `io::Error` with the path it happened on.
+pub(crate) fn io_err(path: &Utf8Path, source: io::Error) -> Error {
+    Error::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Wraps a `serde_json::Error` with the path it happened on.
+pub(crate) fn json_err(path: &Utf8Path, source: serde_json::Error) -> Error {
+    Error::Json {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// `<path>.tmp-<pid>-<6 random>`: unique per process and call, and matched by the stale-temp purge
+/// (`journal::purge_stale_tmp_files`), which looks for [`TMP_FILE_PREFIX`] in the file name.
+fn tmp_path_for(path: &Utf8Path) -> Utf8PathBuf {
+    let name = path.file_name().unwrap_or("file");
+    let tmp_name = format!(
+        "{name}{TMP_FILE_PREFIX}{}-{}",
+        std::process::id(),
+        crate::ids::shortid()
+    );
+    path.with_file_name(tmp_name)
+}
+
 /// Write bytes to `<path>.tmp-<6 random>` in the same directory, fsync file, rename over `path`, fsync directory.
+///
+/// A crash at any point leaves either the old file or the new file at `path`, never a mix; at worst a stray temp
+/// file remains, which recovery deletes. The parent directory must exist.
 pub fn atomic_write(path: &Utf8Path, bytes: &[u8]) -> Result<()> {
-    todo!()
+    let tmp = tmp_path_for(path);
+    let write_tmp = || -> io::Result<()> {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    if let Err(e) = write_tmp() {
+        // Best effort: the temp file may not exist if `open` failed.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_err(&tmp, e));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_err(path, e));
+    }
+    match path.parent() {
+        Some(dir) if !dir.as_str().is_empty() => fsync_dir(dir),
+        _ => fsync_dir(Utf8Path::new(".")),
+    }
 }
 
 /// Pretty JSON with a trailing newline, through `atomic_write`.
 pub fn atomic_write_json<T: serde::Serialize>(path: &Utf8Path, value: &T) -> Result<()> {
-    todo!()
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| json_err(path, e))?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)
+}
+
+/// Reads and parses a JSON file. `Ok(None)` when the file does not exist.
+pub(crate) fn read_json_opt<T: serde::de::DeserializeOwned>(path: &Utf8Path) -> Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| json_err(path, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_err(path, e)),
+    }
+}
+
+/// Removes a file, treating "not found" as success, then fsyncs the parent so the removal is durable.
+pub(crate) fn remove_file_durable(path: &Utf8Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err(path, e)),
+    }
+    match path.parent() {
+        Some(dir) if !dir.as_str().is_empty() => fsync_dir(dir),
+        _ => Ok(()),
+    }
 }
 
 /// Append-only writer with fsync per record. Opens O_APPEND; `append_line` writes `line + "\n"` and fsyncs the file.
 pub struct AppendLog {
     file: File,
+    path: Utf8PathBuf,
 }
 
 impl AppendLog {
     /// Creates if missing.
     pub fn open(path: &Utf8Path) -> Result<Self> {
-        todo!()
+        let existed = path.exists();
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .map_err(|e| io_err(path, e))?;
+        if !existed {
+            // Make the new directory entry durable before the first record relies on it.
+            if let Some(dir) = path.parent().filter(|d| !d.as_str().is_empty()) {
+                fsync_dir(dir)?;
+            }
+        }
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+        })
     }
 
+    /// Appends one record. `line` must not contain a newline (that would split the record).
     pub fn append_line(&mut self, line: &str) -> Result<()> {
-        todo!()
+        if line.contains('\n') {
+            return Err(io_err(
+                &self.path,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "append_line: record contains a newline",
+                ),
+            ));
+        }
+        let mut buf = Vec::with_capacity(line.len() + 1);
+        buf.extend_from_slice(line.as_bytes());
+        buf.push(b'\n');
+        // One write call per record so a crash tears at most this record.
+        self.file
+            .write_all(&buf)
+            .and_then(|()| self.file.sync_data())
+            .map_err(|e| io_err(&self.path, e))
     }
 
+    /// Current file length in bytes.
     pub fn len_bytes(&self) -> Result<u64> {
-        todo!()
+        self.file
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|e| io_err(&self.path, e))
+    }
+
+    /// The file this log appends to.
+    pub fn path(&self) -> &Utf8Path {
+        &self.path
     }
 }
 
 /// Reads a jsonl file tolerating a torn last line (returns records parsed so far plus `truncated_tail: bool`).
+///
+/// A final line that does not parse is the torn tail (a crash mid-append) and sets the flag. An unparseable line
+/// in the middle of the file is skipped with a warning (it cannot be a crash artefact; it is corruption).
 pub fn read_jsonl_tolerant<T: serde::de::DeserializeOwned>(
     path: &Utf8Path,
 ) -> Result<(Vec<T>, bool)> {
-    todo!()
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|mut f| f.read_to_end(&mut bytes))
+        .map_err(|e| io_err(path, e))?;
+    Ok(parse_jsonl_tolerant(path, &bytes))
 }
 
+pub(crate) fn parse_jsonl_tolerant<T: serde::de::DeserializeOwned>(
+    path: &Utf8Path,
+    bytes: &[u8],
+) -> (Vec<T>, bool) {
+    let mut records = Vec::new();
+    let mut torn = false;
+    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    let last_idx = lines.len().saturating_sub(1);
+    for (i, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<T>(trimmed) {
+            Ok(v) => records.push(v),
+            Err(e) => {
+                // The last non-empty line is the tail: either the unterminated remainder or the final record.
+                let is_tail =
+                    i == last_idx || lines[i + 1..].iter().all(|l| l.trim_ascii().is_empty());
+                if is_tail {
+                    tracing::warn!(%path, line = i + 1, error = %e, "jsonl: dropping torn tail");
+                    torn = true;
+                } else {
+                    tracing::warn!(%path, line = i + 1, error = %e, "jsonl: skipping corrupt line");
+                }
+            }
+        }
+    }
+    (records, torn)
+}
+
+/// fsyncs a directory so renames and creations inside it are durable. A no-op where directories cannot be opened
+/// for syncing (non-unix).
 pub fn fsync_dir(dir: &Utf8Path) -> Result<()> {
-    todo!()
+    #[cfg(unix)]
+    {
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| io_err(dir, e))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// `fs2::available_space` on `path`, or on its nearest existing ancestor when `path` does not exist yet.
+pub(crate) fn available_space(path: &Utf8Path) -> Result<u64> {
+    let mut probe: &Utf8Path = path;
+    loop {
+        if probe.exists() {
+            return fs2::available_space(probe).map_err(|e| io_err(probe, e));
+        }
+        match probe.parent() {
+            Some(p) if !p.as_str().is_empty() => probe = p,
+            _ => {
+                return Err(io_err(
+                    path,
+                    io::Error::new(io::ErrorKind::NotFound, "no existing ancestor"),
+                ));
+            }
+        }
+    }
 }
 
 /// Every writer checks free space at most once per 5 s (cached) and returns `Error::DiskFull` below `DISK_FULL_BYTES`.
@@ -60,6 +252,7 @@ pub struct DiskGuard {
 impl DiskGuard {
     pub const CHECK_INTERVAL_MS: u64 = 5_000;
 
+    /// A guard for the filesystem holding `root`; the first `check` queries it.
     pub fn new(root: camino::Utf8PathBuf) -> Self {
         Self {
             root,
@@ -69,7 +262,153 @@ impl DiskGuard {
     }
 
     /// `Ok(free_bytes)` or `Err(Error::DiskFull)`.
+    ///
+    /// Queries the filesystem only when the cached value is older than [`Self::CHECK_INTERVAL_MS`]. If the query
+    /// itself fails the previous value is kept (a failing `statvfs` must not stop a recording).
     pub fn check(&mut self, now: std::time::Instant) -> Result<u64> {
-        todo!()
+        let due = self.last_check.is_none_or(|last| {
+            now.saturating_duration_since(last) >= Duration::from_millis(Self::CHECK_INTERVAL_MS)
+        });
+        if due {
+            match available_space(&self.root) {
+                Ok(free) => self.last_free = free,
+                Err(e) => {
+                    tracing::warn!(root = %self.root, error = %e, "disk guard: free-space query failed")
+                }
+            }
+            self.last_check = Some(now);
+        }
+        self.evaluate()
+    }
+
+    /// Records a free-space reading taken elsewhere (tests, or a caller that already ran `statvfs`).
+    pub fn observe(&mut self, now: Instant, free_bytes: u64) -> Result<u64> {
+        self.last_check = Some(now);
+        self.last_free = free_bytes;
+        self.evaluate()
+    }
+
+    /// The last known free byte count (`u64::MAX` before the first check).
+    pub fn last_free(&self) -> u64 {
+        self.last_free
+    }
+
+    fn evaluate(&self) -> Result<u64> {
+        if self.last_free < DISK_FULL_BYTES {
+            Err(Error::DiskFull {
+                path: self.root.clone(),
+                free_bytes: self.last_free,
+            })
+        } else {
+            Ok(self.last_free)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir() -> (tempfile::TempDir, Utf8PathBuf) {
+        let d = tempfile::tempdir().expect("tempdir");
+        let p = Utf8PathBuf::from_path_buf(d.path().to_path_buf()).expect("utf8");
+        (d, p)
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_tmp() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("a.json");
+        atomic_write(&p, b"one").expect("write 1");
+        atomic_write(&p, b"two").expect("write 2");
+        assert_eq!(std::fs::read(&p).expect("read"), b"two");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .expect("ls")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn crash_between_tmp_and_rename_keeps_old_file() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("meeting.json");
+        atomic_write(&p, b"old").expect("write");
+        // Simulate a crash: the temp file was written but the process died before the rename.
+        let tmp = tmp_path_for(&p);
+        std::fs::write(&tmp, b"new-but-never-renamed").expect("tmp");
+        assert_eq!(std::fs::read(&p).expect("read"), b"old");
+        assert!(tmp.file_name().expect("name").contains(TMP_FILE_PREFIX));
+        // A later write still succeeds and the stray temp is independent.
+        atomic_write(&p, b"newer").expect("write");
+        assert_eq!(std::fs::read(&p).expect("read"), b"newer");
+    }
+
+    #[test]
+    fn atomic_write_json_pretty_trailing_newline() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("x.json");
+        atomic_write_json(&p, &serde_json::json!({"a": 1})).expect("write");
+        let s = std::fs::read_to_string(&p).expect("read");
+        assert_eq!(s, "{\n  \"a\": 1\n}\n");
+    }
+
+    #[test]
+    fn append_log_appends_lines() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("t.jsonl");
+        let mut log = AppendLog::open(&p).expect("open");
+        log.append_line("{\"n\":1}").expect("append");
+        log.append_line("{\"n\":2}").expect("append");
+        assert_eq!(log.len_bytes().expect("len"), 16);
+        assert!(log.append_line("a\nb").is_err());
+        drop(log);
+        let mut log = AppendLog::open(&p).expect("reopen");
+        log.append_line("{\"n\":3}").expect("append");
+        let (v, torn): (Vec<serde_json::Value>, bool) = read_jsonl_tolerant(&p).expect("read");
+        assert_eq!(v.len(), 3);
+        assert!(!torn);
+    }
+
+    #[test]
+    fn jsonl_drops_exactly_one_torn_tail() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("t.jsonl");
+        std::fs::write(&p, "{\"n\":1}\n{\"n\":2}\n{\"n\":3, \"tex").expect("write");
+        let (v, torn): (Vec<serde_json::Value>, bool) = read_jsonl_tolerant(&p).expect("read");
+        assert_eq!(v.len(), 2);
+        assert!(torn);
+
+        // Corruption in the middle is skipped but is not a torn tail.
+        std::fs::write(&p, "{\"n\":1}\ngarbage\n{\"n\":3}\n").expect("write");
+        let (v, torn): (Vec<serde_json::Value>, bool) = read_jsonl_tolerant(&p).expect("read");
+        assert_eq!(v.len(), 2);
+        assert!(!torn);
+
+        // A complete final record without its newline is kept.
+        std::fs::write(&p, "{\"n\":1}\n{\"n\":2}").expect("write");
+        let (v, torn): (Vec<serde_json::Value>, bool) = read_jsonl_tolerant(&p).expect("read");
+        assert_eq!(v.len(), 2);
+        assert!(!torn);
+    }
+
+    #[test]
+    fn disk_guard_caches_and_trips() {
+        let (_d, dir) = tmpdir();
+        let mut g = DiskGuard::new(dir.join("not-yet-created"));
+        let t0 = Instant::now();
+        let free = g.check(t0).expect("real disk has space");
+        assert!(free > 0);
+        assert!(g.observe(t0, DISK_FULL_BYTES - 1).is_err());
+        // Within the interval the cached (full) value is reused.
+        assert!(matches!(
+            g.check(t0 + Duration::from_millis(100)),
+            Err(Error::DiskFull { .. })
+        ));
+        // After the interval the real value comes back.
+        assert!(
+            g.check(t0 + Duration::from_millis(DiskGuard::CHECK_INTERVAL_MS))
+                .is_ok()
+        );
     }
 }

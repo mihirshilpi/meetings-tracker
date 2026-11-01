@@ -398,9 +398,29 @@ fn is_disk_full(e: &mt_core::Error) -> bool {
 /// A WAV writer that keeps the file aligned to the meeting clock: gaps in the PCM (stream restarts, the time
 /// between a meeting and its resume) are padded with silence so that `offset_ms` in the transcript equals the
 /// position in the file (the diarizer assumes the wav starts at offset 0).
+///
+/// The padding is written in bounded steps ([`WAV_PAD_STEP_SAMPLES`] per call), with the audio that arrives
+/// meanwhile queued behind it: a resume whose wav was deleted after processing can need hours of silence, which
+/// must not stall the pipeline task. Whatever is still queued is written by `finish` (off the async runtime).
 struct AlignedWav {
     writer: mt_core::audio::WavWriter16k,
+    /// Position on the meeting clock, in samples: what the file holds once `queue` is written.
     samples: u64,
+    /// Silence and audio not written yet, in order.
+    queue: VecDeque<WavPending>,
+    /// Samples of audio (not silence) in `queue`.
+    queued_pcm: u64,
+}
+
+/// Silence padding written per step; about 10 s of audio (320 KB).
+const WAV_PAD_STEP_SAMPLES: u64 = 160_000;
+/// Audio held behind padding that cannot be written (the disk keeps failing) is capped at 5 minutes; past that new
+/// audio is kept only as its length in silence, so the file stays aligned and memory stays bounded.
+const WAV_QUEUE_MAX_PCM_SAMPLES: u64 = 5 * 60 * 16_000;
+
+enum WavPending {
+    Silence(u64),
+    Pcm(Vec<i16>),
 }
 
 impl AlignedWav {
@@ -414,7 +434,12 @@ impl AlignedWav {
             match mt_core::audio::WavWriter16k::append(path) {
                 Ok(writer) => {
                     let samples = writer.data_bytes() / 2;
-                    return Ok(Self { writer, samples });
+                    return Ok(Self {
+                        writer,
+                        samples,
+                        queue: VecDeque::new(),
+                        queued_pcm: 0,
+                    });
                 }
                 Err(e) => tracing::warn!(%path, error = %e, "wav not appendable; rewriting it"),
             }
@@ -438,32 +463,91 @@ impl AlignedWav {
             }
             samples = prev.len() as u64;
         }
-        Ok(Self { writer, samples })
+        Ok(Self {
+            writer,
+            samples,
+            queue: VecDeque::new(),
+            queued_pcm: 0,
+        })
     }
 
+    /// Places `chunk` at `offset_ms`, padding a gap before it with silence. Writes at most one padding step now;
+    /// the rest follows on later calls and [`AlignedWav::pump`].
     fn write_at(&mut self, offset_ms: u64, chunk: &[i16]) -> mt_core::Result<()> {
         let target = offset_ms.saturating_mul(SAMPLES_PER_MS);
         if target > self.samples + WAV_PAD_SLACK_SAMPLES {
-            let mut missing = target - self.samples;
-            let zeros = vec![0i16; 16_000];
-            while missing > 0 {
-                let n = missing.min(zeros.len() as u64) as usize;
-                self.writer.write(&zeros[..n])?;
-                missing -= n as u64;
-                self.samples += n as u64;
-            }
+            let missing = target - self.samples;
+            self.push_silence(missing);
         }
-        self.writer.write(chunk)?;
-        self.samples += chunk.len() as u64;
+        let n = chunk.len() as u64;
+        if self.queued_pcm + n > WAV_QUEUE_MAX_PCM_SAMPLES {
+            self.push_silence(n);
+        } else if n > 0 {
+            self.queue.push_back(WavPending::Pcm(chunk.to_vec()));
+            self.queued_pcm += n;
+            self.samples += n;
+        }
+        self.pump(WAV_PAD_STEP_SAMPLES)
+    }
+
+    fn push_silence(&mut self, n: u64) {
+        if let Some(WavPending::Silence(left)) = self.queue.back_mut() {
+            *left += n;
+        } else {
+            self.queue.push_back(WavPending::Silence(n));
+        }
+        self.samples += n;
+    }
+
+    /// Writes queued items in order, at most `budget` samples of silence. A failed write keeps the item (and what is
+    /// behind it) for the next call.
+    fn pump(&mut self, budget: u64) -> mt_core::Result<()> {
+        static ZEROS: [i16; 16_000] = [0; 16_000];
+        let mut budget = budget;
+        while let Some(front) = self.queue.front_mut() {
+            match front {
+                WavPending::Silence(left) => {
+                    while *left > 0 && budget > 0 {
+                        let n = (*left).min(budget).min(ZEROS.len() as u64);
+                        self.writer.write(&ZEROS[..n as usize])?;
+                        *left -= n;
+                        budget -= n;
+                    }
+                    if *left > 0 {
+                        return Ok(());
+                    }
+                }
+                WavPending::Pcm(c) => {
+                    self.writer.write(c)?;
+                    self.queued_pcm -= c.len() as u64;
+                }
+            }
+            self.queue.pop_front();
+        }
         Ok(())
+    }
+
+    /// Everything placed so far is on disk.
+    fn caught_up(&self) -> bool {
+        self.queue.is_empty()
     }
 
     fn data_bytes(&self) -> u64 {
         self.writer.data_bytes()
     }
 
+    /// Writes what is still queued and finalises the header; returns the data bytes on disk. Blocking: the pipeline
+    /// runs it on the blocking pool.
+    fn finish(mut self) -> (u64, mt_core::Result<()>) {
+        let drained = self.pump(u64::MAX);
+        let bytes = self.data_bytes();
+        let r = drained.and_then(|()| self.writer.finalize());
+        (bytes, r)
+    }
+
+    #[cfg(test)]
     fn finalize(self) -> mt_core::Result<()> {
-        self.writer.finalize()
+        self.finish().1
     }
 }
 
@@ -915,6 +999,7 @@ impl PipelineTask {
                 },
                 _ = partial_tick.tick() => {
                     self.on_partial_tick();
+                    self.pump_wavs();
                     self.start_due_reopens();
                     self.flush_pending(Source::Mic);
                     self.flush_pending(Source::System);
@@ -1004,17 +1089,30 @@ impl PipelineTask {
             truncated: self.truncated,
             ..Default::default()
         };
-        if let Some(w) = self.wav_system.take() {
-            stats.system_wav_bytes = w.data_bytes();
-            if let Err(e) = w.finalize() {
-                tracing::error!(error = %e, "system.wav finalize failed");
+        // Padding still queued (a resume after a long gap) is written on the blocking pool, not on this task.
+        let wavs = (self.wav_system.take(), self.wav_mic.take());
+        let finished = tokio::task::spawn_blocking(move || {
+            (
+                wavs.0.map(AlignedWav::finish),
+                wavs.1.map(AlignedWav::finish),
+            )
+        })
+        .await;
+        match finished {
+            Ok((system, mic)) => {
+                for (name, out, r) in [
+                    ("system.wav", &mut stats.system_wav_bytes, system),
+                    ("mic.wav", &mut stats.mic_wav_bytes, mic),
+                ] {
+                    if let Some((bytes, r)) = r {
+                        *out = bytes;
+                        if let Err(e) = r {
+                            tracing::error!(error = %e, "{name} finalize failed");
+                        }
+                    }
+                }
             }
-        }
-        if let Some(w) = self.wav_mic.take() {
-            stats.mic_wav_bytes = w.data_bytes();
-            if let Err(e) = w.finalize() {
-                tracing::error!(error = %e, "mic.wav finalize failed");
-            }
+            Err(e) => tracing::error!(error = %e, "wav finalize task failed"),
         }
         {
             let mut meta = self.ctx.meta.lock();
@@ -1138,6 +1236,32 @@ impl PipelineTask {
         }
         drop(meta);
         self.ctx.hooks.state_changed();
+    }
+
+    /// Continues padding that is still queued (one bounded step per wav).
+    fn pump_wavs(&mut self) {
+        for source in [Source::System, Source::Mic] {
+            let wav = match source {
+                Source::System => self.wav_system.as_mut(),
+                Source::Mic => self.wav_mic.as_mut(),
+            };
+            let Some(w) = wav.filter(|w| !w.caught_up()) else {
+                continue;
+            };
+            if let Err(e) = w.pump(WAV_PAD_STEP_SAMPLES) {
+                if is_disk_full(&e) {
+                    send_lossy(&self.out, PipelineEvent::DiskFull);
+                } else {
+                    tracing::error!(?source, error = %e, "wav padding failed");
+                }
+            }
+            let bytes = w.data_bytes();
+            let mut meta = self.ctx.meta.lock();
+            match source {
+                Source::System => meta.system_wav_bytes = bytes,
+                Source::Mic => meta.mic_wav_bytes = bytes,
+            }
+        }
     }
 
     fn on_pcm(&mut self, source: Source, offset_ms: u64, samples: &[i16]) {
@@ -1716,6 +1840,61 @@ mod tests {
         let samples = read_wav_samples(&path).expect("read");
         assert_eq!(samples.len(), 5_000 * 16 + 160);
         assert_eq!(samples[5_000 * 16], 4);
+    }
+
+    /// A resume whose wav was deleted after processing starts hours into the meeting: the silence before it is
+    /// written in bounded steps, not in the call that places the first chunk.
+    #[test]
+    fn aligned_wav_pads_a_long_gap_in_steps() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(tmp.path().join("system.wav")).expect("utf8");
+        let mut w = AlignedWav::open(&path).expect("open");
+        // 10 minutes into the meeting (hours in the real case; kept small for the test's disk).
+        let gap_ms = 600_000;
+        w.write_at(gap_ms, &[5; 1600]).expect("w");
+        assert_eq!(
+            w.samples,
+            gap_ms * 16 + 1600,
+            "the clock position is known at once"
+        );
+        assert_eq!(
+            w.data_bytes(),
+            WAV_PAD_STEP_SAMPLES * 2,
+            "only one padding step was written"
+        );
+        assert!(!w.caught_up());
+        // More audio queues behind the padding, in order.
+        w.write_at(gap_ms + 100, &[6; 1600]).expect("w");
+        assert_eq!(w.data_bytes(), 2 * WAV_PAD_STEP_SAMPLES * 2);
+        let mut steps = 2;
+        while !w.caught_up() {
+            w.pump(WAV_PAD_STEP_SAMPLES).expect("pump");
+            steps += 1;
+            assert!(steps < 100, "padding never finished");
+        }
+        assert_eq!(w.data_bytes(), (gap_ms * 16 + 3200) * 2);
+        w.finalize().expect("finalize");
+        let samples = read_wav_samples(&path).expect("read");
+        assert_eq!(samples.len() as u64, gap_ms * 16 + 3200);
+        let at = (gap_ms * 16) as usize;
+        assert!(samples[..at].iter().all(|s| *s == 0));
+        assert_eq!(samples[at], 5);
+        assert_eq!(samples[at + 1600], 6);
+    }
+
+    /// `finish` writes whatever padding is still queued (the pipeline runs it on the blocking pool).
+    #[test]
+    fn aligned_wav_finish_writes_the_queued_padding() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(tmp.path().join("mic.wav")).expect("utf8");
+        let mut w = AlignedWav::open(&path).expect("open");
+        w.write_at(120_000, &[7; 160]).expect("w");
+        assert!(!w.caught_up());
+        let (bytes, r) = w.finish();
+        r.expect("finish");
+        assert_eq!(bytes, (120_000 * 16 + 160) * 2);
+        let samples = read_wav_samples(&path).expect("read");
+        assert_eq!(samples[120_000 * 16], 7);
     }
 
     #[test]

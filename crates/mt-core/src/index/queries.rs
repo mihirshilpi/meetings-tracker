@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use camino::Utf8Path;
-use chrono::{DateTime, FixedOffset, Offset, SecondsFormat, Utc};
+use chrono::{DateTime, Days, FixedOffset, NaiveTime, Offset, SecondsFormat, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::Index;
@@ -125,27 +125,56 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<(ipc::MeetingSummary, i64
     ))
 }
 
+/// The fixed zone for `tz_offset_minutes` (minutes east of UTC); absurd offsets fall back to UTC.
+fn fixed_zone(tz_offset_minutes: i32) -> FixedOffset {
+    FixedOffset::east_opt(tz_offset_minutes.saturating_mul(60)).unwrap_or(Utc.fix())
+}
+
 /// Unix seconds of local midnight of `now`'s day, with the local zone given as minutes east of UTC.
 pub fn local_midnight_unix(now: DateTime<Utc>, tz_offset_minutes: i32) -> i64 {
-    let offset = FixedOffset::east_opt(tz_offset_minutes.saturating_mul(60)).unwrap_or(Utc.fix());
-    let local_day = now.with_timezone(&offset).date_naive();
-    local_day
-        .and_hms_opt(0, 0, 0)
-        .and_then(|naive| naive.and_local_timezone(offset).single())
+    local_midnight_days_ago(now, &fixed_zone(tz_offset_minutes), 0)
+}
+
+/// Unix seconds of the start of the local calendar day `days` days before `now`'s, in zone `tz`.
+///
+/// Calendar arithmetic in the zone, not `midnight - days * 86 400`: across a DST change in between, days are 23 or
+/// 25 hours long. A midnight that does not exist (a zone that springs forward at 00:00) is the first local time of
+/// that day that does; a repeated one is its first occurrence.
+pub fn local_midnight_days_ago<Tz: TimeZone>(now: DateTime<Utc>, tz: &Tz, days: u32) -> i64 {
+    let Some(day) = now
+        .with_timezone(tz)
+        .date_naive()
+        .checked_sub_days(Days::new(u64::from(days)))
+    else {
+        return now.timestamp();
+    };
+    // Gaps are at most a few hours; probe every 15 minutes from 00:00.
+    (0..=4 * 4)
+        .filter_map(|q| NaiveTime::from_num_seconds_from_midnight_opt(q * 15 * 60, 0))
+        .find_map(|t| tz.from_local_datetime(&day.and_time(t)).earliest())
         .map_or_else(|| now.timestamp(), |t| t.timestamp())
 }
 
-/// Lower bound on `started_at_unix` for a scope (`None` = everything).
+/// Lower bound on `started_at_unix` for a scope (`None` = everything), with the local zone as a fixed offset.
 pub fn scope_cutoff(
     scope: SidebarScope,
     now: DateTime<Utc>,
     tz_offset_minutes: i32,
 ) -> Option<i64> {
-    let midnight = local_midnight_unix(now, tz_offset_minutes);
+    scope_cutoff_in(scope, now, &fixed_zone(tz_offset_minutes))
+}
+
+/// Lower bound on `started_at_unix` for a scope in zone `tz` (`chrono::Local` in the app): Today starts at local
+/// midnight, Week at local midnight six calendar days earlier (correct across a DST change).
+pub fn scope_cutoff_in<Tz: TimeZone>(
+    scope: SidebarScope,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> Option<i64> {
     match scope {
         SidebarScope::All => None,
-        SidebarScope::Today => Some(midnight),
-        SidebarScope::Week => Some(midnight - 6 * 86_400),
+        SidebarScope::Today => Some(local_midnight_days_ago(now, tz, 0)),
+        SidebarScope::Week => Some(local_midnight_days_ago(now, tz, 6)),
     }
 }
 
@@ -512,7 +541,17 @@ impl Index {
         now: DateTime<Utc>,
         tz_offset_minutes: i32,
     ) -> Result<Vec<ipc::MeetingSummary>> {
-        let cutoff = scope_cutoff(scope, now, tz_offset_minutes);
+        self.list_meetings_in(scope, now, &fixed_zone(tz_offset_minutes))
+    }
+
+    /// [`Index::list_meetings`] with the scope computed in zone `tz` (DST-correct; the app passes `chrono::Local`).
+    pub fn list_meetings_in<Tz: TimeZone>(
+        &self,
+        scope: SidebarScope,
+        now: DateTime<Utc>,
+        tz: &Tz,
+    ) -> Result<Vec<ipc::MeetingSummary>> {
+        let cutoff = scope_cutoff_in(scope, now, tz);
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {SUMMARY_COLS} FROM meetings
              WHERE ?1 IS NULL OR started_at_unix >= ?1 OR processing IS NOT NULL
@@ -580,6 +619,18 @@ impl Index {
         now: DateTime<Utc>,
         tz_offset_minutes: i32,
     ) -> Result<ipc::SearchResult> {
+        self.search_in(query, scope, limit, now, &fixed_zone(tz_offset_minutes))
+    }
+
+    /// [`Index::search`] with the scope computed in zone `tz` (DST-correct; the app passes `chrono::Local`).
+    pub fn search_in<Tz: TimeZone>(
+        &self,
+        query: &str,
+        scope: SidebarScope,
+        limit: u32,
+        now: DateTime<Utc>,
+        tz: &Tz,
+    ) -> Result<ipc::SearchResult> {
         let empty = ipc::SearchResult {
             groups: vec![],
             meetings: 0,
@@ -593,7 +644,7 @@ impl Index {
             0 => DEFAULT_SEARCH_LIMIT,
             n => n.min(MAX_SEARCH_LIMIT),
         } as usize;
-        let cutoff = scope_cutoff(scope, now, tz_offset_minutes);
+        let cutoff = scope_cutoff_in(scope, now, tz);
         let tokens = query_tokens(query);
 
         let seg_counts = self.count_by_meeting(
@@ -1430,6 +1481,115 @@ mod tests {
                 .iter()
                 .any(|h| h.kind == SearchHitKind::Frame)
         );
+    }
+
+    /// A zone with European DST rules for 2026 (CET +1, CEST +2 between 29 March 01:00 UTC and 25 October 01:00
+    /// UTC), so the tests do not need a tz database.
+    #[derive(Clone, Copy, Debug)]
+    struct Berlin2026;
+
+    impl Berlin2026 {
+        const SUMMER_START: i64 = 1_774_746_000; // 2026-03-29T01:00:00Z
+        const SUMMER_END: i64 = 1_792_890_000; // 2026-10-25T01:00:00Z
+
+        fn offset_at_utc(t: i64) -> FixedOffset {
+            let hours = if (Self::SUMMER_START..Self::SUMMER_END).contains(&t) {
+                2
+            } else {
+                1
+            };
+            FixedOffset::east_opt(hours * 3600).expect("offset")
+        }
+    }
+
+    impl TimeZone for Berlin2026 {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> Self {
+            Berlin2026
+        }
+        fn offset_from_local_date(
+            &self,
+            local: &chrono::NaiveDate,
+        ) -> chrono::LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_time(NaiveTime::MIN))
+        }
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::LocalResult<FixedOffset> {
+            let candidates: Vec<FixedOffset> = [1, 2]
+                .into_iter()
+                .filter_map(|h| FixedOffset::east_opt(h * 3600))
+                .filter(|o| {
+                    let utc = local.and_utc().timestamp() - i64::from(o.local_minus_utc());
+                    Self::offset_at_utc(utc) == *o
+                })
+                .collect();
+            match candidates.as_slice() {
+                [] => chrono::LocalResult::None,
+                [o] => chrono::LocalResult::Single(*o),
+                [a, b, ..] => {
+                    // Earliest instant first: the larger offset is the earlier UTC time.
+                    let (early, late) = if a.local_minus_utc() > b.local_minus_utc() {
+                        (*a, *b)
+                    } else {
+                        (*b, *a)
+                    };
+                    chrono::LocalResult::Ambiguous(early, late)
+                }
+            }
+        }
+        fn offset_from_utc_date(&self, utc: &chrono::NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+        }
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> FixedOffset {
+            Self::offset_at_utc(utc.and_utc().timestamp())
+        }
+    }
+
+    #[test]
+    fn week_scope_is_six_calendar_days_across_a_dst_change() {
+        // Saturday 31 October 2026, 10:00 CET; DST ended on Sunday 25 October.
+        let now = at(2026, 10, 31, 9, 0);
+        // Local midnight 25 October was still CEST (+2): 24 October 22:00 UTC, not 23:00 (the fixed-offset sum).
+        assert_eq!(
+            scope_cutoff_in(SidebarScope::Week, now, &Berlin2026),
+            Some(at(2026, 10, 24, 22, 0).timestamp())
+        );
+        assert_eq!(
+            scope_cutoff_in(SidebarScope::Today, now, &Berlin2026),
+            Some(at(2026, 10, 30, 23, 0).timestamp())
+        );
+        // The same at the spring change (29 March): a week later, midnight of the 29th was still CET (+1).
+        let now = at(2026, 4, 4, 10, 0);
+        assert_eq!(
+            scope_cutoff_in(SidebarScope::Week, now, &Berlin2026),
+            Some(at(2026, 3, 28, 23, 0).timestamp())
+        );
+        // On the change day itself, "today" starts at midnight in the offset of midnight, not of now.
+        let now = at(2026, 10, 25, 12, 0);
+        assert_eq!(
+            scope_cutoff_in(SidebarScope::Today, now, &Berlin2026),
+            Some(at(2026, 10, 24, 22, 0).timestamp())
+        );
+    }
+
+    #[test]
+    fn week_list_keeps_a_meeting_from_the_morning_six_days_ago_across_dst() {
+        let mut idx = Index::open_memory().expect("index");
+        idx.migrate().expect("migrate");
+        // 25 October 2026 at 00:30 CEST (= 24 October 22:30 UTC), the first day of the week window.
+        let early = meeting("m-early", at(2026, 10, 24, 22, 30), Some("early"));
+        let dir = Utf8Path::new("/tmp/none");
+        idx.upsert_meeting(&early, dir, false).expect("upsert");
+        let now = at(2026, 10, 31, 9, 0);
+        let ids: Vec<String> = idx
+            .list_meetings_in(SidebarScope::Week, now, &Berlin2026)
+            .expect("list")
+            .into_iter()
+            .map(|m| m.id.to_string())
+            .collect();
+        assert_eq!(ids, vec!["m-early"]);
     }
 
     #[test]

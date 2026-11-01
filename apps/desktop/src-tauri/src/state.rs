@@ -86,10 +86,10 @@ impl AppState {
         let rows = self
             .index
             .lock()
-            .list_meetings(
+            .list_meetings_in(
                 mt_core::ipc::SidebarScope::All,
                 chrono::Utc::now(),
-                local_tz_minutes(),
+                &chrono::Local,
             )
             .unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "tray: recent meetings query failed");
@@ -198,7 +198,8 @@ impl AppState {
     }
 }
 
-/// Minutes east of UTC of the local zone (index today/week scopes).
+/// Minutes east of UTC of the local zone right now. The index's today/week scopes take the zone itself
+/// (`chrono::Local`) instead: an offset cannot say where midnight was before a DST change.
 pub fn local_tz_minutes() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }

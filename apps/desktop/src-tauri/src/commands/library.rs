@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, State};
 
 use super::{CmdResult, blocking};
 use crate::events;
-use crate::state::{AppState, local_tz_minutes};
+use crate::state::AppState;
 
 /// Meetings considered for `Suggestion{origin: recent}`.
 const SUGGESTION_RECENT_MEETINGS: u32 = 30;
@@ -46,7 +46,7 @@ pub async fn list_meetings(
     let index = state.index.clone();
     blocking(move || {
         let idx = index.lock();
-        let rows = idx.list_meetings(scope, chrono::Utc::now(), local_tz_minutes())?;
+        let rows = idx.list_meetings_in(scope, chrono::Utc::now(), &chrono::Local)?;
         let (count, bytes) = idx.count_and_bytes()?;
         Ok(MeetingList { rows, count, bytes })
     })
@@ -138,12 +138,12 @@ pub async fn search(
 ) -> CmdResult<SearchResult> {
     let index = state.index.clone();
     blocking(move || {
-        Ok(index.lock().search(
+        Ok(index.lock().search_in(
             &query,
             sidebar_scope(scope),
             limit.unwrap_or(0),
             chrono::Utc::now(),
-            local_tz_minutes(),
+            &chrono::Local,
         )?)
     })
     .await

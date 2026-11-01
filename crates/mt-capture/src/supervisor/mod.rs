@@ -7,6 +7,7 @@
 //!
 //! This module is deliberately protocol-agnostic (no audio, no JSON): `mt-transcribe` reuses it for sherpa-onnx.
 
+pub mod registry;
 pub mod signals;
 pub mod stderr;
 
@@ -558,9 +559,13 @@ impl<P: SidecarProtocol> Runner<P> {
             let pid = child.id().unwrap_or(0);
             self.set_state(SupervisorState::Starting, Some(pid));
             tracing::info!(sidecar = self.name, pid, attempt, path = %program, "sidecar spawned");
+            // Listed until this child is reaped, so an app exit or the next launch can kill it if we cannot.
+            let record = registry::register(pid, self.name, &program);
             self.emit(SupervisorEvent::Spawned { pid, attempt }).await;
 
-            let reason = match self.supervise(&mut child, pid).await {
+            let outcome = self.supervise(&mut child, pid).await;
+            drop(record);
+            let reason = match outcome {
                 Outcome::Stopped | Outcome::Abandoned => return,
                 Outcome::GiveUp(reason) => {
                     self.give_up(reason).await;

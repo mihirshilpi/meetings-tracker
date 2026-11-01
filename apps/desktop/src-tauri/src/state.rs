@@ -35,6 +35,8 @@ use crate::tray::TrayController;
 pub const ISSUE_REPO: &str = "mihirshilpi/meetings-tracker";
 /// How long the tray's "recent meetings" list is cached.
 const RECENT_CACHE_MS: u64 = 10_000;
+/// Under `state/`: one record per running sidecar (`mt_capture::supervisor::registry`).
+pub const SIDECAR_RECORDS_DIR: &str = "sidecars";
 
 pub struct AppState {
     pub paths: Arc<RwLock<AppPaths>>,
@@ -429,6 +431,14 @@ mod desktop {
             let paths =
                 base.with_storage_root(camino::Utf8PathBuf::from(&settings.storage_location));
             paths.ensure_dirs()?;
+            // Sidecars of a previous run that crashed (own process groups, so nothing killed them), then record
+            // ours so the same holds for this run.
+            let sidecar_records = paths.state_dir.join(SIDECAR_RECORDS_DIR);
+            let reaped = mt_capture::supervisor::registry::reap_orphans(&sidecar_records);
+            if !reaped.is_empty() {
+                tracing::warn!(?reaped, "killed sidecars left over from a previous run");
+            }
+            mt_capture::supervisor::registry::set_dir(Some(sidecar_records));
             match mt_core::store::journal::purge_stale_tmp_files(&paths, chrono::Utc::now()) {
                 Ok(n) if n > 0 => tracing::info!(removed = n, "stale tmp files purged"),
                 Ok(_) => {}
@@ -874,6 +884,12 @@ mod desktop {
         state.recording.shutdown();
         state.detection.shutdown();
         state.sherpa.stop().await;
+        // Whatever is still running (the diarizer of a background job, helpers mid-restart) must not outlive us:
+        // `exit` runs no destructors. A job cut short resumes from `.processing.json` at the next launch.
+        let killed = mt_capture::supervisor::registry::kill_all();
+        if killed > 0 {
+            tracing::info!(killed, "sidecars still running at exit were killed");
+        }
         tracing::info!("exit");
         app.exit(0);
     }
@@ -1029,15 +1045,18 @@ mod desktop {
             }
         });
 
-        let sleep_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        // The wall clock as well: `Instant` does not advance while the Mac sleeps, so it would measure ~0.
+        let sleep_at: Arc<Mutex<Option<std::time::SystemTime>>> = Arc::new(Mutex::new(None));
         let handle = app.clone();
         let observer = crate::platform::power::register(move |ev| match ev {
-            crate::platform_api::PowerEvent::WillSleep => *sleep_at.lock() = Some(Instant::now()),
+            crate::platform_api::PowerEvent::WillSleep => {
+                *sleep_at.lock() = Some(std::time::SystemTime::now())
+            }
             crate::platform_api::PowerEvent::DidWake => {
                 let slept = sleep_at
                     .lock()
                     .take()
-                    .map(|t| t.elapsed())
+                    .and_then(|t| t.elapsed().ok())
                     .unwrap_or_default();
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {

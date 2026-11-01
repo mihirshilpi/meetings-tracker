@@ -1,7 +1,10 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "bundle": {
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "macOS": {
       "minimumSystemVersion": "14.2",
       "entitlements": "entitlements.plist",
@@ -9,7 +12,6 @@
       "signingIdentity": null,
       "files": {
         "../MacOS/libonnxruntime.dylib": "../binaries/libonnxruntime.dylib",
-        "../MacOS/libonnxruntime.1.28.2.dylib": "../binaries/libonnxruntime.1.28.2.dylib",
         "../MacOS/teams-adapter.json": "../../../native/meeting-observer/teams-adapter.json"
       }
     },

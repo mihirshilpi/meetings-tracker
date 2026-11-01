@@ -29,6 +29,42 @@ export function toTauriArgs(command: CommandName, args: unknown): Record<string,
   return out;
 }
 
+interface RustModelInfo {
+  engine: string;
+  name: string;
+  live: boolean;
+  installed: boolean;
+  bytes: number;
+  downloadable: boolean;
+  downloading: boolean | { bytes: number; total: number; eta_s: number | null } | null;
+  version?: string;
+}
+
+/**
+ * Adapts the few Rust payloads whose wire shape differs from the UI contract.
+ * `get_models`: Rust sends `downloading: bool` and no `version`; live progress
+ * arrives separately on `models://progress`.
+ */
+export function fromTauriResult(command: CommandName, result: unknown): unknown {
+  if (command === "get_models" && result && typeof result === "object" && "engines" in result) {
+    const r = result as { engines: RustModelInfo[] };
+    return {
+      ...r,
+      engines: r.engines.map((m) => ({
+        ...m,
+        version: m.version ?? m.name.replace(/^\S+\s*/, ""),
+        downloading:
+          typeof m.downloading === "object" && m.downloading !== null
+            ? m.downloading
+            : m.downloading
+              ? { bytes: 0, total: m.bytes, eta_s: null }
+              : null,
+      })),
+    };
+  }
+  return result;
+}
+
 /**
  * Tauri 2 transport. Commands go through `invoke`; events through `listen`.
  * Event names with `://` are valid Tauri event names.
@@ -37,7 +73,8 @@ export function createTauriBackend(): Backend {
   return {
     kind: "tauri",
     async invoke<K extends CommandName>(command: K, args: CommandArgs<K>): Promise<CommandResult<K>> {
-      return tauriInvoke<CommandResult<K>>(command, toTauriArgs(command, args));
+      const result = await tauriInvoke<unknown>(command, toTauriArgs(command, args));
+      return fromTauriResult(command, result) as CommandResult<K>;
     },
     listen<E extends EventName>(event: E, handler: EventHandler<E>): Unsubscribe {
       let disposed = false;

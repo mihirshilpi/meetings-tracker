@@ -13,8 +13,9 @@ mkdir -p "$OUT" "$MODELS/diarization"
 
 cp -L "$BIN/sherpa-onnx-online-ws-darwin-arm64" "$OUT/sherpa-onnx-online-ws-$TRIPLE"
 cp -L "$BIN/sherpa-onnx-diarize-darwin-arm64"   "$OUT/sherpa-onnx-diarize-$TRIPLE"
+cp -L "$BIN/sherpa-onnx-ws-darwin-arm64"        "$OUT/sherpa-onnx-ws-$TRIPLE"
 cp -L "$BIN/libonnxruntime.dylib"               "$OUT/libonnxruntime.dylib"
-for f in "$OUT/sherpa-onnx-online-ws-$TRIPLE" "$OUT/sherpa-onnx-diarize-$TRIPLE" "$OUT/libonnxruntime.dylib"; do
+for f in "$OUT/sherpa-onnx-online-ws-$TRIPLE" "$OUT/sherpa-onnx-diarize-$TRIPLE" "$OUT/sherpa-onnx-ws-$TRIPLE" "$OUT/libonnxruntime.dylib"; do
   chmod +x "$f"; codesign --force --sign - "$f" >/dev/null 2>&1 || true
 done
 

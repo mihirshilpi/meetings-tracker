@@ -175,8 +175,8 @@ export function createMockBackend(): Backend {
   const ignoredCalls = new Set<string>();
   let externalModels: { path: string; bytes: number } | null = null;
   const engines: ModelInfo[] = [
-    { engine: "orukeet", name: "Orukeet v0.1.0", version: "0.1.0", bytes: 670_000_000, installed: true, live: true, downloading: null },
-    { engine: "whisper", name: "Whisper large-v3-turbo", version: "large-v3-turbo", bytes: 1_600_000_000, installed: false, live: false, downloading: null },
+    { engine: "orukeet", name: "Orukeet v0.1.0", version: "0.1.0", bytes: 670_000_000, installed: true, live: true, downloadable: false, downloading: null },
+    { engine: "whisper", name: "Whisper large-v3-turbo", version: "large-v3-turbo", bytes: 1_600_000_000, installed: false, live: false, downloadable: false, downloading: null },
   ];
   let downloadTimer: ReturnType<typeof setInterval> | null = null;
   let copyTimer: ReturnType<typeof setInterval> | null = null;

@@ -198,6 +198,8 @@ export interface ModelInfo {
   bytes: number;
   installed: boolean;
   live: boolean; // transcribes while you talk
+  /** False in v1: models come from the OpenWhispr cache, not a download. */
+  downloadable: boolean;
   downloading: { bytes: number; total: number; eta_s: number | null } | null;
 }
 
@@ -427,6 +429,8 @@ export interface HudShowEvent {
   problem?: Problem;
   /** variant "grace" only: ISO instant the stop grace elapses. */
   grace_ends_at?: string;
+  /** Optional heading override sent by the backend (e.g. "Saved what fit"). */
+  title?: string;
   auto_dismiss_ms: number | null;
 }
 

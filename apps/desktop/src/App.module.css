@@ -9,6 +9,8 @@
   background: transparent;
 }
 .window.collapsed { grid-template-columns: 0 var(--w-list) 1fr; }
+/* Collapse/expand slides the columns; only while toggling, so dragging a divider stays immediate. */
+.window.animating { transition: grid-template-columns var(--sidebar-dur) var(--sidebar-ease); }
 
 .column {
   position: relative;
@@ -18,8 +20,10 @@
   flex-direction: column;
   overflow: hidden;
 }
-.sidebar { }
-.sidebar.hidden { visibility: hidden; }
+.sidebar { transition: opacity calc(var(--sidebar-dur) * 0.6) var(--sidebar-ease); }
+.sidebar.hidden { opacity: 0; visibility: hidden; transition: opacity calc(var(--sidebar-dur) * 0.6) var(--sidebar-ease), visibility 0s linear var(--sidebar-dur); }
+.window { --sidebar-dur: 280ms; --sidebar-ease: cubic-bezier(0.32, 0.72, 0, 1); }
+@media (prefers-reduced-motion: reduce) { .window { --sidebar-dur: 0ms; } }
 .list, .detail { background: var(--bg-content); }
 
 /* Hairline between columns; the handle is an 8 px invisible strip over it. */
@@ -39,18 +43,16 @@
   z-index: 3;
 }
 
-/* Titlebar strip: traffic lights at (20,20); content below var(--titlebar-inset). */
-.titlebar {
-  height: var(--titlebar-inset);
-  display: flex;
-  align-items: flex-end;
-  padding: 0 var(--s-2) 10px;
-  flex: none;
+/* The sidebar toggle lives on the window, not in a column: it stays put beside the traffic lights, on their
+   centreline, while the sidebar slides away under it (as in Notes and Mail). */
+.window > .sidebarToggle {  /* beats the button primitive's position: relative */
+  position: absolute;
+  top: calc(var(--titlebar-center) - 12px);
+  left: 84px;
+  z-index: 5;
+  color: var(--label-secondary);
+  -webkit-app-region: no-drag;
 }
-.sidebarTitlebar { padding-left: 78px; }  /* clear the traffic lights */
-/* Sidebar collapsed: the toggle floats over the list's titlebar strip, after the traffic lights (78 px inset). */
-.collapsedTitlebar { position: absolute; top: 0; left: 0; z-index: 4; padding-left: 78px; }
-.sidebarToggle { color: var(--label-secondary); }
 
 .placeholder {
   flex: 1;

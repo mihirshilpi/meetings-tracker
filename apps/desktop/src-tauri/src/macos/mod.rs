@@ -14,4 +14,5 @@ pub mod power;
 pub mod process;
 pub mod recycle;
 pub mod tcc;
+pub mod titlebar;
 pub(crate) mod util;

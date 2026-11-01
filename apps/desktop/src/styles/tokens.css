@@ -73,7 +73,12 @@
 
   /* Column defaults (persisted in ui-state.json) */
   --w-sidebar: 200px; --w-list: 320px;
-  --titlebar-inset: 52px;  /* traffic lights at (20,20); content starts below */
+  --titlebar-inset: 52px;  /* titlebar strip height; content starts below */
+  /* Traffic lights' centreline from the window top. The app measures the real value on macOS and overrides this. */
+  --titlebar-center: 26px;
+  /* Padding that centres a strip's content on --titlebar-center inside a 52 px strip. */
+  --titlebar-pad-top: max(0px, calc(2 * var(--titlebar-center) - var(--titlebar-inset)));
+  --titlebar-pad-bottom: max(0px, calc(var(--titlebar-inset) - 2 * var(--titlebar-center)));
 
   /* Radii */
   --r-control: 6px;   /* buttons, fields, selection, thumbnails, chips */

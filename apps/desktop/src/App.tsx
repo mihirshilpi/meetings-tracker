@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import styles from "./App.module.css";
 import { IconButton, MotionProvider, VisuallyHidden } from "./components/primitives";
 import { isTauri } from "./ipc";
@@ -114,9 +114,22 @@ function MainWindow() {
   const resetList = useCallback(() => actions.setListWidth(320), [actions]);
   const sidebarPx = collapsed ? 0 : sidebarWidth;
 
+  // Animate the columns only while the sidebar is being shown or hidden, never while a divider is dragged.
+  const [animating, setAnimating] = useState(false);
+  const firstRender = useRef(true);
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    setAnimating(true);
+    const t = window.setTimeout(() => setAnimating(false), 320);
+    return () => window.clearTimeout(t);
+  }, [collapsed]);
+
   return (
     <div
-      className={[styles.window, collapsed ? styles.collapsed : ""].join(" ")}
+      className={[styles.window, collapsed ? styles.collapsed : "", animating ? styles.animating : ""].join(" ")}
       style={{ ["--w-sidebar" as string]: `${sidebarWidth}px`, ["--w-list" as string]: `${listWidth}px` }}
     >
       <aside className={[styles.column, styles.sidebar, collapsed ? styles.hidden : ""].join(" ")} aria-label="Library" aria-hidden={collapsed}>
@@ -124,17 +137,19 @@ function MainWindow() {
       </aside>
       {!collapsed ? <ColumnHandle left={sidebarPx} onResize={actions.setSidebarWidth} onReset={resetSidebar} label="Resize sidebar" /> : null}
       <section className={[styles.column, styles.list].join(" ")} aria-label="Meetings">
-        {collapsed ? (
-          <div className={[styles.titlebar, styles.collapsedTitlebar].join(" ")} data-tauri-drag-region>
-            <IconButton icon="sidebar.left" label="Toggle Sidebar" className={styles.sidebarToggle} onClick={actions.toggleSidebar} />
-          </div>
-        ) : null}
         <MeetingList />
       </section>
       <ColumnHandle left={sidebarPx + listWidth} onResize={(px) => actions.setListWidth(px - sidebarPx)} onReset={resetList} label="Resize list" />
       <main className={[styles.column, styles.detail].join(" ")} aria-label="Meeting">
         <MeetingDetail />
       </main>
+      <IconButton
+        icon="sidebar.left"
+        label={collapsed ? "Show Sidebar" : "Hide Sidebar"}
+        aria-expanded={!collapsed}
+        className={styles.sidebarToggle}
+        onClick={actions.toggleSidebar}
+      />
       <VisuallyHidden role="status" aria-live="polite">
         {announcement}
       </VisuallyHidden>

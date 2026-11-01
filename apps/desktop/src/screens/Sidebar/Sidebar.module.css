@@ -6,15 +6,11 @@
   color: var(--label-primary);
 }
 
-/* 52 px titlebar strip; traffic lights live at (20,20) so content starts 78 px in. */
+/* 52 px titlebar strip (drag region); the traffic lights and the window's sidebar toggle sit over it. */
 .titlebar {
   height: var(--titlebar-inset);
   flex: none;
-  display: flex;
-  align-items: flex-end;
-  padding: 0 var(--s-2) 10px 78px;
 }
-.toggle { color: var(--label-secondary); }
 
 .body {
   flex: 1;

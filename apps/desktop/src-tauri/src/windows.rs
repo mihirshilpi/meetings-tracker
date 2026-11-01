@@ -36,8 +36,11 @@ fn focus(w: &WebviewWindow) -> crate::Result<()> {
     Ok(())
 }
 
-/// `main` closes to hidden (the app lives in the menu bar).
+/// `main` closes to hidden (the app lives in the menu bar). On macOS it also keeps the web titlebar controls on the
+/// traffic lights' centreline.
 pub fn install_close_to_hide(w: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    crate::macos::titlebar::install(w);
     let handle = w.clone();
     w.on_window_event(move |ev| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
@@ -59,7 +62,7 @@ fn build_main(app: &AppHandle) -> crate::Result<WebviewWindow> {
         b = b
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(20.0, 20.0));
+            .traffic_light_position(tauri::LogicalPosition::new(20.0, 29.0));
     }
     b = b.visible(false);
     let w = b.build().map_err(tauri_err)?;

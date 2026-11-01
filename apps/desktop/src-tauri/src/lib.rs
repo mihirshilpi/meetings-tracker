@@ -133,7 +133,17 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_os::init());
     #[cfg(target_os = "macos")]
-    let builder = builder.plugin(tauri_nspanel::init());
+    let builder = builder
+        .plugin(tauri_nspanel::init())
+        .on_page_load(|webview, payload| {
+            // The page's CSS needs the traffic lights' centreline once it has loaded (and after a reload).
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && let Some(w) =
+                    tauri::Manager::get_webview_window(webview.app_handle(), webview.label())
+            {
+                crate::macos::titlebar::sync(&w);
+            }
+        });
 
     let app = builder
         .setup(|app| {

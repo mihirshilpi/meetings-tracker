@@ -5,7 +5,7 @@
  * ⌥⌘S and ⌘1–3 are bound in App.tsx.
  */
 import { useCallback, useRef, type KeyboardEvent } from "react";
-import { IconButton, Material } from "../../components/primitives";
+import { Material } from "../../components/primitives";
 import { Icon } from "../../icons";
 import { openSettingsWindow } from "../../lib/window";
 import { useAppActions, useAppStore } from "../../state";
@@ -37,9 +37,7 @@ export function Sidebar() {
 
   return (
     <Material kind="sidebar" as="nav" className={styles.sidebar} aria-label="Library">
-      <div className={styles.titlebar} data-tauri-drag-region>
-        <IconButton icon="sidebar.left" label="Toggle Sidebar" className={styles.toggle} onClick={actions.toggleSidebar} />
-      </div>
+      <div className={styles.titlebar} data-tauri-drag-region />
 
       <div className={styles.body}>
         <h2 className={styles.caption} id="mt-sidebar-library">

@@ -84,3 +84,8 @@ Argument naming: the frontend sends `#[tauri::command]` default names (top-level
 
 ## Build environment note (2026-11-01 01:10 UTC)
 - Container disk filled during WP4 (target/ reached 22 GB). Set `[profile.dev] debug = "line-tables-only"` and deps `debug = false` in the workspace Cargo.toml, removed target/debug. Expect one full rebuild.
+
+## On-Mac findings (2026-11-01 03:30 UTC, macOS 27.0, M4 Pro)
+- All 4 Swift helpers compile on Swift 6.4; observer --probe/--once OK (AX not trusted -> permission_denied + ax_status not_trusted).
+- M-1: sherpa-onnx-online-ws REJECTS Orukeet ("'window_size' does not exist in the metadata", exit 255). Offline sherpa-onnx-ws with --model-type=nemo_transducer works ("Listening on:" in ~1 s). App falls back to offline after 2 failed online starts.
+  TODO (container): pick the offline engine first for Orukeet (NeMo transducer) so the first meeting does not pay two failed starts; make sure the offline path still delivers near-live segments (VAD-chunked) to the UI.

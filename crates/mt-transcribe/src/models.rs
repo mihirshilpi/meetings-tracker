@@ -392,7 +392,14 @@ impl ModelManager {
                 p.consecutive_failures = 0;
             } else {
                 p.last_failure = Some(truncate_note(note));
-                p.consecutive_failures = p.consecutive_failures.saturating_add(1);
+                p.consecutive_failures = if is_model_incompatible(note) {
+                    // The model itself cannot run on this server (e.g. Orukeet, a NeMo transducer, on the online
+                    // server: "'window_size' does not exist in the metadata"). Retrying will never help, so demote
+                    // this server at once instead of paying two failed starts in a meeting.
+                    p.consecutive_failures.max(ONLINE_MAX_CONSECUTIVE_FAILURES)
+                } else {
+                    p.consecutive_failures.saturating_add(1)
+                };
             }
         })
     }
@@ -1240,5 +1247,24 @@ mod tests {
         })
         .expect("info");
         assert_eq!(info.version, "9.9.9");
+    }
+}
+
+/// Whether a server's stderr says the model is structurally incompatible with that server (not a transient failure).
+pub(crate) fn is_model_incompatible(note: &str) -> bool {
+    let n = note.to_ascii_lowercase();
+    n.contains("does not exist in the metadata") || n.contains("unsupported model type")
+}
+
+#[cfg(test)]
+mod incompatible_tests {
+    use super::is_model_incompatible;
+
+    #[test]
+    fn online_server_metadata_error_is_incompatible() {
+        assert!(is_model_incompatible(
+            "'window_size' does not exist in the metadata"
+        ));
+        assert!(!is_model_incompatible("bind: address already in use"));
     }
 }

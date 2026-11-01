@@ -135,6 +135,12 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .plugin(tauri_nspanel::init())
+        .on_window_event(|window, event| {
+            // Settings / Welcome closing (main hides itself and syncs in install_close_to_hide).
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                crate::windows::sync_dock_presence(window.app_handle());
+            }
+        })
         .on_page_load(|webview, payload| {
             // The page's CSS needs the traffic lights' centreline once it has loaded (and after a reload).
             if payload.event() == tauri::webview::PageLoadEvent::Finished

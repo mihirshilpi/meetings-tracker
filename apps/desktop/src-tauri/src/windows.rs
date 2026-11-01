@@ -27,7 +27,33 @@ fn tauri_err(e: tauri::Error) -> crate::Error {
     crate::Error::Internal(format!("window: {e}"))
 }
 
+/// While a normal window (main, Settings, Welcome) is open the app is a regular app: Dock icon, its own menu bar,
+/// ⌘-Tab. With every such window closed it goes back to living only in the menu bar. (HUD panels don't count.)
+#[cfg(target_os = "macos")]
+pub fn sync_dock_presence(app: &AppHandle) {
+    let any_open = [MAIN, SETTINGS, ONBOARDING].iter().any(|label| {
+        app.get_webview_window(label)
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    });
+    let policy = if any_open {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    if let Err(e) = app.set_activation_policy(policy) {
+        tracing::debug!(error = %e, "dock: activation policy change failed");
+    }
+}
+
 fn focus(w: &WebviewWindow) -> crate::Result<()> {
+    // Become a regular app before showing, so the window opens frontmost with the app's menu bar and Dock icon.
+    #[cfg(target_os = "macos")]
+    if let Err(e) = w
+        .app_handle()
+        .set_activation_policy(tauri::ActivationPolicy::Regular)
+    {
+        tracing::debug!(error = %e, "dock: activation policy change failed");
+    }
     w.show().map_err(tauri_err)?;
     if w.is_minimized().unwrap_or(false) {
         w.unminimize().map_err(tauri_err)?;
@@ -48,6 +74,8 @@ pub fn install_close_to_hide(w: &WebviewWindow) {
             if let Err(e) = handle.hide() {
                 tracing::warn!(error = %e, "main: hide on close failed");
             }
+            #[cfg(target_os = "macos")]
+            sync_dock_presence(handle.app_handle());
         }
     });
 }

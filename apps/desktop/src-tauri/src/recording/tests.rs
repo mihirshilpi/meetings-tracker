@@ -923,12 +923,13 @@ async fn dead_engine_stream_is_reopened() {
         if reopened && count(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT) > 0 {
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "system stream not re-opened: opens {:?}, events {:?}",
-            opens.lock(),
-            h.sink.names()
-        );
+        if Instant::now() >= deadline {
+            let opened = opens.lock().clone();
+            panic!(
+                "system stream not re-opened: opens {opened:?}, events {:?}",
+                h.sink.names()
+            );
+        }
         h.cap.pcm(Source::System, offset).await;
         offset += 100;
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -939,5 +940,118 @@ async fn dead_engine_stream_is_reopened() {
         lines.iter().any(|l| l.source == Source::System),
         "{lines:?}"
     );
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// The first system stream fails fatally while it finishes in the background (its socket died during the sleep).
+struct FailsOnFinishEngine {
+    opens: Arc<Mutex<Vec<Source>>>,
+}
+
+struct FailsOnFinish {
+    inner: FakeStream,
+}
+
+impl StreamHandle for FailsOnFinish {
+    fn push(&mut self, offset_ms: u64, samples: &[i16]) -> mt_transcribe::Result<()> {
+        self.inner.push(offset_ms, samples)
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, FinishOutcome> {
+        let tx = self.inner.tx.clone();
+        Box::pin(async move {
+            if let Some(tx) = tx {
+                let _ = tx
+                    .send(EngineEvent::StreamError {
+                        source: Source::System,
+                        error: "reconnect after wake failed".into(),
+                        fatal: true,
+                    })
+                    .await;
+            }
+            FinishOutcome {
+                truncated: true,
+                segments_emitted: 0,
+            }
+        })
+    }
+    fn abort(self: Box<Self>) {}
+}
+
+impl Engine for FailsOnFinishEngine {
+    fn caps(&self) -> EngineCaps {
+        FakeEngine.caps()
+    }
+    fn ensure_ready<'a>(&'a self) -> BoxFuture<'a, mt_transcribe::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open<'a>(&'a self, s: SourceStream) -> BoxFuture<'a, mt_transcribe::Result<OpenedStream>> {
+        let first_system = {
+            let mut opens = self.opens.lock();
+            opens.push(s.source);
+            s.source == Source::System
+                && opens.iter().filter(|o| **o == Source::System).count() == 1
+        };
+        if !first_system {
+            return FakeEngine.open(s);
+        }
+        let (tx, rx) = mpsc::channel(64);
+        Box::pin(async move {
+            let inner = FakeStream {
+                source: s.source,
+                seq: s.next_seq,
+                tx: Some(tx),
+            };
+            Ok((
+                Box::new(FailsOnFinish { inner }) as Box<dyn StreamHandle>,
+                rx,
+            ))
+        })
+    }
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// After a wake the engine streams are re-opened; the replaced stream failing as it finishes must not take down
+/// its fresh replacement (nor raise the engine problem).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_stream_failing_does_not_kill_its_replacement() {
+    let h = harness();
+    let opens = Arc::new(Mutex::new(Vec::new()));
+    *h.ctrl.deps().expect("deps").engine_slot.write() = Some(Arc::new(FailsOnFinishEngine {
+        opens: opens.clone(),
+    }) as Arc<dyn Engine>);
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    h.ctrl.on_sleep_wake(Duration::from_secs(600)).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while opens
+        .lock()
+        .iter()
+        .filter(|s| **s == Source::System)
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < deadline, "no re-open after wake");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Let the old stream's failure arrive, then feed the new one.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.cap.pcm(Source::System, 1_000).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 1).await;
+    let opened = opens.lock().clone();
+    assert_eq!(
+        opened.iter().filter(|s| **s == Source::System).count(),
+        2,
+        "the replacement had to be re-opened: {opened:?}"
+    );
+    assert_eq!(
+        count(&h.sink, ipc::EVENT_PROBLEM_RAISED),
+        0,
+        "{:?}",
+        h.sink.names()
+    );
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    let (lines, _) = read_transcript(&h.paths.meeting_dir(&ev.meeting_id)).expect("transcript");
+    assert!(lines.iter().any(|l| l.source == Source::System));
     h.ctrl.wait_processing_idle().await;
 }

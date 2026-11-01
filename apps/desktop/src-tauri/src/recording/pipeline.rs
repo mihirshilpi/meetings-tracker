@@ -283,6 +283,8 @@ impl Pipeline {
             reopen_failures: [0, 0],
             reopen_inflight: [false, false],
             reopen_tx: None,
+            stream_gen: [0, 0],
+            last_gen: 0,
         };
         for source in [Source::Mic, Source::System] {
             let start = task.ctx.source_start_ms;
@@ -474,7 +476,13 @@ struct PipelineTask {
     wav_mic: Option<AlignedWav>,
     streams: [Option<Box<dyn StreamHandle>>; 2],
     gates: [Gate; 2],
-    eng_tx: Option<mpsc::Sender<EngineEvent>>,
+    /// Engine events, tagged with the generation of the stream that produced them.
+    eng_tx: Option<mpsc::Sender<(u64, EngineEvent)>>,
+    /// Generation of the live stream per source (a replaced stream keeps finishing in the background, and its
+    /// errors must not take down its replacement).
+    stream_gen: [u64; 2],
+    /// Last generation handed out.
+    last_gen: u64,
     limiter: PartialLimiter,
     presenting: Option<bool>,
     roster_dirty_since: Option<Instant>,
@@ -548,13 +556,16 @@ impl PipelineTask {
             return;
         };
         let i = src_idx(source);
+        self.last_gen += 1;
+        let generation = self.last_gen;
+        self.stream_gen[i] = generation;
         self.streams[i] = Some(handle);
         self.gates[i].reset();
         self.reopen_at[i] = None;
         self.reopen_failures[i] = 0;
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
-                if eng_tx.send(ev).await.is_err() {
+                if eng_tx.send((generation, ev)).await.is_err() {
                     break;
                 }
             }
@@ -651,7 +662,7 @@ impl PipelineTask {
     async fn run(
         mut self,
         mut capture: mpsc::Receiver<CaptureEvent>,
-        mut eng_rx: mpsc::Receiver<EngineEvent>,
+        mut eng_rx: mpsc::Receiver<(u64, EngineEvent)>,
         mut cmd_rx: mpsc::Receiver<PipelineCmd>,
     ) {
         let mut partial_tick = tokio::time::interval(Duration::from_millis(100));
@@ -668,7 +679,7 @@ impl PipelineTask {
                     Some(ev) => self.on_capture(ev).await,
                     None => capture_open = false,
                 },
-                Some(ev) = eng_rx.recv() => self.on_engine(ev),
+                Some((generation, ev)) = eng_rx.recv() => self.on_engine(generation, ev),
                 Some((source, r)) = reopen_rx.recv() => self.on_reopened(source, r),
                 cmd = cmd_rx.recv() => match cmd {
                     Some(PipelineCmd::Finish(reply)) => break Some(reply),
@@ -698,7 +709,7 @@ impl PipelineTask {
     async fn finish(
         mut self,
         mut capture: mpsc::Receiver<CaptureEvent>,
-        mut eng_rx: mpsc::Receiver<EngineEvent>,
+        mut eng_rx: mpsc::Receiver<(u64, EngineEvent)>,
     ) -> PipelineStats {
         // 1. Whatever the stopped capture still had buffered.
         let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -741,7 +752,7 @@ impl PipelineTask {
                     }
                 }
                 ev = eng_rx.recv() => match ev {
-                    Some(ev) => self.on_engine(ev),
+                    Some((generation, ev)) => self.on_engine(generation, ev),
                     None => break,
                 },
                 _ = idle => break,
@@ -752,8 +763,8 @@ impl PipelineTask {
                 }
             }
         }
-        while let Ok(ev) = eng_rx.try_recv() {
-            self.on_engine(ev);
+        while let Ok((generation, ev)) = eng_rx.try_recv() {
+            self.on_engine(generation, ev);
         }
         for source in [Source::Mic, Source::System] {
             if let Some(text) = self.limiter.flush(source) {
@@ -1083,7 +1094,7 @@ impl PipelineTask {
         }
     }
 
-    fn on_engine(&mut self, ev: EngineEvent) {
+    fn on_engine(&mut self, generation: u64, ev: EngineEvent) {
         match ev {
             EngineEvent::Partial { source, text } => {
                 let now = self.now_ms();
@@ -1097,8 +1108,11 @@ impl PipelineTask {
                 error,
                 fatal,
             } => {
-                tracing::warn!(meeting_id = %self.meeting_id, ?source, %error, fatal, "engine stream error");
-                if fatal {
+                tracing::warn!(meeting_id = %self.meeting_id, ?source, %error, fatal, generation, "engine stream error");
+                if fatal && generation != self.stream_gen[src_idx(source)] {
+                    // A replaced stream (wake, permission re-grant) failing while it finishes in the background.
+                    self.truncated = true;
+                } else if fatal {
                     if let Some(h) = self.streams[src_idx(source)].take() {
                         h.abort();
                     }

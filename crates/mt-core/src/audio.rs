@@ -198,6 +198,74 @@ impl WavWriter16k {
         Ok(())
     }
 
+    /// Continues an existing file written by this writer (a resumed meeting): new samples go after its data, the
+    /// existing audio is never rewritten. Refused (`Err`) unless the file is 16 kHz PCM16 mono and its header
+    /// describes exactly the data on disk (a finalised or header-repaired file), because appending after a stale
+    /// header would overwrite the audio past it.
+    pub fn append(path: &Utf8Path) -> Result<Self> {
+        let invalid = |msg: String| {
+            io_err(
+                path,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
+            )
+        };
+        let file_len = std::fs::metadata(path).map_err(|e| io_err(path, e))?.len();
+        let mut head = vec![0u8; 4096];
+        let n = {
+            use std::io::Read;
+            let mut f = std::fs::File::open(path).map_err(|e| io_err(path, e))?;
+            let mut n = 0;
+            loop {
+                match f.read(&mut head[n..]) {
+                    Ok(0) => break,
+                    Ok(k) => {
+                        n += k;
+                        if n == head.len() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(io_err(path, e)),
+                }
+            }
+            n
+        };
+        head.truncate(n);
+        let pos = head
+            .windows(4)
+            .position(|w| w == b"data")
+            .filter(|p| p + 8 <= head.len())
+            .ok_or_else(|| invalid("no data chunk".into()))?;
+        let header_len = u64::from(u32::from_le_bytes([
+            head[pos + 4],
+            head[pos + 5],
+            head[pos + 6],
+            head[pos + 7],
+        ]));
+        let data_start = pos as u64 + 8;
+        if data_start + header_len != file_len {
+            return Err(invalid(format!(
+                "header says {header_len} data bytes, file holds {}",
+                file_len.saturating_sub(data_start)
+            )));
+        }
+        let writer = hound::WavWriter::append(path).map_err(|e| wav_err(path, e))?;
+        let spec = writer.spec();
+        if spec.channels != 1
+            || spec.sample_rate != SAMPLE_RATE
+            || spec.bits_per_sample != 16
+            || spec.sample_format != hound::SampleFormat::Int
+        {
+            return Err(invalid(format!("not 16 kHz PCM16 mono: {spec:?}")));
+        }
+        Ok(Self {
+            inner: Some(writer),
+            data_bytes: header_len,
+            path: path.to_owned(),
+            unflushed_bytes: 0,
+        })
+    }
+
     /// PCM data bytes written so far (what `.recording.json` journals for header repair).
     pub fn data_bytes(&self) -> u64 {
         self.data_bytes
@@ -286,5 +354,42 @@ mod tests {
         assert!(on_disk >= 44 + 32_000, "{on_disk}");
         w.finalize().expect("finalize");
         assert_eq!(wav_duration_ms(&path), Some(1_500));
+    }
+
+    #[test]
+    fn wav_writer_appends_to_a_finalised_file_and_refuses_a_stale_header() {
+        let d = tempfile::tempdir().expect("tempdir");
+        let path = Utf8Path::from_path(d.path())
+            .expect("utf8")
+            .join("system.wav");
+        let mut w = WavWriter16k::create(&path).expect("create");
+        w.write(&[7i16; 16_000]).expect("write");
+        w.finalize().expect("finalize");
+
+        let mut w = WavWriter16k::append(&path).expect("append");
+        assert_eq!(w.data_bytes(), 32_000);
+        w.write(&[9i16; 8_000]).expect("write");
+        assert_eq!(w.data_bytes(), 48_000);
+        w.finalize().expect("finalize");
+        let samples: Vec<i16> = hound::WavReader::open(&path)
+            .expect("read")
+            .into_samples::<i16>()
+            .map(|s| s.expect("sample"))
+            .collect();
+        assert_eq!(samples.len(), 24_000);
+        assert_eq!(samples[15_999], 7);
+        assert_eq!(samples[16_000], 9);
+
+        // Data past the header (a crash before the last header update): appending would overwrite it.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open");
+            f.write_all(&[1, 0, 1, 0]).expect("write");
+        }
+        assert!(WavWriter16k::append(&path).is_err());
+        assert!(WavWriter16k::append(&path.with_file_name("missing.wav")).is_err());
     }
 }

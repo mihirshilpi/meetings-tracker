@@ -109,6 +109,22 @@ impl RecordingJournal {
     }
 }
 
+/// A `.recording.json` whose heartbeat is older than this (or this far in the future: a clock change) is not being
+/// written by a live recorder, whatever its pid says. The heartbeat is rewritten every 5 s; a stop can hold it for
+/// up to about 40 s while the engines drain.
+pub const JOURNAL_LIVE_WINDOW_SECS: i64 = 120;
+
+impl RecordingJournal {
+    /// True when another live process is plausibly recording this meeting: its pid runs, is not us, and the
+    /// heartbeat is recent. A pid alone is not enough: after a crash or a reboot the pid is often reused by an
+    /// unrelated process, and the meeting would then be skipped (never finished, never indexed) at every launch.
+    pub fn is_live_elsewhere(&self, now: DateTime<Utc>, pid_alive: &dyn Fn(u32) -> bool) -> bool {
+        // pid 0 means "unknown" (a rebuilt journal); never probe it, `kill(0, 0)` targets our own group.
+        let fresh = (now - self.last_heartbeat).num_seconds().abs() <= JOURNAL_LIVE_WINDOW_SECS;
+        self.pid != 0 && self.pid != std::process::id() && fresh && pid_alive(self.pid)
+    }
+}
+
 impl ProcessingJournal {
     /// Atomic.
     pub fn write(&self, meeting_dir: &Utf8Path) -> Result<()> {
@@ -181,8 +197,8 @@ pub enum RecoveryItem {
 /// Scans meetings_dir and the index. Pure listing; the Tauri crate acts on it (BACKEND-SPEC 3.4, 5.8).
 ///
 /// Per meeting folder, in this order (first match wins):
-/// 1. `.recording.json` present: pid alive and not this process → skipped (another instance records it); otherwise
-///    `UnfinishedRecording`. An unparseable journal is rebuilt from `meeting.json` with pid 0 (dead).
+/// 1. `.recording.json` present: pid alive, not this process and heartbeat recent → skipped (another instance records
+///    it, [`RecordingJournal::is_live_elsewhere`]); otherwise `UnfinishedRecording`. An unparseable journal is rebuilt from `meeting.json` with pid 0 (dead).
 /// 2. `.processing.json` present → `UnfinishedProcessing` (an unparseable one restarts at `finalising`, attempt 1).
 /// 3. `meeting.json` missing or unparseable → `Unreadable` unless the index already marks it unreadable at the same
 ///    file mtime.
@@ -195,7 +211,7 @@ pub fn scan_for_recovery(
     index: &Index,
     pid_alive: &dyn Fn(u32) -> bool,
 ) -> Result<Vec<RecoveryItem>> {
-    let our_pid = std::process::id();
+    let now = Utc::now();
     let rows: HashMap<MeetingId, (i64, bool)> = index
         .index_state()?
         .into_iter()
@@ -210,8 +226,7 @@ pub fn scan_for_recovery(
     for (id, dir) in list_meeting_dirs(&paths.meetings_dir)? {
         match RecordingJournal::read(&dir) {
             Ok(Some(journal)) => {
-                // pid 0 means "unknown" (a rebuilt journal); never probe it, `kill(0, 0)` targets our own group.
-                if journal.pid != 0 && journal.pid != our_pid && pid_alive(journal.pid) {
+                if journal.is_live_elsewhere(now, pid_alive) {
                     tracing::warn!(meeting = %id, pid = journal.pid, "recovery: another instance is recording; skipping");
                 } else {
                     recording.push(RecoveryItem::UnfinishedRecording { id, journal });
@@ -604,6 +619,27 @@ mod tests {
         let dir = make_meeting(&t, "m1");
         journal("m1", 999_999).write(&dir).expect("journal");
         assert!(scan(&t, &|_| true).is_empty());
+    }
+
+    #[test]
+    fn row_recording_pid_reused_after_a_crash_is_unfinished() {
+        // The recorder crashed (or the Mac lost power) an hour ago; its pid now belongs to some other process.
+        let t = tree();
+        let dir = make_meeting(&t, "m1");
+        let mut j = journal("m1", 999_999);
+        j.last_heartbeat = Utc::now() - chrono::Duration::hours(1);
+        j.write(&dir).expect("journal");
+        assert_eq!(
+            kinds(&scan(&t, &|_| true)),
+            vec![("recording", "m1".into())]
+        );
+        // A heartbeat "in the future" (the clock was set back) is not proof of life either.
+        j.last_heartbeat = Utc::now() + chrono::Duration::hours(1);
+        j.write(&dir).expect("journal");
+        assert_eq!(
+            kinds(&scan(&t, &|_| true)),
+            vec![("recording", "m1".into())]
+        );
     }
 
     #[test]

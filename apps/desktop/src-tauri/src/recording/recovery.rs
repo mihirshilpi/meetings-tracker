@@ -70,15 +70,13 @@ pub async fn recover(
     index: &mut Index,
     items: Vec<RecoveryItem>,
 ) -> crate::Result<Vec<RecoveryAction>> {
-    let our_pid = std::process::id();
     let mut actions = Vec::with_capacity(items.len());
     for item in items {
         let id = item.id().clone();
         let result = match item {
             RecoveryItem::UnfinishedRecording { id, journal } => {
-                if journal.pid != 0
-                    && journal.pid != our_pid
-                    && mt_capture::supervisor::signals::pid_alive(journal.pid)
+                if journal
+                    .is_live_elsewhere(Utc::now(), &mt_capture::supervisor::signals::pid_alive)
                 {
                     tracing::warn!(meeting_id = %id, pid = journal.pid, "another instance is recording; skipped");
                     Ok(RecoveryAction::SkippedOtherInstance {

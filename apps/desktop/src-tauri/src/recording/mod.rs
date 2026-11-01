@@ -222,6 +222,9 @@ struct Finished {
 
 struct Grace {
     deadline: Instant,
+    /// The wall-clock end shown to the user. The monotonic `deadline` does not advance while the Mac sleeps
+    /// (`Instant` excludes sleep on macOS and Linux), so a wake re-derives it from this.
+    ends_at: DateTime<Utc>,
     reason: StopReason,
 }
 
@@ -782,6 +785,7 @@ impl RecordingController {
             return Ok(());
         }
         let grace_reason = live.grace.as_ref().map(|g| g.reason);
+        let grace_ends_at = live.grace.as_ref().map(|g| g.ends_at);
         let id = live.meeting_id.clone();
         tracing::info!(meeting_id = %id, ?cause, reason = %cause.reason(grace_reason), "recording stopping");
         self.set_state(ControllerState::Finishing {
@@ -811,8 +815,12 @@ impl RecordingController {
             Some(p) => p.finish().await.unwrap_or_default(),
             None => Default::default(),
         };
-        // 3. meeting.json
-        let ended_at = Utc::now();
+        // 3. meeting.json. A grace that ran out while the Mac slept ends the meeting at the end of the grace, not
+        // at the wake hours later (the lid was closed after the call).
+        let ended_at = match (&cause, grace_ends_at) {
+            (StopCause::Grace, Some(ends)) => Utc::now().min(ends.max(live.started_at)),
+            _ => Utc::now(),
+        };
         let duration_ms =
             u64::try_from((ended_at - live.started_at).num_milliseconds()).unwrap_or(0);
         let (summary, info_call) = {
@@ -957,6 +965,7 @@ impl RecordingController {
         let ends_at = Utc::now() + chrono::Duration::milliseconds(grace_ms as i64);
         live.grace = Some(Grace {
             deadline: Instant::now() + Duration::from_millis(grace_ms),
+            ends_at,
             reason,
         });
         if let (Some(j), Some(dir)) = (live.journal.as_mut(), live.dir.as_ref()) {
@@ -1299,6 +1308,17 @@ impl RecordingController {
             return;
         }
         tracing::info!(meeting_id = %live.meeting_id, slept_ms = slept_for.as_millis() as u64, evidence, "wake from sleep");
+        if let Some(g) = live.grace.as_mut() {
+            // The monotonic deadline stood still during the sleep: the grace ends when the wall clock says so.
+            let left = (g.ends_at - Utc::now()).to_std().unwrap_or_default();
+            let now = Instant::now();
+            g.deadline = g.deadline.min(now + left);
+            if g.deadline <= now {
+                // The next tick finishes the meeting; nothing to re-prime.
+                tracing::info!(meeting_id = %live.meeting_id, "grace ran out during sleep");
+                return;
+            }
+        }
         if !evidence {
             self.enter_grace(live, StopReason::Silence);
             return;

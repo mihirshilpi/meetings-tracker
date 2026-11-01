@@ -454,6 +454,9 @@ impl TeamsDetector {
         let window = self.call_window();
         let evidence = has_mic || window;
         let confirm = self.cfg.call_end_confirm_ms;
+        let cooldown_title = matches!(self.state, DetectorState::Cooldown { .. })
+            .then(|| self.current_title())
+            .flatten();
         match &mut self.state {
             // Idle --teams_has_mic--> Candidate. A window alone never starts (pre-join lobby).
             DetectorState::Idle => {
@@ -587,6 +590,23 @@ impl TeamsDetector {
             DetectorState::Cooldown { call_id, until } => {
                 // Revision R2: re-join needs a rising edge, otherwise "user stopped mid-call" would re-join at once.
                 if has_mic && !self.prev_has_mic {
+                    // Back-to-back meetings: joining the *next* meeting inside the window is a new call, not a
+                    // re-join (it would otherwise be recorded into the previous meeting's folder). Only decided
+                    // when both titles are known; an untitled re-grab stays a re-join.
+                    let previous = self.last_call.as_ref().and_then(|c| c.title.clone());
+                    if let (Some(now_title), Some(previous)) = (cooldown_title, previous)
+                        && !now_title.eq_ignore_ascii_case(&previous)
+                    {
+                        tracing::info!(%previous, current = %now_title, "different meeting joined during cooldown; new call");
+                        self.current_call = None;
+                        self.last_call = None;
+                        self.state = DetectorState::Candidate {
+                            since: now,
+                            confirmed_at: window.then_some(now),
+                            call_id: CallId::new(),
+                        };
+                        return true;
+                    }
                     let call_id = call_id.clone();
                     self.current_call = self.last_call.clone();
                     self.state = DetectorState::InCall {
@@ -1182,6 +1202,44 @@ mod tests {
             }]
         );
         assert!(matches!(h.d.state(), DetectorState::InCall { call_id, .. } if *call_id == id));
+    }
+
+    #[test]
+    fn cooldown_mic_for_a_different_meeting_is_a_new_call() {
+        // Back-to-back: "Q4 planning sync" ends, "Design review" is joined 20 s later.
+        let mut h = H::new();
+        let id = h.in_call();
+        h.window(5000, None);
+        h.mic(5000, &[]);
+        h.ticks(6000, 10_000);
+        assert_eq!(h.d.state_name(), "cooldown");
+        assert!(h.window(25_000, Some("Design review")).is_empty(), "lobby");
+        let out = h.mic(30_000, &[HELPER_PID]);
+        assert!(
+            !out.iter()
+                .any(|o| matches!(o, DetectorOutput::Rejoined { .. })),
+            "{out:?}"
+        );
+        assert_eq!(h.d.state_name(), "candidate");
+        assert_ne!(h.call_id(), id);
+        let out = h.ticks(31_000, 33_000);
+        assert!(
+            matches!(out.as_slice(), [DetectorOutput::CallDetected(c)]
+                if c.call_id != id && c.title.as_deref() == Some("Design review")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn cooldown_mic_for_the_same_meeting_rejoins() {
+        let mut h = H::new();
+        let id = h.in_call();
+        h.window(5000, None);
+        h.mic(5000, &[]);
+        h.ticks(6000, 10_000);
+        h.window(29_000, Some("Q4 planning sync"));
+        let out = h.mic(30_000, &[HELPER_PID]);
+        assert_eq!(out, vec![DetectorOutput::Rejoined { call_id: id }]);
     }
 
     #[test]

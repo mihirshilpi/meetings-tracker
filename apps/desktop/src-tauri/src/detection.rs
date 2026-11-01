@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{self, EventSink};
 use crate::hooks::{DetectionLink, PermissionView, UiHooks};
-use crate::recording::{RecordingController, StartArgs};
+use crate::recording::{ControllerState, RecordingController, StartArgs, StopCause};
 
 /// What the controller/HUD does on `CallDetected` (policy × can_record).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,7 +323,32 @@ impl DetectionService {
             CallAction::OfferSwitch => {
                 // A manual recording without a call adopts the Teams call silently (UI-SPEC 3 "Manual recording").
                 let adopt = live.as_ref().is_some_and(|(_, call_id)| call_id.is_none());
-                if adopt {
+                // Back-to-back calls with "always record": the live meeting's call is over (stop grace), so the new
+                // call is not a competitor to ask about. Finish the old meeting now and record the new call;
+                // otherwise HUD E would time out to "keep recording" a meeting that ends anyway, and the new call
+                // would never be recorded.
+                let other_call_in_grace = !adopt
+                    && policy == OnCall::Always
+                    && can_record
+                    && live
+                        .as_ref()
+                        .is_some_and(|(_, id)| id.as_ref() != Some(&call.call_id))
+                    && controller
+                        .as_ref()
+                        .is_some_and(|c| matches!(c.state(), ControllerState::Grace { .. }));
+                if other_call_in_grace {
+                    if let Some(c) = controller {
+                        tokio::spawn(async move {
+                            tracing::info!(call_id = %call.call_id, "new call during the stop grace; switching");
+                            if let Err(e) = c.stop(StopCause::Switch).await {
+                                tracing::warn!(error = %e, "switch: stop failed");
+                            }
+                            if let Err(e) = c.start(StartArgs::Teams { call }).await {
+                                tracing::warn!(error = %e, "switch: auto-record failed to start");
+                            }
+                        });
+                    }
+                } else if adopt {
                     if let Some(c) = controller {
                         c.adopt_call(&call);
                     }

@@ -728,3 +728,118 @@ async fn quit_finalises_and_defers_the_rest() {
     assert_eq!(pj.stage, ipc::ProcessingStage::Diarizing);
     assert_eq!(count(&h.sink, ipc::EVENT_MEETING_READY), 0);
 }
+
+/// Lid closed during the stop grace: monotonic time stands still while the Mac sleeps, so the grace must end on the
+/// wall clock at wake, and the meeting must end where the grace ended, not hours later at the wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grace_that_ran_out_during_sleep_ends_at_wake_without_the_sleep() {
+    let h = harness();
+    h.ctrl.cfg.write().grace_ms = 60_000;
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    assert!(matches!(h.ctrl.state(), ControllerState::Grace { .. }));
+
+    // The Mac slept for an hour: the wall clock moved past the grace's end, the monotonic clock did not.
+    let ends_at = {
+        let mut guard = h.ctrl.live.lock().await;
+        let live = guard.as_mut().expect("live");
+        live.started_at -= chrono::Duration::minutes(120);
+        let g = live.grace.as_mut().expect("grace");
+        g.ends_at = Utc::now() - chrono::Duration::minutes(59);
+        g.ends_at
+    };
+    h.ctrl.tick(Instant::now()).await;
+    assert!(
+        matches!(h.ctrl.state(), ControllerState::Grace { .. }),
+        "monotonic deadline not reached yet"
+    );
+    h.ctrl.on_sleep_wake(Duration::from_secs(3_600)).await;
+    h.ctrl.tick(Instant::now()).await;
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
+    let ended = m.ended_at.expect("ended_at");
+    assert!(
+        (ended - ends_at).num_milliseconds().abs() < 1_000,
+        "ended_at {ended} should be the grace end {ends_at}"
+    );
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// A short sleep inside the grace keeps the rest of the grace (no early stop).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grace_with_time_left_survives_a_short_sleep() {
+    let h = harness();
+    h.ctrl.cfg.write().grace_ms = 60_000;
+    let call_id = CallId::new();
+    h.ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    h.ctrl.on_sleep_wake(Duration::from_secs(5)).await;
+    h.ctrl.tick(Instant::now()).await;
+    assert!(matches!(h.ctrl.state(), ControllerState::Grace { .. }));
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 0);
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// Back-to-back calls with "always record": the next call is detected while the previous meeting is in its stop
+/// grace. It must be recorded (as its own meeting), not offered as a switch that times out to "keep recording".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_record_switches_to_a_new_call_detected_during_grace() {
+    use crate::detection::{DetectionContext, DetectionService};
+    use mt_capture::detector::{DetectorConfig, DetectorOutput, TeamsDetector};
+
+    let h = harness();
+    h.ctrl.cfg.write().grace_ms = 60_000;
+    let mut settings = Settings::defaults(&h.paths);
+    settings.on_call = ipc::OnCall::Always;
+    let detection = Arc::new(DetectionService::new(
+        TeamsDetector::new(DetectorConfig::default()),
+        None,
+        None,
+        h.sink.clone(),
+    ));
+    detection.attach(DetectionContext {
+        settings: Arc::new(RwLock::new(settings)),
+        permissions: Arc::new(StaticPermissions::ALL),
+        hooks: Arc::new(NoopHooks),
+        controller: Arc::downgrade(&h.ctrl),
+    });
+    detection.bind(&detection);
+
+    let first = CallId::new();
+    let a = h
+        .ctrl
+        .start(StartArgs::Teams { call: call(&first) })
+        .await
+        .expect("start");
+    h.ctrl.on_call_ended(&first, StopReason::MicReleased).await;
+    assert!(matches!(h.ctrl.state(), ControllerState::Grace { .. }));
+
+    let second = CallId::new();
+    let mut next = call(&second);
+    next.title = Some("Design review".into());
+    detection.route(DetectorOutput::CallDetected(next));
+    wait_for(&h.sink, ipc::EVENT_RECORDING_STARTED, 2).await;
+    let (live, live_call) = h.ctrl.live_meeting().expect("recording the new call");
+    assert_ne!(live, a.meeting_id);
+    assert_eq!(live_call, Some(second));
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+}

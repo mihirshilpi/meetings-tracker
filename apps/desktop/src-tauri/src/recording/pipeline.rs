@@ -375,7 +375,20 @@ struct AlignedWav {
 
 impl AlignedWav {
     /// Creates the file, carrying over the samples of an existing file at `path` (resume).
+    ///
+    /// A finalised file is appended to in place. Only a file whose header is stale is read back and rewritten
+    /// (that rewrite truncates first, so it is the exception: a crash during it, or the memory of a three-hour
+    /// file, would otherwise be paid on every resume).
     fn open(path: &Utf8Path) -> crate::Result<Self> {
+        if path.exists() {
+            match mt_core::audio::WavWriter16k::append(path) {
+                Ok(writer) => {
+                    let samples = writer.data_bytes() / 2;
+                    return Ok(Self { writer, samples });
+                }
+                Err(e) => tracing::warn!(%path, error = %e, "wav not appendable; rewriting it"),
+            }
+        }
         let previous = if path.exists() {
             match read_wav_samples(path) {
                 Ok(s) => Some(s),

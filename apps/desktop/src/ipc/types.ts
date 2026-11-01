@@ -248,7 +248,8 @@ export interface UiState {
  */
 export type HudVariant = "detected" | "blocked" | "recording" | "grace" | "saved" | "problem" | "newCall";
 
-export type HudAction = "primary" | "secondary" | "close";
+/** "hover" / "unhover" exist on the Rust side for a backend-run dismiss timer; the HUD runs its own timer and never sends them. */
+export type HudAction = "primary" | "secondary" | "close" | "hover" | "unhover";
 
 export type ExportKind = "markdown" | "copy_transcript" | "copy_for_claude" | "reveal";
 

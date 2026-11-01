@@ -196,6 +196,9 @@ function members(body) {
   return out;
 }
 
+/** TS-only fields filled in by `fromTauriResult` in apps/desktop/src/ipc/tauri.ts. */
+const TS_ADAPTED_FIELDS = { ModelInfo: new Set(["version"]) };
+
 const IGNORED_IN_UNION = new Set(["null", "undefined", "void", "never"]);
 
 class TsResolver {
@@ -392,7 +395,8 @@ function main() {
     }
     compared++;
     const missing = [...rust.names].filter((n) => !tsShape.names.has(n)).sort();
-    const extra = [...tsShape.names].filter((n) => !rust.names.has(n)).sort();
+    const adapted = TS_ADAPTED_FIELDS[rustName] ?? new Set();
+    const extra = [...tsShape.names].filter((n) => !rust.names.has(n) && !adapted.has(n)).sort();
     const what = rust.kind === "object" ? "fields" : "values";
     if (missing.length) problems.push(`${rustName} -> ${target}: ${what} missing in TS: ${missing.join(", ")}`);
     if (extra.length) problems.push(`${rustName} -> ${target}: ${what} only in TS: ${extra.join(", ")}`);

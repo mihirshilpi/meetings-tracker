@@ -180,7 +180,7 @@ Follow [`MAC-CHECKLIST.md`](MAC-CHECKLIST.md) and record the date and macOS vers
 
 ### Other open items
 
-- **Golden transcript review:** WP6 has not yet reviewed `crates/mt-core/tests/golden/transcript-10min.md` for
-  readability (WP1 acceptance).
+- **Golden transcript review:** done 2026-11-01. `crates/mt-core/tests/golden/transcript-10min.md` reads well:
+  header block, frame images only when the screen changes, `**[mm:ss] Name** — text`, escaped markdown.
 - **Tray glyphs:** the generated glyphs are placeholders. For the coloured states, the lines are drawn in a neutral
   grey; M-10 decides whether design wants per-appearance variants.

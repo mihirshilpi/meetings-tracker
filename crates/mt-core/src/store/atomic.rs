@@ -99,10 +99,44 @@ pub(crate) fn remove_file_durable(path: &Utf8Path) -> Result<()> {
     }
 }
 
+/// The file an [`AppendLog`] writes through. Implemented by [`File`]; tests wrap it to inject failures (a disk that
+/// fills up halfway through a record) without needing a tiny filesystem.
+pub trait LogFile: Send {
+    /// Current length in bytes.
+    fn log_len(&self) -> io::Result<u64>;
+    /// Writes the whole buffer at the end of the file (the file is opened for appending).
+    fn log_write(&mut self, buf: &[u8]) -> io::Result<()>;
+    /// `fdatasync`.
+    fn log_sync(&mut self) -> io::Result<()>;
+    /// Truncates (or extends) the file to `len` bytes.
+    fn log_set_len(&mut self, len: u64) -> io::Result<()>;
+}
+
+impl LogFile for File {
+    fn log_len(&self) -> io::Result<u64> {
+        self.metadata().map(|m| m.len())
+    }
+    fn log_write(&mut self, buf: &[u8]) -> io::Result<()> {
+        Write::write_all(self, buf)
+    }
+    fn log_sync(&mut self) -> io::Result<()> {
+        File::sync_data(self)
+    }
+    fn log_set_len(&mut self, len: u64) -> io::Result<()> {
+        File::set_len(self, len)
+    }
+}
+
 /// Append-only writer with fsync per record. Opens O_APPEND; `append_line` writes `line + "\n"` and fsyncs the file.
+///
+/// A record that fails part-way (disk full mid-write, a failed fsync) is cut off again before the error is
+/// returned, so the file still ends on a record boundary and the next append does not run into torn bytes. If even
+/// that truncation fails, the next append retries it first and refuses to write until it succeeds.
 pub struct AppendLog {
-    file: File,
+    file: Box<dyn LogFile>,
     path: Utf8PathBuf,
+    /// Length of the file's last good record boundary, set while a failed append's bytes may still be on disk.
+    repair_to: Option<u64>,
 }
 
 impl AppendLog {
@@ -120,10 +154,22 @@ impl AppendLog {
                 fsync_dir(dir)?;
             }
         }
-        Ok(Self {
+        Ok(Self::with_file(path, Box::new(file)))
+    }
+
+    /// An append log over an already open file (`path` is only used in errors). The file must be in append mode.
+    pub fn with_file(path: &Utf8Path, file: Box<dyn LogFile>) -> Self {
+        Self {
             file,
             path: path.to_owned(),
-        })
+            repair_to: None,
+        }
+    }
+
+    /// Cuts the file back to `len` and makes that durable.
+    fn truncate_to(&mut self, len: u64) -> io::Result<()> {
+        self.file.log_set_len(len)?;
+        self.file.log_sync()
     }
 
     /// Appends one record. `line` must not contain a newline (that would split the record).
@@ -137,22 +183,38 @@ impl AppendLog {
                 ),
             ));
         }
+        if let Some(len) = self.repair_to {
+            // An earlier append failed and its torn bytes could not be removed then: remove them first.
+            self.truncate_to(len).map_err(|e| io_err(&self.path, e))?;
+            self.repair_to = None;
+        }
+        let before = self.file.log_len().map_err(|e| io_err(&self.path, e))?;
         let mut buf = Vec::with_capacity(line.len() + 1);
         buf.extend_from_slice(line.as_bytes());
         buf.push(b'\n');
         // One write call per record so a crash tears at most this record.
-        self.file
-            .write_all(&buf)
-            .and_then(|()| self.file.sync_data())
-            .map_err(|e| io_err(&self.path, e))
+        let written = self
+            .file
+            .log_write(&buf)
+            .and_then(|()| self.file.log_sync());
+        if let Err(e) = written {
+            match self.truncate_to(before) {
+                Ok(()) => {
+                    tracing::warn!(path = %self.path, error = %e, "append failed; partial record removed")
+                }
+                Err(te) => {
+                    tracing::error!(path = %self.path, error = %e, truncate_error = %te, "append failed and the partial record could not be removed yet");
+                    self.repair_to = Some(before);
+                }
+            }
+            return Err(io_err(&self.path, e));
+        }
+        Ok(())
     }
 
     /// Current file length in bytes.
     pub fn len_bytes(&self) -> Result<u64> {
-        self.file
-            .metadata()
-            .map(|m| m.len())
-            .map_err(|e| io_err(&self.path, e))
+        self.file.log_len().map_err(|e| io_err(&self.path, e))
     }
 
     /// The file this log appends to.
@@ -308,6 +370,100 @@ impl DiskGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that fails like a disk filling up: the `fail_at`-th write lands only half its bytes, then errors;
+    /// `truncate_fails` makes the first `set_len` fail too.
+    struct FullDisk {
+        inner: File,
+        writes: u32,
+        fail_at: u32,
+        truncate_fails: u32,
+    }
+
+    impl LogFile for FullDisk {
+        fn log_len(&self) -> io::Result<u64> {
+            self.inner.log_len()
+        }
+        fn log_write(&mut self, buf: &[u8]) -> io::Result<()> {
+            self.writes += 1;
+            if self.writes == self.fail_at {
+                Write::write_all(&mut self.inner, &buf[..buf.len() / 2])?;
+                return Err(io::Error::from(io::ErrorKind::StorageFull));
+            }
+            Write::write_all(&mut self.inner, buf)
+        }
+        fn log_sync(&mut self) -> io::Result<()> {
+            self.inner.sync_data()
+        }
+        fn log_set_len(&mut self, len: u64) -> io::Result<()> {
+            if self.truncate_fails > 0 {
+                self.truncate_fails -= 1;
+                return Err(io::Error::from(io::ErrorKind::StorageFull));
+            }
+            self.inner.set_len(len)
+        }
+    }
+
+    fn full_disk_log(path: &Utf8Path, fail_at: u32, truncate_fails: u32) -> AppendLog {
+        let inner = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .expect("open");
+        AppendLog::with_file(
+            path,
+            Box::new(FullDisk {
+                inner,
+                writes: 0,
+                fail_at,
+                truncate_fails,
+            }),
+        )
+    }
+
+    #[test]
+    fn failed_append_is_cut_off_so_the_next_one_starts_clean() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("t.jsonl");
+        let mut log = full_disk_log(&p, 2, 0);
+        log.append_line(r#"{"a":1}"#).expect("first");
+        let e = log
+            .append_line(r#"{"a":2,"pad":"xxxxxxxxxxxx"}"#)
+            .expect_err("disk full");
+        assert!(
+            matches!(&e, Error::Io { source, .. } if source.kind() == io::ErrorKind::StorageFull)
+        );
+        assert_eq!(std::fs::read_to_string(&p).expect("read"), "{\"a\":1}\n");
+        log.append_line(r#"{"a":3}"#)
+            .expect("after space was freed");
+        let (vals, torn) = read_jsonl_tolerant::<serde_json::Value>(&p).expect("read");
+        assert!(!torn);
+        assert_eq!(
+            vals,
+            vec![serde_json::json!({"a":1}), serde_json::json!({"a":3})]
+        );
+    }
+
+    #[test]
+    fn torn_bytes_that_could_not_be_cut_are_cut_before_the_next_append() {
+        let (_d, dir) = tmpdir();
+        let p = dir.join("t.jsonl");
+        let mut log = full_disk_log(&p, 2, 1);
+        log.append_line(r#"{"a":1}"#).expect("first");
+        log.append_line(r#"{"a":2,"pad":"xxxxxxxxxxxx"}"#)
+            .expect_err("disk full");
+        assert_ne!(
+            std::fs::read_to_string(&p).expect("read"),
+            "{\"a\":1}\n",
+            "torn bytes left for now"
+        );
+        log.append_line(r#"{"a":3}"#)
+            .expect("repairs, then appends");
+        assert_eq!(
+            std::fs::read_to_string(&p).expect("read"),
+            "{\"a\":1}\n{\"a\":3}\n"
+        );
+    }
 
     fn tmpdir() -> (tempfile::TempDir, Utf8PathBuf) {
         let d = tempfile::tempdir().expect("tempdir");

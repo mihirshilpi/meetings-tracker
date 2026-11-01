@@ -4,7 +4,8 @@
 //! argv is parsed leniently so the real server's flags (6.2: `--tokens=… --num-threads=…`) are accepted. Fake knobs:
 //! `--transcript=<file>` (one segment per line, or `{"text", "partial_steps"}` JSON lines; cycles when exhausted),
 //! `--bytes-per-result=<n>` (default 32 000 = 0.5 s of f32 audio), `--never-done` (truncation path),
-//! `--crash-after-ms=<n>` (scaled), `--refuse-port` (bind failure). Each result frame has the upstream
+//! `--crash-after-ms=<n>` (scaled), `--refuse-port` (bind failure). `MT_FAKE_SHERPA_READY_DELAY_MS=<n>` (wall-clock
+//! ms, not scaled) holds the server back that long before it listens, like a cold model load. Each result frame has the upstream
 //! `OnlineRecognizerResult::AsJsonString` shape: `text, tokens, timestamps, ys_probs, lm_probs, context_scores,
 //! segment, start_time, is_final`. Segment lines are shared across connections so two sources get different text.
 
@@ -23,6 +24,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Flags that take a separate value when written as `--flag value`.
 const VALUE_FLAGS: &[&str] = &["port", "transcript", "crash-after-ms", "bytes-per-result"];
+
+/// Wall-clock delay before the server listens (a slow model load).
+const ENV_READY_DELAY_MS: &str = "MT_FAKE_SHERPA_READY_DELAY_MS";
 
 /// Bytes of f32 audio per second at 16 kHz.
 const BYTES_PER_SECOND: f64 = 64_000.0;
@@ -190,7 +194,15 @@ fn main() -> anyhow::Result<ExitCode> {
         .enable_all()
         .build()
         .context("tokio runtime")?;
+    let ready_delay_ms = std::env::var(ENV_READY_DELAY_MS)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
     rt.block_on(async move {
+        if ready_delay_ms > 0 {
+            common::err_line(&format!("fake: loading models for {ready_delay_ms} ms"));
+            tokio::time::sleep(std::time::Duration::from_millis(ready_delay_ms)).await;
+        }
         let listener = match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(l) => l,
             Err(e) => {

@@ -1055,3 +1055,177 @@ async fn replaced_stream_failing_does_not_kill_its_replacement() {
     assert!(lines.iter().any(|l| l.source == Source::System));
     h.ctrl.wait_processing_idle().await;
 }
+
+/// An engine whose server takes a while to load its models (like sherpa on a cold start).
+struct SlowReadyEngine {
+    ready_after: Duration,
+    created: Instant,
+}
+
+impl SlowReadyEngine {
+    fn wait(&self) -> BoxFuture<'static, ()> {
+        let left = self.ready_after.saturating_sub(self.created.elapsed());
+        Box::pin(tokio::time::sleep(left))
+    }
+}
+
+impl Engine for SlowReadyEngine {
+    fn caps(&self) -> EngineCaps {
+        FakeEngine.caps()
+    }
+    fn ensure_ready<'a>(&'a self) -> BoxFuture<'a, mt_transcribe::Result<()>> {
+        let wait = self.wait();
+        Box::pin(async move {
+            wait.await;
+            Ok(())
+        })
+    }
+    fn open<'a>(&'a self, s: SourceStream) -> BoxFuture<'a, mt_transcribe::Result<OpenedStream>> {
+        let wait = self.wait();
+        Box::pin(async move {
+            wait.await;
+            FakeEngine.open(s).await
+        })
+    }
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// The capture must not wait for the engine: audio captured while the server is still loading is held and then
+/// transcribed in order, at its own offsets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audio_before_engine_ready_is_buffered_and_transcribed() {
+    let h = harness();
+    *h.ctrl.deps().expect("deps").engine_slot.write() = Some(Arc::new(SlowReadyEngine {
+        ready_after: Duration::from_millis(800),
+        created: Instant::now(),
+    }) as Arc<dyn Engine>);
+    let began = Instant::now();
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "start waited for the engine: {:?}",
+        began.elapsed()
+    );
+    for i in 0..5 {
+        h.cap.pcm(Source::Mic, i * 100).await;
+        h.cap.pcm(Source::System, i * 100).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(count(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT), 0);
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 10).await;
+    // Live audio after the stream opened follows the buffered audio.
+    h.cap.pcm(Source::Mic, 500).await;
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 11).await;
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    let (lines, _) = read_transcript(&dir).expect("transcript");
+    for source in [Source::Mic, Source::System] {
+        let offsets: Vec<u64> = lines
+            .iter()
+            .filter(|l| l.source == source)
+            .map(|l| l.offset_ms)
+            .collect();
+        let want: Vec<u64> = match source {
+            Source::Mic => vec![0, 100, 200, 300, 400, 500],
+            Source::System => vec![0, 100, 200, 300, 400],
+        };
+        assert_eq!(offsets, want, "{source:?}");
+    }
+    assert!(!MeetingJson::read(&dir).expect("meeting").truncated);
+    assert_eq!(count(&h.sink, ipc::EVENT_PROBLEM_RAISED), 0);
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// A meeting that ends while the engine is still starting still gets the audio it captured transcribed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_before_engine_ready_still_transcribes_the_buffer() {
+    let h = harness();
+    *h.ctrl.deps().expect("deps").engine_slot.write() = Some(Arc::new(SlowReadyEngine {
+        ready_after: Duration::from_millis(600),
+        created: Instant::now(),
+    }) as Arc<dyn Engine>);
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    h.cap.pcm(Source::Mic, 0).await;
+    h.cap.pcm(Source::Mic, 100).await;
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    let (lines, _) = read_transcript(&h.paths.meeting_dir(&ev.meeting_id)).expect("transcript");
+    let offsets: Vec<u64> = lines.iter().map(|l| l.offset_ms).collect();
+    assert_eq!(offsets, vec![0, 100]);
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// A stream that refuses every other push with backpressure (a server catching up on a large flush).
+struct ChokingEngine;
+
+struct ChokingStream {
+    inner: FakeStream,
+    refuse_next: bool,
+}
+
+impl StreamHandle for ChokingStream {
+    fn push(&mut self, offset_ms: u64, samples: &[i16]) -> mt_transcribe::Result<()> {
+        self.refuse_next = !self.refuse_next;
+        if !self.refuse_next {
+            return Err(mt_transcribe::Error::Backpressure { queued_ms: 11_000 });
+        }
+        self.inner.push(offset_ms, samples)
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, FinishOutcome> {
+        Box::new(self.inner).finish()
+    }
+    fn abort(self: Box<Self>) {}
+}
+
+impl Engine for ChokingEngine {
+    fn caps(&self) -> EngineCaps {
+        FakeEngine.caps()
+    }
+    fn ensure_ready<'a>(&'a self) -> BoxFuture<'a, mt_transcribe::Result<()>> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(())
+        })
+    }
+    fn open<'a>(&'a self, s: SourceStream) -> BoxFuture<'a, mt_transcribe::Result<OpenedStream>> {
+        let (tx, rx) = mpsc::channel(64);
+        Box::pin(async move {
+            let inner = FakeStream {
+                source: s.source,
+                seq: s.next_seq,
+                tx: Some(tx),
+            };
+            Ok((
+                Box::new(ChokingStream {
+                    inner,
+                    refuse_next: true,
+                }) as Box<dyn StreamHandle>,
+                rx,
+            ))
+        })
+    }
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Flushing the held audio stops at backpressure and resumes later: nothing is lost or reordered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_audio_survives_backpressure_while_flushing() {
+    let h = harness();
+    *h.ctrl.deps().expect("deps").engine_slot.write() =
+        Some(Arc::new(ChokingEngine) as Arc<dyn Engine>);
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    for i in 0..6 {
+        h.cap.pcm(Source::Mic, i * 100).await;
+    }
+    wait_for(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 6).await;
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    let (lines, _) = read_transcript(&dir).expect("transcript");
+    let offsets: Vec<u64> = lines.iter().map(|l| l.offset_ms).collect();
+    assert_eq!(offsets, vec![0, 100, 200, 300, 400, 500]);
+    assert!(!MeetingJson::read(&dir).expect("meeting").truncated);
+    h.ctrl.wait_processing_idle().await;
+}

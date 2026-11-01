@@ -119,7 +119,7 @@ pub struct ControllerConfig {
     pub sleep_gap_ms: u64,
     /// Onboarding test recording cap.
     pub test_recording_ms: u64,
-    /// `engine.ensure_ready()` bound.
+    /// `engine.ensure_ready()` bound (the capture runs meanwhile; its audio is buffered).
     pub engine_ready_timeout_ms: u64,
     /// Period of the background ticker.
     pub tick_ms: u64,
@@ -553,21 +553,18 @@ impl RecordingController {
                 }
             }
         };
-        let timeout = Duration::from_millis(self.cfg.read().engine_ready_timeout_ms);
-        let err = match tokio::time::timeout(timeout, engine.ensure_ready()).await {
-            Ok(Ok(())) => return Some(engine),
-            Ok(Err(e)) => e.to_string(),
-            Err(_) => "engine did not become ready in time".to_owned(),
-        };
-        tracing::warn!(error = %err, "engine not ready; recording without transcription");
-        let installed = deps.paths.read().model_paths().orukeet_installed();
-        let variant = if installed {
+        // Readiness is not awaited here: the capture starts at once and the pipeline buffers its audio until the
+        // engine's streams open (the server can take up to a minute to load its models).
+        Some(engine)
+    }
+
+    /// Problem variant for an engine that does not become ready: crashed when the models are installed.
+    fn engine_unready_variant(deps: &ControllerDeps) -> ProblemVariant {
+        if deps.paths.read().model_paths().orukeet_installed() {
             ProblemVariant::EngineCrashed
         } else {
             ProblemVariant::Default
-        };
-        self.raise(ProblemCode::ModelMissing, variant, Some(meeting_id.clone()));
-        None
+        }
     }
 
     /// Steps 5–8 of Starting (engine, capture, pipeline, auto-end, events).
@@ -660,6 +657,8 @@ impl RecordingController {
             levels_subscribers: self.levels_subscribers.clone(),
             engine,
             source_start_ms: l.source_start_ms,
+            engine_ready_timeout: Duration::from_millis(cfg.engine_ready_timeout_ms),
+            engine_unready_variant: Self::engine_unready_variant(deps),
             next_seqs: (mic_seq, sys_seq),
             write_system_wav: !l.test,
             write_mic_wav: !l.test && settings.keep_audio,

@@ -112,6 +112,7 @@ fn clear_scripts() {
         ("MT_FAKE_SCRIPT_MIC_LISTENER", None),
         ("MT_FAKE_SCRIPT_MEETING_OBSERVER", None),
         ("MT_FAKE_OBSERVER_AX_UNTRUSTED", None),
+        ("MT_FAKE_SHERPA_READY_DELAY_MS", None),
     ]);
 }
 
@@ -401,6 +402,60 @@ fn assert_complete_folder(
     let row = rows.iter().find(|r| &r.id == id).expect("indexed");
     assert_eq!(row.processing, None, "processing cleared");
     m
+}
+
+/// The sherpa server takes a while to load its models: the recording starts at once, and the speech captured
+/// before the server was ready is still transcribed, at its own offsets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn speech_before_a_slow_engine_is_ready_is_transcribed() {
+    let _env = ENV_LOCK.lock().await;
+    let Some(sidecars) = fake_sidecars() else {
+        return;
+    };
+    time_scale();
+    clear_scripts();
+    const READY_DELAY_MS: u64 = 2_500;
+    set_fake_env(&[(
+        "MT_FAKE_SHERPA_READY_DELAY_MS",
+        Some(&READY_DELAY_MS.to_string()),
+    )]);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+    let w = world(&root, &sidecars);
+
+    let began = Instant::now();
+    let started = w.ctrl.start(StartArgs::Manual).await.expect("start");
+    assert!(
+        began.elapsed() < Duration::from_millis(READY_DELAY_MS / 2),
+        "start waited for the engine: {:?}",
+        began.elapsed()
+    );
+    let id = started.meeting_id.clone();
+    tokio::time::sleep(Duration::from_millis(READY_DELAY_MS + 1_500)).await;
+    wait_for(&w.sink, ipc::EVENT_TRANSCRIPT_SEGMENT, 2).await;
+    w.ctrl.stop(StopCause::User).await.expect("stop");
+    clear_scripts();
+    w.ctrl.wait_processing_idle().await;
+
+    let (lines, _) = read_transcript(&w.paths.meeting_dir(&id)).expect("transcript");
+    let first_mic = lines
+        .iter()
+        .filter(|l| l.source == ipc::Source::Mic)
+        .map(|l| l.offset_ms)
+        .min()
+        .expect("mic segments");
+    assert!(
+        first_mic < READY_DELAY_MS - 1_000,
+        "the speech from before the engine was ready is missing: first mic segment at {first_mic} ms"
+    );
+    let m = MeetingJson::read(&w.paths.meeting_dir(&id)).expect("meeting.json");
+    assert!(!m.truncated, "nothing was dropped");
+    assert_eq!(
+        count(&w.sink, ipc::EVENT_PROBLEM_RAISED),
+        0,
+        "{:?}",
+        w.sink.names()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

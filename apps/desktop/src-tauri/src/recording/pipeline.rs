@@ -8,6 +8,7 @@
 //! ActivityMonitor and LevelsMeter are fed inside the capture session; the pipeline forwards activity and mic
 //! ownership to the controller as [`PipelineEvent`]s and samples the meter for `recording://levels`.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -51,6 +52,11 @@ const WAV_PAD_SLACK_SAMPLES: u64 = 3_200;
 const STREAM_REOPEN_BACKOFF_MS: [u64; 5] = [15_000, 30_000, 60_000, 120_000, 300_000];
 #[cfg(test)]
 const STREAM_REOPEN_BACKOFF_MS: [u64; 5] = [50, 50, 100, 100, 200];
+/// Audio kept per source while the engine is still starting (the sherpa server may take up to a minute to load
+/// its models); past this the oldest audio is dropped and the meeting is marked truncated.
+const ENGINE_WAIT_BUFFER_MS: u64 = 90_000;
+/// At finish, how long the pipeline still waits for an engine that is starting (or catching up on buffered audio).
+const FINISH_ENGINE_WAIT_MS: u64 = 20_000;
 
 /// Handles of the running per-meeting tasks; dropped/awaited on Finishing.
 pub struct Pipeline {
@@ -184,6 +190,11 @@ pub struct PipelineContext {
     pub engine: Option<Arc<dyn Engine>>,
     /// Meeting offset where the engine streams start (0, or the resume offset).
     pub source_start_ms: u64,
+    /// How long the engine may take to become ready. Capture does not wait for it: audio is buffered meanwhile
+    /// (up to [`ENGINE_WAIT_BUFFER_MS`] per source) and transcribed once the streams open.
+    pub engine_ready_timeout: Duration,
+    /// Problem variant raised when the engine does not become ready (`Default` when the models are missing).
+    pub engine_unready_variant: mt_core::problem::ProblemVariant,
     /// Next segment sequence numbers `(mic, system)`.
     pub next_seqs: (u32, u32),
     /// Write `audio/system.wav`.
@@ -235,7 +246,8 @@ impl Pipeline {
         )
     }
 
-    /// Opens the engine streams and the writers, then spawns the per-meeting task.
+    /// Opens the writers and spawns the per-meeting task. The engine streams open in the background (the engine
+    /// may still be starting): the capture's audio is buffered until they do.
     pub async fn start(
         ctx: PipelineContext,
         capture: mpsc::Receiver<CaptureEvent>,
@@ -262,6 +274,7 @@ impl Pipeline {
             }
         }
         let (eng_tx, eng_rx) = mpsc::channel(ENGINE_EVENT_CAPACITY);
+        let (open_tx, open_rx) = mpsc::channel(4);
         let mut task = PipelineTask {
             meeting_id,
             dir,
@@ -282,15 +295,17 @@ impl Pipeline {
             reopen_at: [None, None],
             reopen_failures: [0, 0],
             reopen_inflight: [false, false],
-            reopen_tx: None,
+            open_tx: Some(open_tx),
             stream_gen: [0, 0],
             last_gen: 0,
+            awaiting_open: [false, false],
+            pending: [
+                PendingPcm::new(ENGINE_WAIT_BUFFER_MS * SAMPLES_PER_MS),
+                PendingPcm::new(ENGINE_WAIT_BUFFER_MS * SAMPLES_PER_MS),
+            ],
         };
-        for source in [Source::Mic, Source::System] {
-            let start = task.ctx.source_start_ms;
-            task.open_stream(source, start).await;
-        }
-        let handle = tokio::spawn(task.run(capture, eng_rx, cmd_rx));
+        task.spawn_initial_open();
+        let handle = tokio::spawn(task.run(capture, eng_rx, cmd_rx, open_rx));
         Ok((
             Self {
                 tasks: vec![handle],
@@ -311,7 +326,9 @@ impl Pipeline {
         if let Some(cmd) = &self.cmd {
             let (reply_tx, reply_rx) = oneshot::channel();
             if cmd.send(PipelineCmd::Finish(reply_tx)).await.is_ok() {
-                let hard = Duration::from_millis(crate::consts::FINISH_HARD_TIMEOUT_MS + 5_000);
+                let hard = Duration::from_millis(
+                    crate::consts::FINISH_HARD_TIMEOUT_MS + FINISH_ENGINE_WAIT_MS + 5_000,
+                );
                 match tokio::time::timeout(hard, reply_rx).await {
                     Ok(Ok(s)) => stats = s,
                     Ok(Err(_)) => tracing::warn!("pipeline ended without reporting stats"),
@@ -495,8 +512,80 @@ struct PipelineTask {
     reopen_failures: [u32; 2],
     /// A re-open is running in the background, per source.
     reopen_inflight: [bool; 2],
-    /// Background re-opens report here (set by `run`).
-    reopen_tx: Option<mpsc::Sender<(Source, mt_transcribe::Result<OpenedStream>)>>,
+    /// Background opens (the first one, and re-opens) report here.
+    open_tx: Option<mpsc::Sender<OpenResult>>,
+    /// The first stream of a source is still opening (the engine may be starting); its audio goes to `pending`.
+    awaiting_open: [bool; 2],
+    /// Audio waiting for its stream, per source (oldest first).
+    pending: [PendingPcm; 2],
+}
+
+/// A stream opened in the background.
+struct OpenResult {
+    source: Source,
+    /// The first stream of the meeting (or resume), opened while the capture was already running.
+    initial: bool,
+    /// The engine did not become ready (rather than the stream failing to open).
+    unready: bool,
+    result: mt_transcribe::Result<OpenedStream>,
+}
+
+/// PCM held while a source's engine stream is not open yet (bounded; drops the oldest audio first).
+struct PendingPcm {
+    chunks: VecDeque<(u64, Vec<i16>)>,
+    samples: u64,
+    cap_samples: u64,
+    dropped_samples: u64,
+}
+
+impl PendingPcm {
+    fn new(cap_samples: u64) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            samples: 0,
+            cap_samples,
+            dropped_samples: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Offset of the oldest chunk held.
+    fn first_offset_ms(&self) -> Option<u64> {
+        self.chunks.front().map(|c| c.0)
+    }
+
+    /// Queues a chunk; returns how many samples of older audio had to be dropped to stay within the cap.
+    fn push(&mut self, offset_ms: u64, samples: &[i16]) -> u64 {
+        self.chunks.push_back((offset_ms, samples.to_vec()));
+        self.samples += samples.len() as u64;
+        let mut dropped = 0;
+        while self.samples > self.cap_samples {
+            let Some((_, old)) = self.chunks.pop_front() else {
+                break;
+            };
+            self.samples -= old.len() as u64;
+            dropped += old.len() as u64;
+        }
+        self.dropped_samples += dropped;
+        dropped
+    }
+
+    fn pop_front(&mut self) {
+        if let Some((_, c)) = self.chunks.pop_front() {
+            self.samples -= c.len() as u64;
+        }
+    }
+
+    /// Forgets everything held; returns the samples dropped.
+    fn clear(&mut self) -> u64 {
+        let n = self.samples;
+        self.chunks.clear();
+        self.samples = 0;
+        n
+    }
 }
 
 impl PipelineTask {
@@ -525,7 +614,16 @@ impl PipelineTask {
         if self.eng_tx.is_none() {
             return;
         }
+        if self.awaiting_open[src_idx(source)] {
+            // The first stream is still opening (the engine is starting); it will be a fresh one anyway.
+            tracing::debug!(meeting_id = %self.meeting_id, ?source, "stream re-open skipped: still opening");
+            return;
+        }
         let next_seq = self.next_seq(source);
+        // Audio still waiting for this source's stream is older than `start_ms`; the stream starts with it.
+        let start_ms = self.pending[src_idx(source)]
+            .first_offset_ms()
+            .map_or(start_ms, |o| o.min(start_ms));
         if let Some(old) = self.streams[src_idx(source)].take() {
             // Keep what the old stream already has: finish it in the background, its events still arrive.
             tokio::spawn(old.finish());
@@ -544,7 +642,116 @@ impl PipelineTask {
             }
             Err(e) => {
                 tracing::warn!(meeting_id = %self.meeting_id, ?source, error = %e, "engine stream failed to open");
+                if !self.awaiting_open[src_idx(source)] {
+                    self.pending[src_idx(source)].clear();
+                }
                 self.raise_engine_problem();
+            }
+        }
+    }
+
+    /// Opens the first engine streams in the background: the engine may still be loading its models (up to a
+    /// minute), and the capture must not wait for it. Audio arriving meanwhile is buffered in `pending`.
+    fn spawn_initial_open(&mut self) {
+        let (Some(engine), Some(tx)) = (self.ctx.engine.clone(), self.open_tx.clone()) else {
+            return;
+        };
+        self.awaiting_open = [true, true];
+        let timeout = self.ctx.engine_ready_timeout;
+        let reqs = [Source::Mic, Source::System].map(|source| SourceStream {
+            source,
+            source_start_ms: self.ctx.source_start_ms,
+            next_seq: self.next_seq(source),
+        });
+        tokio::spawn(async move {
+            let ready = match tokio::time::timeout(timeout, engine.ensure_ready()).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("engine did not become ready in time".to_owned()),
+            };
+            for req in reqs {
+                let source = req.source;
+                let (unready, result) = match &ready {
+                    Ok(()) => (false, engine.open(req).await),
+                    Err(e) => (true, Err(mt_transcribe::Error::ServerNotReady(e.clone()))),
+                };
+                let msg = OpenResult {
+                    source,
+                    initial: true,
+                    unready,
+                    result,
+                };
+                if let Err(mpsc::error::SendError(msg)) = tx.send(msg).await {
+                    if let Ok((h, _)) = msg.result {
+                        h.abort();
+                    }
+                    break;
+                }
+            }
+        });
+    }
+
+    fn on_opened(&mut self, msg: OpenResult) {
+        if !msg.initial {
+            self.on_reopened(msg.source, msg.result);
+            return;
+        }
+        let source = msg.source;
+        let i = src_idx(source);
+        self.awaiting_open[i] = false;
+        match msg.result {
+            Ok(opened) => {
+                if self.streams[i].is_some() || self.eng_tx.is_none() {
+                    // Opened meanwhile by a command (wake, permission re-grant), or finishing.
+                    opened.0.abort();
+                    self.flush_pending(source);
+                    return;
+                }
+                let held_ms = self.pending[i].samples / SAMPLES_PER_MS;
+                self.install_stream(source, opened);
+                tracing::info!(meeting_id = %self.meeting_id, ?source, held_ms, "engine stream opened; buffered audio flushed");
+            }
+            Err(e) => {
+                let dropped_ms = self.pending[i].clear() / SAMPLES_PER_MS;
+                tracing::warn!(meeting_id = %self.meeting_id, ?source, error = %e, dropped_ms, "engine not ready; recording without transcription");
+                let variant = if msg.unready {
+                    self.ctx.engine_unready_variant
+                } else {
+                    mt_core::problem::ProblemVariant::EngineCrashed
+                };
+                self.raise_engine_problem_variant(variant);
+            }
+        }
+    }
+
+    /// Hands buffered audio of `source` to its stream, oldest first. Stops at backpressure (retried on the next
+    /// tick, so nothing is lost while the stream catches up).
+    fn flush_pending(&mut self, source: Source) {
+        let i = src_idx(source);
+        loop {
+            let Some((offset_ms, samples)) = self.pending[i].chunks.front() else {
+                return;
+            };
+            let Some(h) = self.streams[i].as_mut() else {
+                return;
+            };
+            if !self.gates[i].should_send(*offset_ms, samples) {
+                self.pending[i].pop_front();
+                continue;
+            }
+            match h.push(*offset_ms, samples) {
+                Ok(()) => self.pending[i].pop_front(),
+                Err(mt_transcribe::Error::Backpressure { .. }) => return,
+                Err(other) => {
+                    tracing::warn!(?source, error = %other, "engine push failed; stream closed");
+                    if let Some(h) = self.streams[i].take() {
+                        h.abort();
+                    }
+                    self.pending[i].clear();
+                    self.truncated = true;
+                    self.schedule_reopen(source);
+                    return;
+                }
             }
         }
     }
@@ -563,6 +770,7 @@ impl PipelineTask {
         self.gates[i].reset();
         self.reopen_at[i] = None;
         self.reopen_failures[i] = 0;
+        self.awaiting_open[i] = false;
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 if eng_tx.send((generation, ev)).await.is_err() {
@@ -570,6 +778,7 @@ impl PipelineTask {
                 }
             }
         });
+        self.flush_pending(source);
     }
 
     /// The stream of `source` died for good: try a fresh one after a backoff (in the background, so the capture
@@ -586,7 +795,7 @@ impl PipelineTask {
     }
 
     fn start_due_reopens(&mut self) {
-        let (Some(engine), Some(tx)) = (self.ctx.engine.clone(), self.reopen_tx.clone()) else {
+        let (Some(engine), Some(tx)) = (self.ctx.engine.clone(), self.open_tx.clone()) else {
             return;
         };
         if self.eng_tx.is_none() {
@@ -595,7 +804,8 @@ impl PipelineTask {
         for source in [Source::Mic, Source::System] {
             let i = src_idx(source);
             let due = self.reopen_at[i].is_some_and(|at| Instant::now() >= at);
-            if !due || self.reopen_inflight[i] || self.streams[i].is_some() {
+            if !due || self.reopen_inflight[i] || self.awaiting_open[i] || self.streams[i].is_some()
+            {
                 continue;
             }
             self.reopen_at[i] = None;
@@ -608,8 +818,15 @@ impl PipelineTask {
             let engine = engine.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let r = engine.open(req).await;
-                let _ = tx.send((source, r)).await;
+                let result = engine.open(req).await;
+                let _ = tx
+                    .send(OpenResult {
+                        source,
+                        initial: false,
+                        unready: false,
+                        result,
+                    })
+                    .await;
             });
         }
     }
@@ -644,13 +861,17 @@ impl PipelineTask {
     }
 
     fn raise_engine_problem(&mut self) {
+        self.raise_engine_problem_variant(mt_core::problem::ProblemVariant::EngineCrashed);
+    }
+
+    fn raise_engine_problem_variant(&mut self, variant: mt_core::problem::ProblemVariant) {
         if self.engine_failed {
             return;
         }
         self.engine_failed = true;
         let ev = self.ctx.problems.lock().raise_variant(
             ProblemCode::ModelMissing,
-            mt_core::problem::ProblemVariant::EngineCrashed,
+            variant,
             Some(self.meeting_id.clone()),
         );
         if let Some(ev) = ev {
@@ -664,6 +885,7 @@ impl PipelineTask {
         mut capture: mpsc::Receiver<CaptureEvent>,
         mut eng_rx: mpsc::Receiver<(u64, EngineEvent)>,
         mut cmd_rx: mpsc::Receiver<PipelineCmd>,
+        mut open_rx: mpsc::Receiver<OpenResult>,
     ) {
         let mut partial_tick = tokio::time::interval(Duration::from_millis(100));
         partial_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -671,8 +893,6 @@ impl PipelineTask {
         let mut levels_tick = tokio::time::interval(Duration::from_millis(level_ms));
         levels_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut capture_open = true;
-        let (reopen_tx, mut reopen_rx) = mpsc::channel(4);
-        self.reopen_tx = Some(reopen_tx);
         let finish_reply = loop {
             tokio::select! {
                 ev = capture.recv(), if capture_open => match ev {
@@ -680,7 +900,7 @@ impl PipelineTask {
                     None => capture_open = false,
                 },
                 Some((generation, ev)) = eng_rx.recv() => self.on_engine(generation, ev),
-                Some((source, r)) = reopen_rx.recv() => self.on_reopened(source, r),
+                Some(msg) = open_rx.recv() => self.on_opened(msg),
                 cmd = cmd_rx.recv() => match cmd {
                     Some(PipelineCmd::Finish(reply)) => break Some(reply),
                     Some(PipelineCmd::OpenStream(source)) => {
@@ -696,11 +916,13 @@ impl PipelineTask {
                 _ = partial_tick.tick() => {
                     self.on_partial_tick();
                     self.start_due_reopens();
+                    self.flush_pending(Source::Mic);
+                    self.flush_pending(Source::System);
                 }
                 _ = levels_tick.tick() => self.on_levels_tick(),
             }
         };
-        let stats = self.finish(capture, eng_rx).await;
+        let stats = self.finish(capture, eng_rx, open_rx).await;
         if let Some(reply) = finish_reply {
             let _ = reply.send(stats);
         }
@@ -710,6 +932,7 @@ impl PipelineTask {
         mut self,
         mut capture: mpsc::Receiver<CaptureEvent>,
         mut eng_rx: mpsc::Receiver<(u64, EngineEvent)>,
+        mut open_rx: mpsc::Receiver<OpenResult>,
     ) -> PipelineStats {
         // 1. Whatever the stopped capture still had buffered.
         let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -723,8 +946,12 @@ impl PipelineTask {
                 }
             }
         }
+        // 1b. A short meeting can end while the engine is still starting: wait for it (bounded) so the audio held
+        //     meanwhile is still transcribed, then hand everything held to the streams.
+        self.drain_pending(&mut eng_rx, &mut open_rx).await;
         // 2. Engine streams: finish in parallel while their remaining finals are consumed.
         self.eng_tx = None;
+        self.open_tx = None;
         let finishes: Vec<_> = self
             .streams
             .iter_mut()
@@ -800,6 +1027,51 @@ impl PipelineTask {
         }
         tracing::info!(meeting_id = %self.meeting_id, ?stats, "pipeline finished");
         stats
+    }
+
+    async fn drain_pending(
+        &mut self,
+        eng_rx: &mut mpsc::Receiver<(u64, EngineEvent)>,
+        open_rx: &mut mpsc::Receiver<OpenResult>,
+    ) {
+        let deadline = tokio::time::Instant::now()
+            + self
+                .ctx
+                .engine_ready_timeout
+                .min(Duration::from_millis(FINISH_ENGINE_WAIT_MS));
+        loop {
+            for source in [Source::Mic, Source::System] {
+                let i = src_idx(source);
+                if !self.awaiting_open[i] && self.streams[i].is_none() {
+                    // No stream will take it (failed, or waiting for a re-open that will not come now).
+                    if self.pending[i].clear() > 0 {
+                        self.truncated = true;
+                    }
+                }
+                self.flush_pending(source);
+            }
+            let waiting = self.awaiting_open.iter().any(|w| *w);
+            if !waiting && self.pending.iter().all(PendingPcm::is_empty) {
+                return;
+            }
+            tokio::select! {
+                msg = open_rx.recv(), if waiting => match msg {
+                    Some(msg) => self.on_opened(msg),
+                    None => self.awaiting_open = [false, false],
+                },
+                Some((generation, ev)) = eng_rx.recv() => self.on_engine(generation, ev),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                _ = tokio::time::sleep_until(deadline) => {
+                    let dropped: u64 = self.pending.iter_mut().map(PendingPcm::clear).sum();
+                    tracing::warn!(meeting_id = %self.meeting_id, dropped_ms = dropped / SAMPLES_PER_MS, "engine never took the buffered audio");
+                    if dropped > 0 && self.streams.iter().any(Option::is_some) {
+                        self.truncated = true;
+                    }
+                    self.awaiting_open = [false, false];
+                    return;
+                }
+            }
+        }
     }
 
     async fn on_capture(&mut self, ev: CaptureEvent) {
@@ -889,6 +1161,21 @@ impl PipelineTask {
             }
         }
         let i = src_idx(source);
+        if self.awaiting_open[i] || !self.pending[i].is_empty() {
+            // The stream is still opening (or catching up): keep the audio, in order, until it can take it.
+            let dropped = self.pending[i].push(offset_ms, samples);
+            if dropped > 0 {
+                if self.pending[i].dropped_samples == dropped {
+                    tracing::warn!(meeting_id = %self.meeting_id, ?source, "engine still not open after {} s; dropping the oldest buffered audio", ENGINE_WAIT_BUFFER_MS / 1000);
+                }
+                self.truncated = true;
+                self.ctx.meta.lock().truncated = true;
+            }
+            if !self.awaiting_open[i] {
+                self.flush_pending(source);
+            }
+            return;
+        }
         if self.streams[i].is_some() && self.gates[i].should_send(offset_ms, samples) {
             let failed = self.streams[i]
                 .as_mut()
@@ -1116,6 +1403,7 @@ impl PipelineTask {
                     if let Some(h) = self.streams[src_idx(source)].take() {
                         h.abort();
                     }
+                    self.pending[src_idx(source)].clear();
                     self.truncated = true;
                     self.raise_engine_problem();
                     self.schedule_reopen(source);
@@ -1354,6 +1642,26 @@ impl PartialLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_pcm_keeps_order_and_drops_the_oldest_past_its_cap() {
+        let mut p = PendingPcm::new(3 * 1_600);
+        for i in 0..3 {
+            assert_eq!(p.push(i * 100, &[1; 1_600]), 0);
+        }
+        assert_eq!(p.first_offset_ms(), Some(0));
+        assert_eq!(p.push(300, &[1; 1_600]), 1_600, "the oldest chunk goes");
+        assert_eq!(p.first_offset_ms(), Some(100));
+        assert_eq!(p.samples, 3 * 1_600);
+        assert_eq!(p.dropped_samples, 1_600);
+        let offsets: Vec<u64> = p.chunks.iter().map(|c| c.0).collect();
+        assert_eq!(offsets, vec![100, 200, 300]);
+        p.pop_front();
+        assert_eq!(p.samples, 2 * 1_600);
+        assert_eq!(p.clear(), 2 * 1_600);
+        assert!(p.is_empty());
+        assert_eq!(p.samples, 0);
+    }
 
     #[test]
     fn partial_limiter_last_value_wins() {

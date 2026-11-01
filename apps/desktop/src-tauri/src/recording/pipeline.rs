@@ -24,7 +24,7 @@ use mt_core::store::frames::{FrameEntry, FrameIndex, process_new_frame};
 use mt_core::store::meeting_json::MeetingJson;
 use mt_core::store::speakers::{SpeakerStats, SpeakerTable, normalise_name};
 use mt_core::store::transcript::{TranscriptLine, TranscriptWriter, rewrite_transcript};
-use mt_transcribe::engine::{Engine, EngineEvent, SourceStream, StreamHandle};
+use mt_transcribe::engine::{Engine, EngineEvent, OpenedStream, SourceStream, StreamHandle};
 use mt_transcribe::gate::Gate;
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
@@ -44,6 +44,13 @@ const ROSTER_DEBOUNCE_MS: u64 = 5_000;
 const SAMPLES_PER_MS: u64 = 16;
 /// Gaps in a WAV shorter than this are not padded (PCM chunk jitter).
 const WAV_PAD_SLACK_SAMPLES: u64 = 3_200;
+/// Delay before re-opening an engine stream that died for good (its one in-stream reconnect was spent), by
+/// consecutive failed attempt; the last value repeats. A long meeting must not lose transcription for its remaining
+/// hours because the server hiccuped twice.
+#[cfg(not(test))]
+const STREAM_REOPEN_BACKOFF_MS: [u64; 5] = [15_000, 30_000, 60_000, 120_000, 300_000];
+#[cfg(test)]
+const STREAM_REOPEN_BACKOFF_MS: [u64; 5] = [50, 50, 100, 100, 200];
 
 /// Handles of the running per-meeting tasks; dropped/awaited on Finishing.
 pub struct Pipeline {
@@ -272,6 +279,10 @@ impl Pipeline {
             segments: 0,
             truncated: false,
             engine_failed: false,
+            reopen_at: [None, None],
+            reopen_failures: [0, 0],
+            reopen_inflight: [false, false],
+            reopen_tx: None,
         };
         for source in [Source::Mic, Source::System] {
             let start = task.ctx.source_start_ms;
@@ -470,6 +481,14 @@ struct PipelineTask {
     segments: u32,
     truncated: bool,
     engine_failed: bool,
+    /// When to re-open a dead engine stream, per source.
+    reopen_at: [Option<Instant>; 2],
+    /// Consecutive failed re-opens, per source (backoff index).
+    reopen_failures: [u32; 2],
+    /// A re-open is running in the background, per source.
+    reopen_inflight: [bool; 2],
+    /// Background re-opens report here (set by `run`).
+    reopen_tx: Option<mpsc::Sender<(Source, mt_transcribe::Result<OpenedStream>)>>,
 }
 
 impl PipelineTask {
@@ -477,26 +496,28 @@ impl PipelineTask {
         self.ctx.t0.elapsed().as_millis() as u64
     }
 
+    fn next_seq(&self, source: Source) -> u32 {
+        let meta = self.ctx.meta.lock();
+        meta.lines
+            .iter()
+            .filter(|l| l.source == source)
+            .map(|l| l.id.seq().saturating_add(1))
+            .max()
+            .unwrap_or(0)
+            .max(match source {
+                Source::Mic => self.ctx.next_seqs.0,
+                Source::System => self.ctx.next_seqs.1,
+            })
+    }
+
     async fn open_stream(&mut self, source: Source, start_ms: u64) {
         let Some(engine) = self.ctx.engine.clone() else {
             return;
         };
-        let Some(eng_tx) = self.eng_tx.clone() else {
+        if self.eng_tx.is_none() {
             return;
-        };
-        let next_seq = {
-            let meta = self.ctx.meta.lock();
-            meta.lines
-                .iter()
-                .filter(|l| l.source == source)
-                .map(|l| l.id.seq().saturating_add(1))
-                .max()
-                .unwrap_or(0)
-                .max(match source {
-                    Source::Mic => self.ctx.next_seqs.0,
-                    Source::System => self.ctx.next_seqs.1,
-                })
-        };
+        }
+        let next_seq = self.next_seq(source);
         if let Some(old) = self.streams[src_idx(source)].take() {
             // Keep what the old stream already has: finish it in the background, its events still arrive.
             tokio::spawn(old.finish());
@@ -509,21 +530,104 @@ impl PipelineTask {
             })
             .await
         {
-            Ok((handle, mut rx)) => {
-                self.streams[src_idx(source)] = Some(handle);
-                self.gates[src_idx(source)].reset();
-                tokio::spawn(async move {
-                    while let Some(ev) = rx.recv().await {
-                        if eng_tx.send(ev).await.is_err() {
-                            break;
-                        }
-                    }
-                });
+            Ok(opened) => {
+                self.install_stream(source, opened);
                 tracing::info!(meeting_id = %self.meeting_id, ?source, start_ms, next_seq, "engine stream opened");
             }
             Err(e) => {
                 tracing::warn!(meeting_id = %self.meeting_id, ?source, error = %e, "engine stream failed to open");
                 self.raise_engine_problem();
+            }
+        }
+    }
+
+    /// Makes `opened` the live stream of `source` and forwards its events.
+    fn install_stream(&mut self, source: Source, (handle, mut rx): OpenedStream) {
+        let Some(eng_tx) = self.eng_tx.clone() else {
+            handle.abort();
+            return;
+        };
+        let i = src_idx(source);
+        self.streams[i] = Some(handle);
+        self.gates[i].reset();
+        self.reopen_at[i] = None;
+        self.reopen_failures[i] = 0;
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if eng_tx.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// The stream of `source` died for good: try a fresh one after a backoff (in the background, so the capture
+    /// keeps flowing while the server restarts).
+    fn schedule_reopen(&mut self, source: Source) {
+        if self.ctx.engine.is_none() || self.eng_tx.is_none() {
+            return;
+        }
+        let i = src_idx(source);
+        let n = (self.reopen_failures[i] as usize).min(STREAM_REOPEN_BACKOFF_MS.len() - 1);
+        let delay = Duration::from_millis(STREAM_REOPEN_BACKOFF_MS[n]);
+        self.reopen_at[i] = Some(Instant::now() + delay);
+        tracing::info!(meeting_id = %self.meeting_id, ?source, delay_ms = delay.as_millis() as u64, "engine stream will be re-opened");
+    }
+
+    fn start_due_reopens(&mut self) {
+        let (Some(engine), Some(tx)) = (self.ctx.engine.clone(), self.reopen_tx.clone()) else {
+            return;
+        };
+        if self.eng_tx.is_none() {
+            return;
+        }
+        for source in [Source::Mic, Source::System] {
+            let i = src_idx(source);
+            let due = self.reopen_at[i].is_some_and(|at| Instant::now() >= at);
+            if !due || self.reopen_inflight[i] || self.streams[i].is_some() {
+                continue;
+            }
+            self.reopen_at[i] = None;
+            self.reopen_inflight[i] = true;
+            let req = SourceStream {
+                source,
+                source_start_ms: self.now_ms(),
+                next_seq: self.next_seq(source),
+            };
+            let engine = engine.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let r = engine.open(req).await;
+                let _ = tx.send((source, r)).await;
+            });
+        }
+    }
+
+    fn on_reopened(&mut self, source: Source, r: mt_transcribe::Result<OpenedStream>) {
+        let i = src_idx(source);
+        self.reopen_inflight[i] = false;
+        match r {
+            Ok(opened) => {
+                if self.streams[i].is_some() || self.eng_tx.is_none() {
+                    // Re-opened meanwhile (wake, permission) or finishing: not needed.
+                    opened.0.abort();
+                    return;
+                }
+                self.install_stream(source, opened);
+                tracing::info!(meeting_id = %self.meeting_id, ?source, "engine stream re-opened");
+                if self.engine_failed {
+                    self.engine_failed = false;
+                    let ev = self.ctx.problems.lock().clear(ProblemCode::ModelMissing);
+                    if let Some(ev) = ev {
+                        events::emit_problem_cleared(self.ctx.events.as_ref(), &ev);
+                        self.ctx.hooks.problem_cleared(ProblemCode::ModelMissing);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(meeting_id = %self.meeting_id, ?source, error = %e, "engine stream re-open failed");
+                self.reopen_failures[i] = self.reopen_failures[i].saturating_add(1);
+                self.schedule_reopen(source);
             }
         }
     }
@@ -556,6 +660,8 @@ impl PipelineTask {
         let mut levels_tick = tokio::time::interval(Duration::from_millis(level_ms));
         levels_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut capture_open = true;
+        let (reopen_tx, mut reopen_rx) = mpsc::channel(4);
+        self.reopen_tx = Some(reopen_tx);
         let finish_reply = loop {
             tokio::select! {
                 ev = capture.recv(), if capture_open => match ev {
@@ -563,6 +669,7 @@ impl PipelineTask {
                     None => capture_open = false,
                 },
                 Some(ev) = eng_rx.recv() => self.on_engine(ev),
+                Some((source, r)) = reopen_rx.recv() => self.on_reopened(source, r),
                 cmd = cmd_rx.recv() => match cmd {
                     Some(PipelineCmd::Finish(reply)) => break Some(reply),
                     Some(PipelineCmd::OpenStream(source)) => {
@@ -575,7 +682,10 @@ impl PipelineTask {
                     }
                     None => break None,
                 },
-                _ = partial_tick.tick() => self.on_partial_tick(),
+                _ = partial_tick.tick() => {
+                    self.on_partial_tick();
+                    self.start_due_reopens();
+                }
                 _ = levels_tick.tick() => self.on_levels_tick(),
             }
         };
@@ -785,6 +895,7 @@ impl PipelineTask {
                             h.abort();
                         }
                         self.truncated = true;
+                        self.schedule_reopen(source);
                     }
                 }
             }
@@ -993,6 +1104,7 @@ impl PipelineTask {
                     }
                     self.truncated = true;
                     self.raise_engine_problem();
+                    self.schedule_reopen(source);
                 }
             }
             EngineEvent::Drained { source, truncated } => {

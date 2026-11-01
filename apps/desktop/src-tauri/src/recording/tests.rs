@@ -843,3 +843,101 @@ async fn always_record_switches_to_a_new_call_detected_during_grace() {
     h.ctrl.stop(StopCause::User).await.expect("stop");
     h.ctrl.wait_processing_idle().await;
 }
+
+/// An engine whose first system stream dies for good (its in-stream reconnect already spent).
+struct FlakyEngine {
+    opens: Arc<Mutex<Vec<Source>>>,
+}
+
+struct DyingStream {
+    tx: mpsc::Sender<EngineEvent>,
+}
+
+impl StreamHandle for DyingStream {
+    fn push(&mut self, _offset_ms: u64, _samples: &[i16]) -> mt_transcribe::Result<()> {
+        let _ = self.tx.try_send(EngineEvent::StreamError {
+            source: Source::System,
+            error: "stream lost again".into(),
+            fatal: true,
+        });
+        Ok(())
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, FinishOutcome> {
+        Box::pin(async {
+            FinishOutcome {
+                truncated: true,
+                segments_emitted: 0,
+            }
+        })
+    }
+    fn abort(self: Box<Self>) {}
+}
+
+impl Engine for FlakyEngine {
+    fn caps(&self) -> EngineCaps {
+        FakeEngine.caps()
+    }
+    fn ensure_ready<'a>(&'a self) -> BoxFuture<'a, mt_transcribe::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open<'a>(&'a self, s: SourceStream) -> BoxFuture<'a, mt_transcribe::Result<OpenedStream>> {
+        let first_system = {
+            let mut opens = self.opens.lock();
+            opens.push(s.source);
+            s.source == Source::System
+                && opens.iter().filter(|o| **o == Source::System).count() == 1
+        };
+        if first_system {
+            let (tx, rx) = mpsc::channel(64);
+            return Box::pin(async move {
+                Ok((Box::new(DyingStream { tx }) as Box<dyn StreamHandle>, rx))
+            });
+        }
+        FakeEngine.open(s)
+    }
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A 3-hour meeting must not lose transcription of a source for good when its engine stream dies (the in-stream
+/// reconnect is one per stream): the pipeline opens a fresh stream after a backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dead_engine_stream_is_reopened() {
+    let h = harness();
+    let opens = Arc::new(Mutex::new(Vec::new()));
+    *h.ctrl.deps().expect("deps").engine_slot.write() = Some(Arc::new(FlakyEngine {
+        opens: opens.clone(),
+    }) as Arc<dyn Engine>);
+    let ev = h.ctrl.start(StartArgs::Manual).await.expect("start");
+    h.cap.pcm(Source::System, 0).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut offset = 100;
+    loop {
+        let reopened = opens
+            .lock()
+            .iter()
+            .filter(|s| **s == Source::System)
+            .count()
+            >= 2;
+        if reopened && count(&h.sink, ipc::EVENT_TRANSCRIPT_SEGMENT) > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "system stream not re-opened: opens {:?}, events {:?}",
+            opens.lock(),
+            h.sink.names()
+        );
+        h.cap.pcm(Source::System, offset).await;
+        offset += 100;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    let (lines, _) = read_transcript(&h.paths.meeting_dir(&ev.meeting_id)).expect("transcript");
+    assert!(
+        lines.iter().any(|l| l.source == Source::System),
+        "{lines:?}"
+    );
+    h.ctrl.wait_processing_idle().await;
+}

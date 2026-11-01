@@ -183,6 +183,14 @@ impl DetectionService {
             if snap.unavailable {
                 self.detector.lock().set_observer_available(false);
             } else {
+                if let Some(ObserverEvent::Hello {
+                    screen_recording, ..
+                }) = &snap.hello
+                {
+                    self.detector
+                        .lock()
+                        .set_observer_sees_windows(*screen_recording);
+                }
                 if !snap.apps.is_empty() {
                     out.extend(self.step(DetectorInput::Apps(&snap.apps)));
                 }
@@ -209,8 +217,14 @@ impl DetectionService {
                 self.detector.lock().set_observer_available(false);
                 Vec::new()
             }
-            ObserverEvent::Hello { .. } => {
-                self.detector.lock().set_observer_available(true);
+            ObserverEvent::Hello {
+                screen_recording, ..
+            } => {
+                // Every (re)start of the helper says hello: its first `apps` is then not trusted to end a call,
+                // and with window titles a prompt needs a call window.
+                let mut d = self.detector.lock();
+                d.set_observer_available(true);
+                d.set_observer_sees_windows(*screen_recording);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -501,5 +515,34 @@ mod tests {
                 "{policy:?} can={can} rec={rec}"
             );
         }
+    }
+
+    #[test]
+    fn observer_hello_sets_window_capability_and_marks_a_restart() {
+        use mt_capture::detector::DetectorConfig;
+        let svc = DetectionService::new(
+            TeamsDetector::new(DetectorConfig::default()),
+            None,
+            None,
+            Arc::new(crate::events::CollectingSink::default()),
+        );
+        let hello = |screen_recording: bool| ObserverEvent::Hello {
+            version: "1".into(),
+            ax_trusted: true,
+            screen_recording,
+            adapter_version: "1".into(),
+        };
+        let apps: Vec<mt_capture::observer::ObservedApp> = serde_json::from_value(serde_json::json!([
+            {"bundle_id": "com.microsoft.teams2", "pid": 100, "name": "Microsoft Teams", "helper_pids": [101]}
+        ]))
+        .expect("apps");
+        svc.observer_event(&hello(true));
+        svc.observer_event(&ObserverEvent::Apps { apps: apps.clone() });
+        assert!(svc.detector.lock().observer_confirms_calls());
+        // A restart: the first, empty, list does not make Teams quit.
+        svc.observer_event(&hello(false));
+        assert!(!svc.detector.lock().observer_confirms_calls());
+        svc.observer_event(&ObserverEvent::Apps { apps: Vec::new() });
+        assert!(svc.detector.lock().teams_running());
     }
 }

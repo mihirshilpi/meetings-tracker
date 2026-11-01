@@ -13,6 +13,17 @@
 //! - Without observer data (`apps` never seen / observer gave up) any external mic holder counts (mic-only dwell).
 //!   With observer data, an unattributed external pid counts only while a Teams call window is visible
 //!   (2.2.8 helper-pid heuristic).
+//! - When the observer is healthy (it delivers `apps` and said in `hello` that it can read window titles, i.e.
+//!   Screen Recording is granted) a prompt needs a call window: Teams holding the mic with no call window (the
+//!   device-settings mic meter, a test call from Settings) never prompts. Without a healthy observer the mic-only
+//!   dwell stays, as there is no other evidence.
+//! - The pre-join lobby: the observer classifies it as a call window (it has the meeting title, and the protocol
+//!   carries no lobby marker: the adapter's `control_labels.leave` is only used to filter tile labels and
+//!   `hasLeaveControl` is not emitted). A lobby whose preview holds the mic therefore still prompts after the
+//!   confirmed dwell. Telling it apart needs the observer to report a "Join now"/"Leave" control (MAC-CHECKLIST O-2).
+//! - Teams leaving the `apps` list ends a call only once that is confirmed: by a second consecutive `apps` event
+//!   without Teams or by the list staying so for `teams_gone_debounce_ms`. The first `apps` event after an observer
+//!   (re)start does not count (a restarted helper can report an empty list before it has enumerated anything).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -40,7 +51,13 @@ pub struct DetectorConfig {
     pub resume_window_ms: u64,
     /// Evidence must stay gone this long before the call ends.
     pub call_end_confirm_ms: u64,
+    /// Teams missing from the observer's `apps` must stay missing this long (or for two consecutive events) before
+    /// it counts as quit.
+    pub teams_gone_debounce_ms: u64,
 }
+
+/// Default of [`DetectorConfig::teams_gone_debounce_ms`].
+pub const TEAMS_GONE_DEBOUNCE_MS: u64 = 5_000;
 
 impl Default for DetectorConfig {
     fn default() -> Self {
@@ -53,6 +70,7 @@ impl Default for DetectorConfig {
             ignore_cooldown_ms: IGNORE_COOLDOWN_MS,
             resume_window_ms: RESUME_WINDOW_MS,
             call_end_confirm_ms: CALL_END_CONFIRM_MS,
+            teams_gone_debounce_ms: TEAMS_GONE_DEBOUNCE_MS,
         }
     }
 }
@@ -186,6 +204,14 @@ pub struct TeamsDetector {
     /// The last call of the episode, restored on re-join / ignore-after-cooldown.
     last_call: Option<ipc::DetectedCall>,
     recording: bool,
+    /// The observer said (in `hello`) it can read window titles, so it can classify call windows.
+    observer_sees_windows: bool,
+    /// The observer (re)started and has not sent `apps` since.
+    fresh_observer: bool,
+    /// Teams vanished from `apps`, not yet confirmed: `(first seen, consecutive events counted)`.
+    teams_gone: Option<(Instant, u32)>,
+    /// The `apps` list that will be applied once Teams' absence is confirmed.
+    pending_apps: Option<Vec<ObservedApp>>,
 }
 
 impl TeamsDetector {
@@ -206,6 +232,10 @@ impl TeamsDetector {
             first_input_at: None,
             last_call: None,
             recording: false,
+            observer_sees_windows: false,
+            fresh_observer: false,
+            teams_gone: None,
+            pending_apps: None,
         }
     }
 
@@ -225,23 +255,7 @@ impl TeamsDetector {
         let mut out = Vec::new();
         match input {
             DetectorInput::ExternalMic(state) => self.mic = Some(state.clone()),
-            DetectorInput::Apps(apps) => {
-                self.apps = apps.to_vec();
-                self.apps_seen = true;
-                let main_pids: BTreeSet<u32> = self.teams_apps().map(|a| a.pid).collect();
-                self.windows_by_owner
-                    .retain(|pid, _| main_pids.contains(pid));
-                if self
-                    .windows
-                    .as_ref()
-                    .is_some_and(|w| !main_pids.contains(&w.owner_pid))
-                {
-                    self.windows = None;
-                }
-                if !self.teams_running() {
-                    self.on_teams_gone(&mut out);
-                }
-            }
+            DetectorInput::Apps(apps) => self.on_apps(now, apps, &mut out),
             DetectorInput::Windows(w) => {
                 self.windows_by_owner.insert(w.owner_pid, w.clone());
                 self.windows = Some(w.clone());
@@ -272,6 +286,11 @@ impl TeamsDetector {
                 }
             }
             DetectorInput::SleepGap => self.on_sleep_gap(now),
+        }
+        if let Some((since, _)) = self.teams_gone
+            && Self::elapsed(now, since, self.cfg.teams_gone_debounce_ms)
+        {
+            self.confirm_teams_gone(&mut out);
         }
         self.evaluate(now, &mut out);
         self.prev_has_mic = self.teams_has_mic();
@@ -321,13 +340,33 @@ impl TeamsDetector {
     }
 
     /// The observer is gone for this launch (or back): without it detection falls back to the mic-only dwell.
+    ///
+    /// `true` is reported by every `hello`, so it also marks an observer (re)start: the first `apps` event after it
+    /// is not trusted to say that Teams quit.
     pub fn set_observer_available(&mut self, available: bool) {
-        if !available {
+        if available {
+            self.fresh_observer = true;
+        } else {
             self.apps_seen = false;
             self.apps.clear();
             self.windows = None;
             self.windows_by_owner.clear();
+            self.observer_sees_windows = false;
+            self.fresh_observer = false;
+            self.teams_gone = None;
+            self.pending_apps = None;
         }
+    }
+
+    /// What the observer's `hello` said about window titles (Screen Recording): with them it classifies call
+    /// windows, and a prompt then needs one; without them detection keeps the mic-only dwell.
+    pub fn set_observer_sees_windows(&mut self, yes: bool) {
+        self.observer_sees_windows = yes;
+    }
+
+    /// The observer is delivering and can classify call windows: its "no call window" is meaningful.
+    pub fn observer_confirms_calls(&self) -> bool {
+        self.apps_seen && self.observer_sees_windows
     }
 
     // Revision R2: 4.2 "Cooldown → Candidate{NEW call_id} (controller declined the resume)" needs an input; added here.
@@ -411,12 +450,65 @@ impl TeamsDetector {
     }
 
     fn teams_apps(&self) -> impl Iterator<Item = &ObservedApp> {
-        self.apps.iter().filter(|a| {
-            self.cfg
-                .bundle_prefixes
-                .iter()
-                .any(|p| a.bundle_id.starts_with(p.as_str()))
-        })
+        self.apps.iter().filter(|a| self.is_teams(a))
+    }
+
+    fn is_teams(&self, app: &ObservedApp) -> bool {
+        self.cfg
+            .bundle_prefixes
+            .iter()
+            .any(|p| app.bundle_id.starts_with(p.as_str()))
+    }
+
+    fn on_apps(&mut self, now: Instant, apps: &[ObservedApp], out: &mut Vec<DetectorOutput>) {
+        let fresh = std::mem::take(&mut self.fresh_observer);
+        let teams_listed = apps.iter().any(|a| self.is_teams(a));
+        if !teams_listed && self.teams_running() {
+            // Not trusted on one event: a restarted observer can list nothing before it has enumerated the apps,
+            // and ending the call here would end the recording as a process exit.
+            let (_, events) = self.teams_gone.get_or_insert((now, 0));
+            if !fresh {
+                *events += 1;
+            }
+            let confirmed = *events >= 2;
+            self.pending_apps = Some(apps.to_vec());
+            tracing::info!(
+                fresh,
+                confirmed,
+                "detector: Teams missing from the observer's apps"
+            );
+            if confirmed {
+                self.confirm_teams_gone(out);
+            }
+            return;
+        }
+        self.teams_gone = None;
+        self.pending_apps = None;
+        self.apply_apps(apps.to_vec(), out);
+    }
+
+    fn confirm_teams_gone(&mut self, out: &mut Vec<DetectorOutput>) {
+        self.teams_gone = None;
+        let apps = self.pending_apps.take().unwrap_or_default();
+        self.apply_apps(apps, out);
+    }
+
+    fn apply_apps(&mut self, apps: Vec<ObservedApp>, out: &mut Vec<DetectorOutput>) {
+        self.apps = apps;
+        self.apps_seen = true;
+        let main_pids: BTreeSet<u32> = self.teams_apps().map(|a| a.pid).collect();
+        self.windows_by_owner
+            .retain(|pid, _| main_pids.contains(pid));
+        if self
+            .windows
+            .as_ref()
+            .is_some_and(|w| !main_pids.contains(&w.owner_pid))
+        {
+            self.windows = None;
+        }
+        if !self.teams_running() {
+            self.on_teams_gone(out);
+        }
     }
 
     fn current_title(&self) -> Option<String> {
@@ -453,6 +545,8 @@ impl TeamsDetector {
         let has_mic = self.teams_has_mic();
         let window = self.call_window();
         let evidence = has_mic || window;
+        // A healthy observer that sees no call window means there is no call (device settings mic meter).
+        let mic_only_allowed = !self.observer_confirms_calls();
         let confirm = self.cfg.call_end_confirm_ms;
         let cooldown_title = matches!(self.state, DetectorState::Cooldown { .. })
             .then(|| self.current_title())
@@ -485,7 +579,7 @@ impl TeamsDetector {
                 }
                 let dwell_done = (window
                     && Self::elapsed(now, *since, self.cfg.dwell_confirmed_ms))
-                    || Self::elapsed(now, *since, self.cfg.dwell_mic_only_ms);
+                    || (mic_only_allowed && Self::elapsed(now, *since, self.cfg.dwell_mic_only_ms));
                 if !dwell_done {
                     return false;
                 }
@@ -1313,17 +1407,112 @@ mod tests {
     }
 
     #[test]
-    fn teams_quit_ends_call_immediately() {
+    fn teams_quit_ends_call_on_the_second_event_or_after_the_debounce() {
         let mut h = H::new();
         let id = h.in_call();
-        assert_eq!(h.apps(5000, false), vec![ended(&id)]);
+        assert!(h.apps(5000, false).is_empty(), "one event is not trusted");
+        assert!(h.d.teams_running());
+        assert_eq!(h.apps(5500, false), vec![ended(&id)]);
         assert_eq!(h.d.state_name(), "idle");
+        assert!(!h.d.teams_running());
+        // One event, then the list stays empty for the debounce.
+        let mut h = H::new();
+        let id = h.in_call();
+        assert!(h.apps(5000, false).is_empty());
+        assert!(h.ticks(6000, 9000).is_empty());
+        assert_eq!(h.tick(10_000), vec![ended(&id)]);
         assert!(!h.d.teams_running());
         // Candidate just goes idle silently.
         let mut h = H::new();
         h.mic(0, &[HELPER_PID]);
-        assert!(h.apps(1000, false).is_empty());
+        h.apps(1000, false);
+        assert!(h.apps(1500, false).is_empty());
         assert_eq!(h.d.state_name(), "idle");
+    }
+
+    #[test]
+    fn observer_restart_reporting_no_apps_does_not_end_the_call() {
+        let mut h = H::new();
+        let id = h.in_call();
+        // The helper restarts: hello, then an empty list before it has enumerated anything, then the real list.
+        h.d.set_observer_available(true);
+        assert!(h.apps(10_000, false).is_empty());
+        assert_eq!(h.d.state_name(), "in_call");
+        assert!(h.d.teams_running(), "the empty list is not applied yet");
+        assert!(h.tick(11_000).is_empty());
+        assert!(h.apps(12_000, true).is_empty());
+        let out = h.ticks(13_000, 60_000);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(h.d.state_name(), "in_call");
+        // The first event after a restart does not count towards the two consecutive ones.
+        h.d.set_observer_available(true);
+        assert!(h.apps(61_000, false).is_empty());
+        assert!(h.apps(61_500, false).is_empty());
+        assert_eq!(h.d.state_name(), "in_call");
+        // Teams really quit: the list stays empty, and the call ends after the debounce.
+        assert!(h.ticks(62_000, 65_000).is_empty());
+        assert_eq!(h.tick(66_000), vec![ended(&id)]);
+        assert!(!h.d.teams_running());
+    }
+
+    #[test]
+    fn healthy_observer_needs_a_call_window_to_prompt() {
+        let mut h = H::new();
+        h.d.set_observer_sees_windows(true);
+        assert!(h.d.observer_confirms_calls());
+        // Teams' device settings mic meter: Teams holds the mic, no call window, no roster.
+        h.mic(0, &[HELPER_PID]);
+        let out = h.ticks(1000, 600_000);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(h.d.state_name(), "candidate");
+        // Released: nothing happened.
+        h.mic(601_000, &[]);
+        assert_eq!(h.d.state_name(), "idle");
+        // A real call: the mic and a call window.
+        h.mic(700_000, &[HELPER_PID]);
+        h.window(700_000, Some("Q4 planning sync"));
+        let out = h.ticks(701_000, 703_000);
+        assert!(
+            matches!(out.as_slice(), [DetectorOutput::CallDetected(c)] if c.title.as_deref() == Some("Q4 planning sync")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn mic_only_detection_stays_without_a_healthy_observer() {
+        // The observer runs but cannot read window titles (no Screen Recording): mic-only dwell.
+        let mut h = H::new();
+        h.d.set_observer_sees_windows(false);
+        h.mic(0, &[HELPER_PID]);
+        assert!(h.ticks(1000, 9000).is_empty());
+        assert!(matches!(
+            h.tick(10_000).as_slice(),
+            [DetectorOutput::CallDetected(_)]
+        ));
+        // The observer gave up: the same.
+        let mut h = H::new();
+        h.d.set_observer_sees_windows(true);
+        h.d.set_observer_available(false);
+        assert!(!h.d.observer_confirms_calls());
+        h.mic(0, &[HELPER_PID]);
+        assert!(matches!(
+            h.ticks(1000, 10_000).as_slice(),
+            [DetectorOutput::CallDetected(_)]
+        ));
+    }
+
+    /// Documents a known gap: the observer reports the pre-join lobby as a call window and carries no lobby
+    /// marker, so a lobby whose preview holds the mic prompts like a call (see the module notes).
+    #[test]
+    fn lobby_holding_the_mic_is_indistinguishable_from_a_call() {
+        let mut h = H::new();
+        h.d.set_observer_sees_windows(true);
+        h.window(0, Some("Q4 planning sync"));
+        h.mic(0, &[HELPER_PID]);
+        assert!(matches!(
+            h.ticks(1000, 3000).as_slice(),
+            [DetectorOutput::CallDetected(_)]
+        ));
     }
 
     #[test]
@@ -1333,6 +1522,7 @@ mod tests {
         assert!(h.d.teams_has_mic());
         assert_eq!(h.d.state_name(), "candidate");
         h.apps(1000, false);
+        h.apps(1500, false);
         h.aggregate(2000, true);
         assert!(!h.d.teams_has_mic());
         assert_eq!(h.d.state_name(), "idle");

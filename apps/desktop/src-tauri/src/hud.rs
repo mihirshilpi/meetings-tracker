@@ -461,10 +461,16 @@ mod desktop {
         fn order_front(&self, app: &AppHandle) {
             #[cfg(target_os = "macos")]
             {
-                use tauri_nspanel::ManagerExt;
-                match app.get_webview_panel(WINDOW_HUD) {
-                    Ok(panel) => panel.order_front_regardless(),
-                    Err(e) => tracing::warn!(error = ?e, "hud: panel missing"),
+                // AppKit: NSPanel may only be ordered from the main thread; callers run on tokio workers.
+                let handle = app.clone();
+                if let Err(e) = app.run_on_main_thread(move || {
+                    use tauri_nspanel::ManagerExt;
+                    match handle.get_webview_panel(WINDOW_HUD) {
+                        Ok(panel) => panel.order_front_regardless(),
+                        Err(e) => tracing::warn!(error = ?e, "hud: panel missing"),
+                    }
+                }) {
+                    tracing::warn!(error = %e, "hud: could not reach the main thread");
                 }
             }
             #[cfg(not(target_os = "macos"))]
@@ -488,9 +494,14 @@ mod desktop {
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    use tauri_nspanel::ManagerExt;
-                    if let Ok(panel) = handle.get_webview_panel(WINDOW_HUD) {
-                        panel.hide();
+                    let main = handle.clone();
+                    if let Err(e) = handle.run_on_main_thread(move || {
+                        use tauri_nspanel::ManagerExt;
+                        if let Ok(panel) = main.get_webview_panel(WINDOW_HUD) {
+                            panel.hide();
+                        }
+                    }) {
+                        tracing::debug!(error = %e, "hud: could not reach the main thread");
                     }
                 }
                 #[cfg(not(target_os = "macos"))]

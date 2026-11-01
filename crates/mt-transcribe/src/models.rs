@@ -1025,10 +1025,15 @@ mod tests {
         // Installed sets are no longer offered as external.
         assert!(m.status(EngineKind::Orukeet).external.is_none());
         // The installed symlink resolves to the external dir but is never offered back from `models/`.
-        assert!(
-            m.find_external_with(Some(&m.model_paths().root), None)
-                .is_none()
-        );
+        // (A real OpenWhispr install on the test machine may still be offered; only `models/` itself must not be.)
+        let offered = m.find_external_with(Some(&m.model_paths().root), None);
+        let root = m.model_paths().root.clone();
+        assert!(offered.as_ref().is_none_or(|e| {
+            e.orukeet_dir.is_none()
+                && e.diarization_dir
+                    .as_ref()
+                    .is_none_or(|d| !d.starts_with(&root))
+        }));
     }
 
     #[tokio::test]

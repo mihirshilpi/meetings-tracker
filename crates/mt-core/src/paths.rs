@@ -230,7 +230,7 @@ impl SidecarPaths {
 
     /// Tries `<dir>/<name>` then `<dir>/<name><suffix>`; checks the executable bit; sets 0o755 if missing and writable.
     ///
-    /// On macOS arm64 the Mach-O header must be arm64 (or a fat binary with an arm64 slice); a mismatch is
+    /// On macOS arm64 the Mach-O header must be arm64 (or a fat binary with an arm64 slice; `#!` scripts pass); a mismatch is
     /// `Error::Settings("sidecar <name> is not arm64")`. A name with a path separator is refused.
     pub fn resolve(&self, name: &str) -> Result<Utf8PathBuf> {
         if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
@@ -252,7 +252,8 @@ impl SidecarPaths {
             let n = std::fs::File::open(&path)
                 .and_then(|mut f| io::Read::read(&mut f, &mut head))
                 .map_err(|e| io_err(&path, e))?;
-            if !macho_has_arm64(&head[..n]) {
+            // `#!` scripts (test fakes, wrappers) run under their interpreter; only Mach-O needs the arch check.
+            if !head[..n].starts_with(b"#!") && !macho_has_arm64(&head[..n]) {
                 return Err(Error::Settings(format!("sidecar {name} is not arm64")));
             }
         }
@@ -593,7 +594,7 @@ mod tests {
             host_suffix: DARWIN_ARM64_SUFFIX,
         };
         let dev_bin = exe_dir.join(format!("{SIDECAR_MIC_LISTENER}{DARWIN_ARM64_SUFFIX}"));
-        std::fs::write(&dev_bin, b"x").expect("bin");
+        std::fs::write(&dev_bin, b"#!/bin/sh\n").expect("bin");
         assert_eq!(
             suffixed.resolve(SIDECAR_MIC_LISTENER).expect("suffixed"),
             dev_bin
@@ -636,12 +637,19 @@ mod tests {
 
         let home = root.join("home");
         assert_eq!(ModelPaths::find_external_in(&[home.join("x")], &[]), None);
+        // Only the fake home: a real OpenWhispr.app on the test machine must not leak in.
+        let find_in_home = |home: &Utf8Path| {
+            ModelPaths::find_external_in(
+                &[home.join(OPENWHISPR_ORUKEET_REL)],
+                &[home.join(OPENWHISPR_DIARIZATION_REL)],
+            )
+        };
         let ext = home.join(OPENWHISPR_ORUKEET_REL);
         for f in ModelPaths::orukeet_files_in(&ext) {
             std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
             std::fs::write(&f, b"12345").expect("write");
         }
-        let found = ModelPaths::find_external(&home).expect("found");
+        let found = find_in_home(&home).expect("found");
         assert_eq!(found.orukeet_dir.as_ref(), Some(&ext));
         assert_eq!(found.total_bytes, 20);
         let diar = home.join(OPENWHISPR_DIARIZATION_REL);
@@ -650,7 +658,7 @@ mod tests {
             std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
             std::fs::write(&f, b"123").expect("write");
         }
-        let found = ModelPaths::find_external(&home).expect("found");
+        let found = find_in_home(&home).expect("found");
         assert_eq!(found.diarization_dir.as_ref(), Some(&diar));
         assert_eq!(found.total_bytes, 26);
     }

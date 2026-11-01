@@ -11,8 +11,8 @@
       "hardenedRuntime": true,
       "signingIdentity": null,
       "files": {
-        "../MacOS/libonnxruntime.dylib": "../binaries/libonnxruntime.dylib",
-        "../MacOS/teams-adapter.json": "../../../native/meeting-observer/teams-adapter.json"
+        "MacOS/libonnxruntime.dylib": "../binaries/libonnxruntime.dylib",
+        "MacOS/teams-adapter.json": "../../../native/meeting-observer/teams-adapter.json"
       }
     },
     "externalBin": [

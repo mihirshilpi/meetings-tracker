@@ -145,15 +145,33 @@ async fn collect_until(
 
 /// Alive and not a zombie (containers may not reap orphans promptly).
 fn alive(pid: u32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => {
-            let state = stat
-                .rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .unwrap_or("?");
-            state != "Z" && state != "X"
+    #[cfg(target_os = "linux")]
+    {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .unwrap_or("?");
+                state != "Z" && state != "X"
+            }
+            Err(_) => false,
         }
-        Err(_) => false,
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // No /proc on macOS: ask ps for the state; empty output means the pid is gone.
+        match std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+        {
+            Ok(out) => {
+                let state = String::from_utf8_lossy(&out.stdout);
+                let state = state.trim();
+                !state.is_empty() && !state.starts_with('Z')
+            }
+            Err(_) => false,
+        }
     }
 }
 

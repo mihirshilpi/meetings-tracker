@@ -6,7 +6,7 @@ Before starting: `scripts/build-native.sh` succeeds, the app builds (`cargo taur
 
 | # | Check | Pass criterion | Date | macOS | Notes |
 | --- | --- | --- | --- | --- | --- |
-| M-1 | Orukeet v0.1.0 on `sherpa-onnx-online-ws` 1.13.8 | `ensure_ready` in < 20 s on M-series; partials arrive < 1 s after speech; if the online server rejects the model, confirm `sherpa-onnx-ws` + `--model-type=nemo_transducer` works and set `engines.json` accordingly | | | |
+| M-1 | Orukeet v0.1.0 on `sherpa-onnx-online-ws` 1.13.8 | `ensure_ready` in < 20 s on M-series; partials arrive < 1 s after speech; if the online server rejects the model, confirm `sherpa-onnx-ws` + `--model-type=nemo_transducer` works and set `engines.json` accordingly | 2026-11-01 | Fail (online), Pass (offline) | Online server exits 255: `'window_size' does not exist in the metadata`. Offline `sherpa-onnx-ws --model-type=nemo_transducer` listens in ~1 s. The app now demotes the online server on this error at once and uses offline. |
 | M-2 | `macos-audio-tap --sample-rate 16000` with Teams in a call | PCM is Teams' remote audio only (own voice absent), no drift vs wall clock over 30 min (\|offset error\| < 300 ms) | | | |
 | M-3 | `macos-mic-listener` CAPABILITY mode on macOS 14.2+ and 15 | `PID` mode; `MIC_START <teams pid>` within 1 s of joining; `MIC_STOP` within 1 s of leaving | | | |
 | M-4 | Observer window classification on Teams `com.microsoft.teams2` current build | call window detected within 1 s of join, `meeting_name` equals the Teams title, pre-join lobby **not** classified as call | | | |

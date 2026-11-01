@@ -179,7 +179,7 @@ fn keeps_label(l: &TranscriptLine, speakers: &SpeakerTable) -> bool {
 
 /// Largest overlap with `[offset, offset+duration]`; else the cluster nearest the line's midpoint.
 fn best_cluster<'c>(l: &TranscriptLine, clusters: &'c [Cluster]) -> Option<&'c str> {
-    let (s, e) = (l.offset_ms, l.end_ms().max(l.offset_ms + 1));
+    let (s, e) = (l.offset_ms, l.end_ms().max(l.offset_ms.saturating_add(1)));
     let mut best: Option<(&Cluster, u64)> = None;
     for c in clusters {
         let ov = e.min(c.end_ms).saturating_sub(s.max(c.start_ms));

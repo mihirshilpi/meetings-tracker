@@ -23,6 +23,13 @@ use crate::sherpa::protocol::{SAMPLE_RATE, SherpaResult};
 const WORD_DEFAULT_MS: u64 = 200;
 /// Upper bound for a segment duration estimated without timestamps (rule3 caps segments at 20 s).
 const MAX_ESTIMATED_DURATION_MS: u64 = 30_000;
+/// How far past the audio actually sent a result may claim to be (the server's end-of-stream tail padding is
+/// 0.6 s). Anything later is a corrupt time and is clamped, so one bad frame cannot put a line hours (or
+/// `u64::MAX` ms) into the future.
+const MAX_AHEAD_OF_SENT_MS: u64 = 5_000;
+/// Server segment numbers advance by one per endpoint. A result this far ahead of the closed ones is corrupt; taking
+/// it would mark every real segment that follows as an already-closed repeat and silence the stream for good.
+const MAX_SEGMENT_JUMP: u32 = 10_000;
 /// Tolerance when deciding whether a sent chunk is contiguous with the previous one.
 const CONTIGUITY_TOLERANCE_MS: u64 = 2;
 
@@ -100,6 +107,14 @@ impl SegmentAccumulator {
         let seg = r.segment;
         if seg < self.finalized_upto {
             // A repeat of an already closed segment (servers re-send the final tick): idempotent.
+            return out;
+        }
+        if seg - self.finalized_upto > MAX_SEGMENT_JUMP {
+            tracing::warn!(
+                segment = seg,
+                closed_upto = self.finalized_upto,
+                "ignoring a result with a corrupt segment number"
+            );
             return out;
         }
         // A later segment number closes every earlier open segment (4.6 "segment advanced").
@@ -216,22 +231,18 @@ impl SegmentAccumulator {
         if text.is_empty() {
             return None;
         }
-        let offset_ms = self.map_stream_time(r.start_time);
+        let sent_end = self.map_stream_time(self.stream_time_offset_ms as f64 / 1_000.0);
+        let latest = sent_end.saturating_add(MAX_AHEAD_OF_SENT_MS);
+        let at = |secs: f64| self.map_stream_time(secs).min(latest);
+        let offset_ms = at(r.start_time);
         let end_ms = match r.timestamps.iter().copied().reduce(f64::max) {
-            Some(last) => self
-                .map_stream_time(r.start_time + last)
-                .saturating_add(SEGMENT_TAIL_PAD_MS),
-            None => {
-                let sent_end = self.map_stream_time(self.stream_time_offset_ms as f64 / 1_000.0);
-                sent_end.min(offset_ms.saturating_add(MAX_ESTIMATED_DURATION_MS))
-            }
+            Some(last) => at(r.start_time + last).saturating_add(SEGMENT_TAIL_PAD_MS),
+            None => sent_end.min(offset_ms.saturating_add(MAX_ESTIMATED_DURATION_MS)),
         };
         let duration_ms = end_ms
             .saturating_sub(offset_ms)
             .max(SEGMENT_MIN_DURATION_MS);
-        let words = build_words(&r.tokens, &r.timestamps, |ts| {
-            self.map_stream_time(r.start_time + ts)
-        });
+        let words = build_words(&r.tokens, &r.timestamps, |ts| at(r.start_time + ts));
         let (speaker_key, speaker_source) = placeholder_speaker(self.source);
         let line = TranscriptLine {
             id: SegmentId::new(self.source, self.next_seq),
@@ -418,6 +429,33 @@ mod tests {
         assert_eq!(a.map_stream_time(1.25), 16_250);
         // Only two discontinuities recorded.
         assert_eq!(a.sent_map.len(), 2);
+    }
+
+    #[test]
+    fn corrupt_times_and_segment_numbers_do_not_poison_the_stream() {
+        let mut a = acc();
+        a.note_sent(10_000, 16_000 * 2);
+        // A start time far past the audio sent (1e300 s): clamped near the sent audio, not u64::MAX.
+        let mut r = res(0, "hello", 1e300, true);
+        r.timestamps = vec![0.0, 1e300];
+        r.tokens = vec![" hel".into(), "lo".into()];
+        let out = a.push(r);
+        let l = finals(&out)[0].clone();
+        assert!(
+            l.offset_ms <= 12_000 + MAX_AHEAD_OF_SENT_MS,
+            "{}",
+            l.offset_ms
+        );
+        assert!(
+            l.end_ms()
+                <= 12_000 + MAX_AHEAD_OF_SENT_MS + SEGMENT_TAIL_PAD_MS + SEGMENT_MIN_DURATION_MS
+        );
+        assert!(l.words.iter().all(|w| w.end_ms < 20_000), "{:?}", l.words);
+        // A garbage segment number is ignored; the real next segment still produces a line.
+        assert!(a.push(res(u32::MAX, "garbage", 1.0, true)).is_empty());
+        let out = a.push(res(1, "next line", 1.5, true));
+        assert_eq!(finals(&out).len(), 1, "{out:?}");
+        assert_eq!(finals(&out)[0].text, "next line");
     }
 
     #[test]

@@ -53,9 +53,10 @@ impl TranscriptLine {
         )
     }
 
-    /// `offset_ms + duration_ms`.
+    /// `offset_ms + duration_ms` (saturating: lines come from disk and from sidecars, and an overflow here would
+    /// panic recovery or the live pipeline in a debug build and wrap to a tiny value in a release one).
     pub fn end_ms(&self) -> u64 {
-        self.offset_ms + self.duration_ms
+        self.offset_ms.saturating_add(self.duration_ms)
     }
 }
 
@@ -212,6 +213,13 @@ mod tests {
         let d = tempfile::tempdir().expect("tempdir");
         let p = Utf8PathBuf::from_path_buf(d.path().to_path_buf()).expect("utf8");
         (d, p)
+    }
+
+    #[test]
+    fn end_ms_saturates_on_corrupt_offsets() {
+        let mut l = line(Source::System, 0, 0, 500);
+        l.offset_ms = u64::MAX - 10;
+        assert_eq!(l.end_ms(), u64::MAX);
     }
 
     fn line(source: Source, seq: u32, offset: u64, dur: u64) -> TranscriptLine {

@@ -191,7 +191,7 @@ pub struct PipelineContext {
     /// Meeting offset where the engine streams start (0, or the resume offset).
     pub source_start_ms: u64,
     /// How long the engine may take to become ready. Capture does not wait for it: audio is buffered meanwhile
-    /// (up to [`ENGINE_WAIT_BUFFER_MS`] per source) and transcribed once the streams open.
+    /// (up to 90 s per source) and transcribed once the streams open.
     pub engine_ready_timeout: Duration,
     /// Problem variant raised when the engine does not become ready (`Default` when the models are missing).
     pub engine_unready_variant: mt_core::problem::ProblemVariant,

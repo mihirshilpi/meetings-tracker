@@ -116,6 +116,24 @@ All are recorded as revision R1 in [`BACKEND-SPEC.md`](BACKEND-SPEC.md).
 - **Full-meeting test fix:** the test now starts the controller ticker, as the app does. Without it, grace never
   ended.
 
+### Hardening pass (2026-11-01, second round)
+
+- **Engine start does not delay capture:** recording starts at once; each source's PCM is held (up to 90 s, then
+  the oldest is dropped and `truncated` set) until its engine stream opens, then flushed in order at its own
+  offsets. The fake online server takes `MT_FAKE_SHERPA_READY_DELAY_MS`.
+- **Torn transcript appends:** a failed append is cut back to the last record boundary before the error returns.
+- **Detection:** with a healthy observer (apps delivered, `hello.screen_recording`) a prompt needs a call window, so
+  the Teams device-settings mic meter no longer prompts; without one the mic-only dwell stays. Teams missing from
+  `apps` is confirmed by a second event or 5 s, and the first `apps` after an observer (re)start does not count.
+  **Known gap:** the pre-join lobby still prompts when its preview holds the mic. The observer classifies the lobby
+  as a call window and emits no lobby or leave-control marker (`hasLeaveControl` is computed but not sent), so the
+  backend cannot tell them apart. Fixing it needs an observer protocol field (checked under O-2 / M-4).
+- **Resume padding:** silence before a resumed part is written in ~10 s steps (rest at finish, on the blocking
+  pool), not in one synchronous write.
+- **Sidebar scopes:** Today/Week are computed in the local zone (`chrono::Local`) with calendar arithmetic, so they
+  stay right across a DST change.
+- **Resume locking:** a rejoin no longer holds the live lock while it waits for processing to be cancelled.
+
 ## Verified only with fakes (or by type-checking)
 
 | Area | How it is verified now | What is unproven |

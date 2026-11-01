@@ -1019,7 +1019,7 @@ impl SidecarProtocol for SherpaServerProtocol {
 pub struct SherpaServer { /* Mutex<Option<Supervisor>>, port, kind */ }
 impl SherpaServer {
     pub fn new(cfg: SherpaServerConfig) -> Self;
-    pub async fn ensure_ready(&self) -> Result<u16 /*port*/>;      // spawn if not running; pick first free port 6006..=6029 by TcpListener::bind(127.0.0.1); wait Listening; warm up (online: 1 s zeros + Done through a full stream; offline: 1 s zeros request); mark engines.json
+    pub async fn ensure_ready(&self) -> Result<u16 /*port*/>;      // spawn if not running; pick first free port 6146..=6169 (nothing accepting on 127.0.0.1, and bindable); wait Listening; warm up (online: 1 s zeros + Done through a full stream; offline: 1 s zeros request); mark engines.json
     pub fn ws_url(&self) -> Option<String>;                         // ws://127.0.0.1:<port>
     pub async fn stop(&self);
     pub fn is_running(&self) -> bool;                               // child alive (try_wait) and ready
@@ -1713,7 +1713,7 @@ Every FSM in this section is a pure Rust type with `fn step(&mut self, input) ->
 | `OBSERVER_MAX_RESTARTS` / window | 5 / 300 000 | ObserverClient | then observer off for this launch (names/title degrade; detection falls back to mic-only dwell) |
 | `MIC_LISTENER_MAX_RESTARTS` / window | 5 / 300 000 | MicOwnership | then `reliable=false` forever this launch (auto-end `Fallback`) |
 | `SHERPA_READY_TIMEOUT_MS` | 60 000 | SherpaServer | model load; first `Listening on` / TCP accept |
-| `SHERPA_PORT_RANGE` | 6006..=6029 | SherpaServer | first bindable loopback port |
+| `SHERPA_PORT_RANGE` | 6146..=6169 | SherpaServer | first loopback port nothing accepts on and that binds (not OpenWhispr's 6006..=6029) |
 | `SHERPA_MAX_RESTARTS` / window | 2 / 600 000 | SherpaServer | then `EngineEvent::Unavailable` → Problem `model_missing` with the engine-crashed body variant (UI-SPEC has no separate code; `Problem::for_code` takes the variant from `ProblemSet::raise_variant`), affects transcription only |
 | `WS_CONNECT_TIMEOUT_MS` | 5 000 | SherpaOnlineWs | per stream open |
 | `FINISH_IDLE_TIMEOUT_MS` | 10 000 | SegmentAccumulator | after `Done` sent, no frame for 10 s → emit pending partial with `truncated=true` |

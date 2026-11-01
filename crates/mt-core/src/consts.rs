@@ -24,7 +24,9 @@ pub const RECENT_SEGMENTS_RING: usize = 50;
 
 // transcription / diarization
 pub const SHERPA_READY_TIMEOUT_MS: u64 = 60_000;
-pub const SHERPA_PORT_RANGE: std::ops::RangeInclusive<u16> = 6006..=6029;
+/// Loopback ports for our sherpa servers. Deliberately not OpenWhispr's 6006..=6029: its servers run on the same
+/// Mac and bind 0.0.0.0, which a 127.0.0.1 bind check alone does not notice on macOS (SO_REUSEADDR).
+pub const SHERPA_PORT_RANGE: std::ops::RangeInclusive<u16> = 6146..=6169;
 pub const FINISH_IDLE_TIMEOUT_MS: u64 = 10_000;
 pub const FINISH_HARD_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_SPEAKER_COUNT: u32 = 8; // ✔

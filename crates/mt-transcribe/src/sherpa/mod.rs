@@ -2,7 +2,7 @@
 //!
 //! [`SherpaServer`] owns at most one server process (online or offline kind). `ensure_ready` is idempotent and
 //! serialised: it spawns the server through the generic [`Supervisor`] on the first free loopback port in
-//! 6006..=6029, waits for readiness (a `Listening on` / `Started` log line **or** a TCP accept, whichever first,
+//! `SHERPA_PORT_RANGE` (6146..=6169), waits for readiness (a `Listening on` / `Started` log line **or** a TCP accept, whichever first,
 //! within 60 s), warms it up and records the result in `engines.json`. The supervisor never restarts the server by
 //! itself (`RestartPolicy::NEVER`); a dead server is respawned lazily by the next `ensure_ready`, at most
 //! `SHERPA_MAX_RESTARTS` times per `SHERPA_RESTART_WINDOW_MS`, after which [`SherpaServer::is_unavailable`] is true
@@ -339,7 +339,7 @@ impl SherpaServer {
         self
     }
 
-    /// Spawn if not running; pick the first free port 6006..=6029 by `TcpListener::bind(127.0.0.1)`; wait Listening
+    /// Spawn if not running; pick the first free port in `SHERPA_PORT_RANGE` (nothing accepting, bindable); wait Listening
     /// (or TCP connect); warm up; mark engines.json. Returns the port.
     pub async fn ensure_ready(&self) -> Result<u16> {
         let mut guard = self.inner.lock().await;
@@ -676,11 +676,21 @@ async fn tcp_accepts(port: u16) {
     }
 }
 
-/// First port in 6006..=6029 that is not in `skip` and can be bound on 127.0.0.1 right now.
+/// First port in [`SHERPA_PORT_RANGE`] that is not in `skip`, where nothing accepts a loopback connection and
+/// 127.0.0.1 can be bound right now.
+///
+/// The bind alone is not enough on macOS: with SO_REUSEADDR (std sets it) a 127.0.0.1 bind succeeds next to another
+/// process's 0.0.0.0 listener, and the TCP readiness probe would then reach that process instead of ours.
 pub(crate) fn pick_free_port(skip: &[u16]) -> Option<u16> {
     SHERPA_PORT_RANGE
         .filter(|p| !skip.contains(p))
-        .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .find(|p| !loopback_accepts(*p) && std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+}
+
+/// Whether something already accepts TCP on 127.0.0.1:`port` (loopback answers or refuses at once).
+fn loopback_accepts(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
 fn is_addr_in_use(lower: &str) -> bool {
@@ -853,6 +863,15 @@ mod tests {
         assert_ne!(next, first);
         let skipped = pick_free_port(&[next]).expect("free port");
         assert_ne!(skipped, next);
+    }
+
+    #[test]
+    fn port_scan_skips_a_port_another_process_listens_on_for_all_interfaces() {
+        // OpenWhispr's sherpa servers bind 0.0.0.0; on macOS a 127.0.0.1 bind still succeeds beside them.
+        let first = pick_free_port(&[]).expect("some free port");
+        let _other = std::net::TcpListener::bind(("0.0.0.0", first)).expect("wildcard listener");
+        let picked = pick_free_port(&[]).expect("another free port");
+        assert_ne!(picked, first);
     }
 
     #[test]

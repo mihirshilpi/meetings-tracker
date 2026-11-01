@@ -357,7 +357,7 @@ async fn online_two_streams_end_to_end() {
         server
             .ws_url()
             .expect("url")
-            .starts_with("ws://127.0.0.1:60")
+            .starts_with("ws://127.0.0.1:61")
     );
     let caps = models.probe_capabilities();
     assert!(caps.online_ws.started_ms.is_some(), "engines.json marked");
@@ -492,7 +492,7 @@ async fn readiness_by_tcp_connect_without_log_line() {
         .await
         .expect("in time")
         .expect("ready by TCP");
-    assert!((6006..=6029).contains(&port));
+    assert!(mt_core::consts::SHERPA_PORT_RANGE.contains(&port));
     assert!(server.is_running());
     // Idempotent: the same port while it is running.
     assert_eq!(server.ensure_ready().await.expect("again"), port);

@@ -4,6 +4,10 @@ As of 2026-11-01, after the integration pass that followed the seven parallel wo
 works, what has only been shown against the Linux fakes, and what must still happen on a Mac. The Mac steps are
 tracked line by line in [`MAC-CHECKLIST.md`](MAC-CHECKLIST.md).
 
+> **2026-11-17:** first evidence from real Teams meetings is in
+> [`FIELD-FINDINGS-2026-11-17.md`](FIELD-FINDINGS-2026-11-17.md): the snapshot crash and speaker
+> separation are fixed; Teams speaker names are rewritten around Teams' speaking mark but not yet seen on a live call.
+
 ## Summary
 
 - **Backend (all Rust crates):** feature-complete for v1. No `todo!()` or stub-phase `allow(dead_code, unused)` is

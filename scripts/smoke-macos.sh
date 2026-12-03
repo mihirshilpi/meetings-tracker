@@ -8,6 +8,8 @@
 #   MT_SIDECAR_DIR     sidecar dir (default target/debug, where `cargo build -p mt-fakes` puts the fakes)
 #   MT_SMOKE_KEEP=1    keep the temp support dir for inspection
 #   MT_FAKE_MIC_WAV    mic input (default: the speech-like fixture of mt-capture)
+#   MT_SMOKE_MODELS    models dir linked into the throwaway support dir so transcription runs against the fake
+#                      sherpa server (default: ~/Library/Application Support/MeetingsTracker/models when present)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,6 +43,15 @@ cleanup() {
   if [[ "${MT_SMOKE_KEEP:-0}" == "1" ]]; then log "kept $SUPPORT"; else rm -rf "$SUPPORT"; fi
 }
 trap cleanup EXIT
+
+# Without models the app records without transcription; link the installed set in when there is one.
+MODELS="${MT_SMOKE_MODELS:-$HOME/Library/Application Support/MeetingsTracker/models}"
+if [[ -d "$MODELS" ]]; then
+  ln -s "$MODELS" "$SUPPORT/models"
+  log "models:   $MODELS"
+else
+  log "models:   none (transcription will be skipped)"
+fi
 
 log "app:      $EXE"
 log "support:  $SUPPORT"

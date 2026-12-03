@@ -3,7 +3,10 @@
 #   1. imports sherpa-onnx binaries + models from the OpenWhispr fork
 #   2. compiles the Swift helpers
 #   3. builds the meetings-mcp sidecar (release)
-#   4. installs JS deps and builds the signed .app (ad-hoc unless MT_SIGN_IDENTITY is set)
+#   4. installs JS deps and builds the .app, then signs the app and every sidecar with one identity:
+#      MT_SIGN_IDENTITY if set, else "Meetings Tracker Local Signing" when the login keychain has it
+#      (scripts/make-signing-identity.sh creates it once), else ad hoc. Ad hoc gives every build a new identity and
+#      macOS forgets the Microphone / Screen Recording / Accessibility grants each time; a stable identity keeps them.
 #   5. optionally installs to /Applications (MT_INSTALL=1)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,6 +15,20 @@ cd "$ROOT"
 TRIPLE="aarch64-apple-darwin"
 BIN="$ROOT/apps/desktop/binaries"
 step() { printf '\n\033[1m[build-mac] %s\033[0m\n' "$*"; }
+
+step "signing identity"
+LOCAL_SIGN_ID="Meetings Tracker Local Signing"
+if [[ -n "${MT_SIGN_IDENTITY:-}" ]]; then
+  SIGN_ID="$MT_SIGN_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$LOCAL_SIGN_ID\""; then
+  SIGN_ID="$LOCAL_SIGN_ID"
+else
+  SIGN_ID="-"
+  printf '\033[1;33m[build-mac] WARNING: no code-signing identity; signing ad hoc. macOS will drop the Microphone,\n'
+  printf '[build-mac]          Screen Recording and Accessibility grants on every rebuild. Run\n'
+  printf '[build-mac]          scripts/make-signing-identity.sh once to fix that.\033[0m\n'
+fi
+echo "[build-mac] signing identity: $SIGN_ID"
 
 step "toolchain"
 command -v cargo >/dev/null || { echo "Rust not found: install from https://rustup.rs" >&2; exit 1; }
@@ -28,20 +45,31 @@ step "native helpers"
 step "meetings-mcp sidecar"
 cargo build --release -p mt-mcp --bin meetings-mcp
 cp "$ROOT/target/release/meetings-mcp" "$BIN/meetings-mcp-$TRIPLE"
-codesign --force --sign - "$BIN/meetings-mcp-$TRIPLE" >/dev/null 2>&1 || true
+codesign --force --sign "$SIGN_ID" "$BIN/meetings-mcp-$TRIPLE" >/dev/null 2>&1 || true
 
 step "frontend deps"
 (cd "$ROOT/apps/desktop" && npm ci --no-audit --no-fund)
 
 step "app bundle"
-if [[ -n "${MT_SIGN_IDENTITY:-}" ]]; then export APPLE_SIGNING_IDENTITY="$MT_SIGN_IDENTITY"; fi
 (cd "$ROOT/apps/desktop" && npx tauri build --target "$TRIPLE" --bundles app)
 APP="$ROOT/target/$TRIPLE/release/bundle/macos/Meetings Tracker.app"
 [[ -d "$APP" ]] || APP="$(find "$ROOT/target" -path '*bundle/macos/Meetings Tracker.app' -maxdepth 6 | head -1)"
 [[ -d "$APP" ]] || { echo "[build-mac] bundle not found" >&2; exit 1; }
-if [[ -z "${MT_SIGN_IDENTITY:-}" ]]; then
-  codesign --force --deep --sign - --entitlements "$ROOT/apps/desktop/src-tauri/entitlements.plist" --options runtime "$APP"
-fi
+
+step "sign ($SIGN_ID)"
+ENT="$ROOT/apps/desktop/src-tauri/entitlements.plist"
+# Sidecars and dylibs first (nested code must be signed before the bundle that contains it), then the bundle itself.
+# Everything carries the same identity, entitlements and hardened runtime so TCC sees one app across rebuilds.
+MAIN_EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+while IFS= read -r -d '' f; do
+  [[ "$(basename "$f")" == "$MAIN_EXE" ]] && continue
+  file -b "$f" | grep -q 'Mach-O' || continue
+  codesign --force --sign "$SIGN_ID" --entitlements "$ENT" --options runtime --timestamp=none "$f"
+done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0 2>/dev/null)
+# --deep on the bundle also seals the non-code files that sit in Contents/MacOS (teams-adapter.json, log.txt), which
+# a strict verify otherwise reports as unsigned subcomponents.
+codesign --force --deep --sign "$SIGN_ID" --entitlements "$ENT" --options runtime --timestamp=none "$APP"
+codesign --verify --deep --strict "$APP"
 echo "[build-mac] built: $APP"
 
 if [[ "${MT_INSTALL:-0}" == "1" ]]; then

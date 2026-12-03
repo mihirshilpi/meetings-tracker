@@ -7,3 +7,4 @@ node_modules
 /native/bin
 .DS_Store
 *.log
+/apps/desktop/binaries

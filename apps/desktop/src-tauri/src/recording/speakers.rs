@@ -229,8 +229,8 @@ mod tests {
             keys.push(l.speaker_key);
         }
         assert!(keys.windows(2).all(|w| w[0] == w[1]));
-        // A 3 s gap starts a new run.
-        let mut l = line(Source::System, 10, 49_000 + 3_000, 1_000);
+        // A gap of UNRESOLVED_RUN_GAP_MS starts a new run.
+        let mut l = line(Source::System, 10, 49_000 + UNRESOLVED_RUN_GAP_MS, 1_000);
         r.resolve(&mut l, &mut t);
         assert_ne!(l.speaker_key, keys[0]);
         // An AX-resolved segment breaks the run too.

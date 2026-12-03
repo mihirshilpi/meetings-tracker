@@ -317,6 +317,7 @@ fn observer_proto() -> MeetingObserverProtocol {
         self_pid: std::process::id(),
         ax: true,
         adapter_path: None,
+        diagnostics_dir: None,
     }
 }
 

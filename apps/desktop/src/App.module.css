@@ -48,7 +48,7 @@
 .window > .sidebarToggle {  /* beats the button primitive's position: relative */
   position: absolute;
   top: calc(var(--titlebar-center) - 12px);
-  left: 84px;
+  left: var(--titlebar-toggle-left);
   z-index: 5;
   color: var(--label-secondary);
   -webkit-app-region: no-drag;

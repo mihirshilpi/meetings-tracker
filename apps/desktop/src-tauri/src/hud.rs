@@ -13,7 +13,7 @@ use mt_core::ipc::{HudAction, HudShowEvent, HudVariant};
 /// How much later than the page the Rust fallback timer fires.
 pub const HUD_FALLBACK_SLACK_MS: u64 = 5_000;
 /// `hud://hide` is emitted first; the panel is ordered out this much later (exit animation).
-pub const HUD_ORDER_OUT_DELAY_MS: u64 = 200;
+pub const HUD_ORDER_OUT_DELAY_MS: u64 = 300;
 
 /// The command a `hud_action` dispatches to (1.5.5 table).
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +61,7 @@ pub fn dispatch(variant: HudVariant, action: HudAction) -> HudDispatch {
     }
 }
 
-/// Auto-dismiss per variant (4.8): A 20 s, A′ none, B 4 s, C 8 s, D none, E 20 s.
+/// Auto-dismiss per variant (4.8): A 20 s, A′ none, B 4 s, C 8 s, D 15 s, E 20 s.
 pub fn auto_dismiss_ms(variant: HudVariant) -> Option<u64> {
     use crate::consts::*;
     match variant {
@@ -74,6 +74,27 @@ pub fn auto_dismiss_ms(variant: HudVariant) -> Option<u64> {
         // The grace panel stays until the grace ends or the user acts.
         HudVariant::Grace => None,
     }
+}
+
+/// Problems that interrupt with a panel: the ones that are losing part of the recording right now and that
+/// the user can do something about. The rest (no snapshots, no speaker names, speaker separation failed, model
+/// missing) cost nothing that can be fixed mid-call; they show in the menu bar and in the meeting, not on top
+/// of the call.
+pub fn problem_interrupts(code: mt_core::ipc::ProblemCode) -> bool {
+    use mt_core::ipc::ProblemCode as C;
+    match code {
+        C::ScreenRevoked | C::MicRevoked | C::AudioTap | C::DiskLow | C::DiskFull => true,
+        C::FramesSidecar | C::ModelMissing | C::DiarizationFailed | C::AxAdapter => false,
+    }
+}
+
+/// A recording this short is a false start (a click that raced the automatic start, a call that never
+/// connected). It is kept, but not announced.
+pub const SAVED_PANEL_MIN_MS: u64 = 5_000;
+
+/// Whether a finished meeting gets the "saved" panel.
+pub fn announce_saved(duration_ms: u64, disk_full: bool, already_on_screen: bool) -> bool {
+    disk_full || (!already_on_screen && duration_ms >= SAVED_PANEL_MIN_MS)
 }
 
 /// Priority rank (higher wins): D > E > A′ > A > C > B.
@@ -267,7 +288,7 @@ mod desktop {
 
     use super::*;
     #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-    use crate::consts::{HUD_HEIGHT, HUD_MARGIN, HUD_WIDTH};
+    use crate::consts::{HUD_HEIGHT, HUD_WIDTH};
     use crate::events::{self, WINDOW_HUD};
     use crate::platform_api::Rect;
 
@@ -280,6 +301,22 @@ mod desktop {
                 is_floating_panel: true
             }
         })
+    }
+
+    /// Animates the panel's opacity with AppKit's implicit window animation (about 0.2 s).
+    #[cfg(target_os = "macos")]
+    fn fade_panel(panel: &objc2_app_kit::NSPanel, alpha: f64) {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        // SAFETY: main thread; `animator` returns a proxy for the same window that accepts its setters.
+        unsafe {
+            let animator: *mut AnyObject = msg_send![panel, animator];
+            if animator.is_null() {
+                let _: () = msg_send![panel, setAlphaValue: alpha];
+            } else {
+                let _: () = msg_send![animator, setAlphaValue: alpha];
+            }
+        }
     }
 
     impl HudController {
@@ -466,7 +503,15 @@ mod desktop {
                 if let Err(e) = app.run_on_main_thread(move || {
                     use tauri_nspanel::ManagerExt;
                     match handle.get_webview_panel(WINDOW_HUD) {
-                        Ok(panel) => panel.order_front_regardless(),
+                        Ok(panel) => {
+                            // Fade the window itself: its blurred background is a native view, so a fade
+                            // done by the page alone leaves an empty box popping in and out around it.
+                            if !panel.is_visible() {
+                                panel.set_alpha_value(0.0);
+                            }
+                            panel.order_front_regardless();
+                            fade_panel(panel.as_panel(), 1.0);
+                        }
                         Err(e) => tracing::warn!(error = ?e, "hud: panel missing"),
                     }
                 }) {
@@ -482,6 +527,16 @@ mod desktop {
         }
 
         fn order_out_later(&self, app: &AppHandle) {
+            #[cfg(target_os = "macos")]
+            {
+                let main = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    use tauri_nspanel::ManagerExt;
+                    if let Ok(panel) = main.get_webview_panel(WINDOW_HUD) {
+                        fade_panel(panel.as_panel(), 0.0);
+                    }
+                });
+            }
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(HUD_ORDER_OUT_DELAY_MS)).await;
@@ -607,12 +662,48 @@ mod tests {
     }
 
     #[test]
+    fn only_problems_that_lose_the_recording_interrupt() {
+        use mt_core::ipc::ProblemCode as C;
+        for c in [
+            C::ScreenRevoked,
+            C::MicRevoked,
+            C::AudioTap,
+            C::DiskLow,
+            C::DiskFull,
+        ] {
+            assert!(problem_interrupts(c), "{c:?}");
+        }
+        for c in [
+            C::FramesSidecar,
+            C::ModelMissing,
+            C::DiarizationFailed,
+            C::AxAdapter,
+        ] {
+            assert!(!problem_interrupts(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn false_starts_are_not_announced() {
+        assert!(!announce_saved(1_000, false, false));
+        assert!(announce_saved(60_000, false, false));
+        assert!(
+            !announce_saved(60_000, false, true),
+            "the meeting is already on screen"
+        );
+        assert!(
+            announce_saved(1_000, true, true),
+            "a disk-full stop is always announced"
+        );
+    }
+
+    #[test]
     fn auto_dismiss_values() {
         assert_eq!(auto_dismiss_ms(V::Detected), Some(20_000));
         assert_eq!(auto_dismiss_ms(V::Blocked), None);
         assert_eq!(auto_dismiss_ms(V::Recording), Some(4_000));
         assert_eq!(auto_dismiss_ms(V::Saved), Some(8_000));
-        assert_eq!(auto_dismiss_ms(V::Problem), None);
+        assert_eq!(auto_dismiss_ms(V::Problem), Some(15_000));
         assert_eq!(auto_dismiss_ms(V::NewCall), Some(20_000));
     }
 

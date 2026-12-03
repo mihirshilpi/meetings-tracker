@@ -122,6 +122,8 @@ final class KeyframeRecorder: @unchecked Sendable {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let teamsWindows = content.windows.filter { window in
             guard let bundleId = window.owningApplication?.bundleIdentifier else { return false }
+            // "Sharing Indicator" is the big frame Teams draws around what you share, not the meeting.
+            if window.title == "Sharing Indicator" { return false }
             return config.bundleIds.contains(bundleId) && window.isOnScreen && window.windowLayer == 0
         }
         let excluded = content.applications.filter { config.excludeBundleIds.contains($0.bundleIdentifier) }
@@ -331,7 +333,33 @@ func parseConfig() -> Config {
     return config
 }
 
+// A command-line process has no window-server connection until something asks
+// for one. ScreenCaptureKit assumes it exists: SCContentFilter(desktopIndependentWindow:)
+// calls SLSGetDisplaysWithRect, which aborts with "Assertion failed: (did_initialize),
+// function CGS_REQUIRE_INIT" when it does not. That killed this helper in every
+// meeting where the Teams window (not a display) was the capture target. Asking
+// for the main display on the main thread first makes the connection.
+func connectToWindowServer() {
+    _ = CGMainDisplayID()
+}
+
+/// `--selftest`: exercises the same CoreGraphics call ScreenCaptureKit makes for a
+/// window filter, off the main thread and without needing Screen Recording.
+/// Exits 0 when it returns; the process aborts (SIGABRT) if the connection is missing.
+func runSelfTest() -> Never {
+    DispatchQueue.global().async {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 8)
+        var count: UInt32 = 0
+        let error = CGGetDisplaysWithRect(CGRect(x: 0, y: 0, width: 64, height: 64), 8, &ids, &count)
+        emit(event: ["type": "selftest", "ok": true, "cgError": Int(error.rawValue), "displays": Int(count)])
+        exit(0)
+    }
+    dispatchMain()
+}
+
 if #available(macOS 14.0, *) {
+    connectToWindowServer()
+    if CommandLine.arguments.contains("--selftest") { runSelfTest() }
     let recorder = KeyframeRecorder(config: parseConfig())
     var signalSources: [DispatchSourceSignal] = []
 

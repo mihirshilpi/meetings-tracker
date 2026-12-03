@@ -3,10 +3,11 @@
  * 2 s while visible and on window focus. "Granted ✓" or "Off" — never
  * "Denied" (UI-SPEC §0, §2.9).
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Button, GroupedList, IconTile, Row, type TileTint } from "../../../components/primitives";
 import type { IconName } from "../../../icons";
-import { openPrivacyPane, relaunch, type PermissionKind } from "../../../ipc";
+import { relaunch, type PermissionKind } from "../../../ipc";
+import { allowPermission, hasAskedPermission } from "../../../lib/permissions";
 import { useAppActions, useAppStore } from "../../../state";
 import { FootnoteAction } from "../controls";
 
@@ -19,6 +20,13 @@ const rows: readonly { kind: PermissionKind; label: string; consequence: string;
 export function PermissionsPane() {
   const permissions = useAppStore((s) => s.permissions);
   const actions = useAppActions();
+  // Re-render after an "Allow…" so the button reads "Open System Settings" from then on.
+  const [, setAsked] = useState(0);
+  const allow = async (kind: PermissionKind) => {
+    await allowPermission(kind);
+    setAsked((n) => n + 1);
+    void actions.refreshPermissions();
+  };
 
   useEffect(() => {
     void actions.refreshPermissions();
@@ -61,7 +69,7 @@ export function PermissionsPane() {
               ) : (
                 <>
                   <Badge kind="off">Off</Badge>
-                  <Button onClick={() => void openPrivacyPane(r.kind)}>Open System Settings</Button>
+                  <Button onClick={() => void allow(r.kind)}>{hasAskedPermission(r.kind) ? "Open System Settings" : "Allow…"}</Button>
                 </>
               )
             }

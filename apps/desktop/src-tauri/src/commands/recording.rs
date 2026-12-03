@@ -67,14 +67,21 @@ pub async fn subscribe_levels(state: State<'_, AppState>) -> CmdResult<()> {
 
 #[tauri::command]
 pub async fn unsubscribe_levels(state: State<'_, AppState>) -> CmdResult<()> {
-    let prev = state
-        .levels_subscribers
-        .fetch_update(
+    // Saturating decrement by hand: `fetch_update` is deprecated on current stable and its replacement
+    // `try_update` is newer than our MSRV.
+    let counter = &state.levels_subscribers;
+    let mut prev = counter.load(std::sync::atomic::Ordering::SeqCst);
+    loop {
+        match counter.compare_exchange(
+            prev,
+            prev.saturating_sub(1),
             std::sync::atomic::Ordering::SeqCst,
             std::sync::atomic::Ordering::SeqCst,
-            |n| Some(n.saturating_sub(1)),
-        )
-        .unwrap_or(0);
+        ) {
+            Ok(_) => break,
+            Err(now) => prev = now,
+        }
+    }
     state
         .recording
         .set_levels_subscribers(prev.saturating_sub(1));

@@ -496,7 +496,7 @@ export function createMockBackend(): Backend {
       case "open_privacy_pane":
       case "request_permission":
       case "show_main_window":
-        if (command === "request_permission") controls.setPermission("microphone", true);
+        if (command === "request_permission") controls.setPermission((args as CommandArgs<"request_permission">).kind, true);
         if (command === "show_main_window") {
           const { meeting_id } = args as CommandArgs<"show_main_window">;
           if (meeting_id) bus.emit("ui://open_meeting", { meeting_id });

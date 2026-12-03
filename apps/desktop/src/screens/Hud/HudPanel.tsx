@@ -23,7 +23,7 @@ export interface HudPanelProps {
 const fadeIn = motionVariants.fade;
 
 function LeadingIcon({ icon }: { icon: HudIcon }) {
-  if (icon.kind === "app") return <AppIcon className={styles.appIcon} size={32} />;
+  if (icon.kind === "app") return <AppIcon className={styles.appIcon} size={36} />;
   return (
     <span className={[styles.symbol, icon.tone === "orange" ? styles.orange : styles.green].join(" ")}>
       <Icon name={icon.name} size={20} />
@@ -32,7 +32,8 @@ function LeadingIcon({ icon }: { icon: HudIcon }) {
 }
 
 /**
- * The 360×76 panel (UI-SPEC §2.7). Content crossfades between variants with
+ * The 360×76 panel, drawn like a system notification banner: it follows light and dark, the title is
+ * the headline and one or two quiet lines sit under it. Content crossfades between variants with
  * `AnimatePresence mode="wait"`; the panel itself never changes size.
  */
 export function HudPanel({ content, contentKey, busy, forceHover = false, onAction, onHoverChange }: HudPanelProps) {
@@ -94,7 +95,6 @@ export function HudPanel({ content, contentKey, busy, forceHover = false, onActi
                   {inlineAction ? (
                     <Button
                       kind="plain"
-                      onDark
                       className={styles.floatButton}
                       disabled={busy}
                       onClick={() => onAction(inlineAction.action)}
@@ -118,9 +118,8 @@ export function HudPanel({ content, contentKey, busy, forceHover = false, onActi
               {stackedAction ? (
                 <Button
                   kind={stackedAction.style}
-                  size="large"
-                  onDark
                   className={styles.pushButton}
+                  data-accent={stackedAction.style === "default"}
                   disabled={busy}
                   onClick={() => onAction(stackedAction.action)}
                 >
@@ -130,7 +129,6 @@ export function HudPanel({ content, contentKey, busy, forceHover = false, onActi
               {content.secondary ? (
                 <Button
                   kind="plain"
-                  onDark
                   className={styles.plainButton}
                   disabled={busy}
                   onClick={() => onAction(content.secondary?.action ?? "secondary")}

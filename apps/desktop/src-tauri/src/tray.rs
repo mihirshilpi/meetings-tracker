@@ -49,6 +49,20 @@ pub const STATUS_LINE_CHARS: usize = 40;
 /// Recent meetings listed in the menu.
 pub const RECENT_COUNT: usize = 5;
 
+/// A menu click this soon after recording started was aimed at the item the menu showed before ("Record Now").
+pub const START_RACE_WINDOW_MS: i64 = 2_000;
+
+/// Whether a click on the primary item arrived within [`START_RACE_WINDOW_MS`] of the recording starting.
+pub fn click_raced_recording_start(
+    started_at: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    started_at.is_some_and(|t| {
+        let ms = (now - t).num_milliseconds();
+        (0..START_RACE_WINDOW_MS).contains(&ms)
+    })
+}
+
 /// `mm:ss` (or `h:mm:ss`) title while recording.
 pub fn format_title(elapsed_ms: u64) -> String {
     mt_core::time::format_mm_ss(elapsed_ms)
@@ -146,6 +160,65 @@ pub enum MenuEntry {
     },
     /// Hairline.
     Separator,
+}
+
+/// How to get the native menu from showing `old` to showing `new`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuUpdate {
+    /// Nothing changed.
+    None,
+    /// Same items in the same order: change these in place, `(index, text, enabled)`.
+    Patch(Vec<(usize, String, bool)>),
+    /// Items were added, removed or reordered: build a new menu.
+    Rebuild,
+}
+
+/// While recording, the timer, the last transcript lines and the snapshot count change every second. Replacing the
+/// whole menu for that closes or redraws a menu the user has open (the "glitching" dropdown); changing the text
+/// of the existing items does not. Only a different set of items needs a new menu.
+pub fn menu_update(old: Option<&[MenuEntry]>, new: &[MenuEntry]) -> MenuUpdate {
+    let Some(old) = old else {
+        return MenuUpdate::Rebuild;
+    };
+    if old.len() != new.len() {
+        return MenuUpdate::Rebuild;
+    }
+    let mut patch = Vec::new();
+    for (i, (a, b)) in old.iter().zip(new).enumerate() {
+        match (a, b) {
+            (MenuEntry::Separator, MenuEntry::Separator) => {}
+            (
+                MenuEntry::Item {
+                    id: ia,
+                    text: ta,
+                    enabled: ea,
+                },
+                MenuEntry::Item {
+                    id: ib,
+                    text: tb,
+                    enabled: eb,
+                },
+            ) if ia == ib => {
+                if ta != tb || ea != eb {
+                    patch.push((i, tb.clone(), *eb));
+                }
+            }
+            _ => return MenuUpdate::Rebuild,
+        }
+    }
+    if patch.is_empty() {
+        MenuUpdate::None
+    } else {
+        MenuUpdate::Patch(patch)
+    }
+}
+
+/// The label the native item shows: "Label    ⌃⌥⌘R" when the model text carries an accelerator after a tab.
+pub fn native_label(text: &str) -> String {
+    match text.split_once('\t') {
+        Some((label, accel)) => format!("{label}    {accel}"),
+        None => text.to_owned(),
+    }
 }
 
 fn item(id: impl Into<String>, text: impl Into<String>, enabled: bool) -> MenuEntry {
@@ -346,6 +419,9 @@ pub struct TrayController {
     state: parking_lot::Mutex<TrayIconState>,
     #[cfg(feature = "desktop")]
     last_menu: parking_lot::Mutex<Option<Vec<MenuEntry>>>,
+    /// Native items of the menu currently installed, parallel to `last_menu`.
+    #[cfg(feature = "desktop")]
+    menu_items: parking_lot::Mutex<Vec<Option<tauri::menu::MenuItem<tauri::Wry>>>>,
     #[cfg(feature = "desktop")]
     last_title: parking_lot::Mutex<Option<String>>,
 }
@@ -357,6 +433,8 @@ impl TrayController {
             state: parking_lot::Mutex::new(TrayIconState::Idle),
             #[cfg(feature = "desktop")]
             last_menu: parking_lot::Mutex::new(None),
+            #[cfg(feature = "desktop")]
+            menu_items: parking_lot::Mutex::new(Vec::new()),
             #[cfg(feature = "desktop")]
             last_title: parking_lot::Mutex::new(None),
         }
@@ -401,32 +479,76 @@ mod desktop {
         app.default_window_icon().map(|i| i.clone().to_owned())
     }
 
-    fn build_menu(app: &AppHandle, model: &[MenuEntry]) -> tauri::Result<Menu<tauri::Wry>> {
+    /// The menu plus a handle per model entry (`None` for separators), so items can be changed in place later.
+    type BuiltMenu = (Menu<tauri::Wry>, Vec<Option<MenuItem<tauri::Wry>>>);
+
+    fn build_menu(app: &AppHandle, model: &[MenuEntry]) -> tauri::Result<BuiltMenu> {
         let menu = Menu::new(app)?;
+        let mut handles = Vec::with_capacity(model.len());
         for entry in model {
             match entry {
-                MenuEntry::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
+                MenuEntry::Separator => {
+                    menu.append(&PredefinedMenuItem::separator(app)?)?;
+                    handles.push(None);
+                }
                 MenuEntry::Item { id, text, enabled } => {
-                    let (label, accel) = match text.split_once('\t') {
-                        Some((l, a)) => (l.to_owned(), Some(a.to_owned())),
-                        None => (text.clone(), None),
-                    };
                     // The accelerator is shown as part of the label; global shortcuts are registered separately.
-                    let label = match accel {
-                        Some(a) => format!("{label}    {a}"),
-                        None => label,
-                    };
-                    menu.append(&MenuItem::with_id(
+                    let native = MenuItem::with_id(
                         app,
                         id.as_str(),
-                        label,
+                        native_label(text),
                         *enabled,
                         None::<&str>,
-                    )?)?
+                    )?;
+                    menu.append(&native)?;
+                    handles.push(Some(native));
                 }
             }
         }
-        Ok(menu)
+        Ok((menu, handles))
+    }
+
+    /// The menu bar timer changes every second. With the default font a "1" is narrower than a "0", so the
+    /// item changes width, its neighbours shift and an open menu moves with it. Fixed-width digits stop that.
+    fn steady_title_digits(app: &AppHandle) {
+        #[cfg(target_os = "macos")]
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            let done = tray.with_inner_tray_icon(|inner| {
+                use objc2::runtime::AnyObject;
+                use objc2::{class, msg_send};
+                let Some(item) = inner.ns_status_item() else {
+                    return;
+                };
+                // SAFETY: runs on the main thread (with_inner_tray_icon); plain AppKit getters and setters
+                // on objects kept alive by the status item.
+                unsafe {
+                    let button: *mut AnyObject = msg_send![&*item, button];
+                    if button.is_null() {
+                        return;
+                    }
+                    let current: *mut AnyObject = msg_send![button, font];
+                    let size: f64 = if current.is_null() {
+                        0.0
+                    } else {
+                        msg_send![current, pointSize]
+                    };
+                    // NSFontWeightRegular is 0.
+                    let font: *mut AnyObject = msg_send![
+                        class!(NSFont),
+                        monospacedDigitSystemFontOfSize: size,
+                        weight: 0.0f64
+                    ];
+                    if !font.is_null() {
+                        let _: () = msg_send![button, setFont: font];
+                    }
+                }
+            });
+            if let Err(e) = done {
+                tracing::debug!(error = %e, "tray: could not set the title font");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
     }
 
     impl TrayController {
@@ -446,13 +568,15 @@ mod desktop {
                 shortcut_label: shortcut_label(mt_core::settings::DEFAULT_RECORD_SHORTCUT),
                 recent: Vec::new(),
             });
-            let menu =
+            let (menu, handles) =
                 build_menu(app, &model).map_err(|e| crate::Error::Internal(e.to_string()))?;
+            *self.menu_items.lock() = handles;
             builder
                 .menu(&menu)
                 .build(app)
                 .map_err(|e| crate::Error::Internal(format!("tray: {e}")))?;
             *self.last_menu.lock() = Some(model);
+            steady_title_digits(app);
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 let mut tick =
@@ -529,12 +653,32 @@ mod desktop {
                 let ctx = state.tray_context(&snap, problem.as_ref(), detected.as_ref(), &settings);
                 let model = menu_model(&ctx);
                 let mut last_menu = self.last_menu.lock();
-                if last_menu.as_ref() != Some(&model) {
+                let mut items = self.menu_items.lock();
+                let mut update = menu_update(last_menu.as_deref(), &model);
+                if let MenuUpdate::Patch(changes) = &update {
+                    // In place: an open menu keeps its position and highlight.
+                    let ok = changes.iter().all(|(i, text, enabled)| {
+                        items
+                            .get(*i)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|native| {
+                                native.set_text(native_label(text)).is_ok()
+                                    && native.set_enabled(*enabled).is_ok()
+                            })
+                    });
+                    if ok {
+                        *last_menu = Some(model.clone());
+                    } else {
+                        update = MenuUpdate::Rebuild;
+                    }
+                }
+                if update == MenuUpdate::Rebuild {
                     match build_menu(app, &model) {
-                        Ok(menu) => {
+                        Ok((menu, handles)) => {
                             if let Err(e) = tray.set_menu(Some(menu)) {
                                 tracing::warn!(error = %e, "tray: set_menu failed");
                             }
+                            *items = handles;
                             *last_menu = Some(model);
                         }
                         Err(e) => tracing::warn!(error = %e, "tray: menu build failed"),
@@ -657,6 +801,66 @@ mod tests {
         );
         assert!(texts(&m)[2].starts_with("Record Now"));
         assert!(matches!(&m[0], MenuEntry::Item { enabled: false, .. }));
+    }
+
+    #[test]
+    fn a_ticking_recording_menu_is_patched_not_rebuilt() {
+        let rec = |elapsed_ms: u64, lines: Vec<(String, String)>| {
+            menu_model(&TrayContext {
+                status: TrayStatus::Recording {
+                    app_label: "Teams",
+                    elapsed_ms,
+                    grace_left_ms: None,
+                    last_lines: lines,
+                    speaking: None,
+                    names_available: true,
+                    snapshots: Some((4, Some(12_000))),
+                },
+                shortcut_label: "⌃⌥⌘R".into(),
+                recent: vec![],
+            })
+        };
+        let line = |t: &str| ("Me".to_owned(), t.to_owned());
+        let a = rec(61_000, vec![line("one"), line("two")]);
+        let b = rec(62_000, vec![line("two"), line("three")]);
+        assert_eq!(menu_update(None, &a), MenuUpdate::Rebuild, "first build");
+        assert_eq!(menu_update(Some(&a), &a), MenuUpdate::None);
+        // One second later: timer and transcript lines differ, the items are the same.
+        match menu_update(Some(&a), &b) {
+            MenuUpdate::Patch(changes) => {
+                assert!(changes.iter().any(|(_, text, _)| text.contains("01:02")));
+                assert!(changes.len() >= 2);
+            }
+            other => panic!("expected an in-place patch, got {other:?}"),
+        }
+        // A different set of rows (first transcript line appears) needs a new menu.
+        let c = rec(63_000, vec![]);
+        assert_eq!(menu_update(Some(&b), &c), MenuUpdate::Rebuild);
+        assert_eq!(
+            native_label("Stop Recording\t⌃⌥⌘R"),
+            "Stop Recording    ⌃⌥⌘R"
+        );
+    }
+
+    #[test]
+    fn a_click_right_after_an_automatic_start_is_not_a_stop() {
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-11-17T17:31:15.512Z")
+            .expect("time")
+            .with_timezone(&chrono::Utc);
+        // The real sequence: recording started .512, tray click .640.
+        assert!(click_raced_recording_start(
+            Some(t0),
+            t0 + chrono::Duration::milliseconds(128)
+        ));
+        assert!(!click_raced_recording_start(
+            Some(t0),
+            t0 + chrono::Duration::milliseconds(2_000)
+        ));
+        assert!(!click_raced_recording_start(
+            Some(t0),
+            t0 - chrono::Duration::milliseconds(5)
+        ));
+        assert!(!click_raced_recording_start(None, t0));
     }
 
     #[test]

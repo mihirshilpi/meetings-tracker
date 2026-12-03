@@ -308,7 +308,7 @@ export interface Commands {
   reveal_path: { args: { path: string }; result: void };
   save_frame: { args: { id: string; index: number }; result: string };
   set_settings: { args: PartialOf<Settings>; result: void };
-  request_permission: { args: { kind: "microphone" }; result: void };
+  request_permission: { args: { kind: PermissionKind }; result: void };
   open_privacy_pane: { args: { kind: PermissionKind }; result: void };
   relaunch: { args: void; result: void };
   link_external_models: { args: void; result: void };
@@ -466,6 +466,7 @@ export interface Events {
   "system://appearance": Appearance;
   "ui://open_meeting": OpenMeetingEvent;
   "ui://focus_search": void;
+  "ui://toggle_sidebar": void;
   "hud://show": HudShowEvent;
   "hud://hide": void;
   "test://done": { segments: Segment[] };

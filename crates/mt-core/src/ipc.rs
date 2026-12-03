@@ -349,6 +349,7 @@ pub const EVENT_STORAGE_CHANGED: &str = "storage://changed";
 pub const EVENT_SYSTEM_APPEARANCE: &str = "system://appearance";
 pub const EVENT_UI_OPEN_MEETING: &str = "ui://open_meeting";
 pub const EVENT_UI_FOCUS_SEARCH: &str = "ui://focus_search";
+pub const EVENT_UI_TOGGLE_SIDEBAR: &str = "ui://toggle_sidebar";
 pub const EVENT_HUD_SHOW: &str = "hud://show";
 pub const EVENT_HUD_HIDE: &str = "hud://hide";
 pub const EVENT_TEST_DONE: &str = "test://done";

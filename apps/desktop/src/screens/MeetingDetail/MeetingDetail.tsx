@@ -13,6 +13,7 @@ import * as ipc from "../../ipc";
 import type { ExportKind, Frame, OpenMeetingEvent, Problem, Speaker } from "../../ipc";
 import { formatDuration, formatTimer } from "../../lib/format";
 import { openSettingsWindow } from "../../lib/window";
+import { allowPermission } from "../../lib/permissions";
 import { fade, useMotionTransition } from "../../motion";
 import { selectTopProblem, useAppActions, useAppStore, useElapsedMs, useMeetingStore } from "../../state";
 import { Banner, type BannerSpec } from "./Banner";
@@ -60,7 +61,7 @@ function runProblemAction(problem: Problem, meetingId: string | null, rerun: (id
   const [name, arg] = cmd.split(":");
   switch (name) {
     case "open_privacy_pane":
-      void ipc.openPrivacyPane((arg as ipc.PermissionKind) ?? "screen");
+      void allowPermission((arg as ipc.PermissionKind) ?? "screen");
       break;
     case "open_logs":
       void ipc.openLogs();
@@ -359,7 +360,7 @@ export function MeetingDetail() {
       return {
         key: "ax-nudge",
         text: "Want names instead of Speaker 1, 2? Allow Accessibility to read them from Teams.",
-        action: { label: "Allow", onClick: () => void ipc.openPrivacyPane("accessibility") },
+        action: { label: "Allow", onClick: () => void allowPermission("accessibility") },
         secondary: { label: "Not now", onClick: () => void appActions.updateSettings({ accessibility_nudge_dismissed: true }) },
       };
     }
@@ -476,8 +477,8 @@ export function MeetingDetail() {
               {!recording.canRecord ? (
                 <span className={styles.footnote}>
                   Screen Recording is off
-                  <Button kind="plain" onClick={() => void ipc.openPrivacyPane("screen")}>
-                    Open System Settings
+                  <Button kind="plain" onClick={() => void allowPermission("screen")}>
+                    Allow
                   </Button>
                 </span>
               ) : null}

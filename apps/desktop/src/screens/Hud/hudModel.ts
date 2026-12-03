@@ -107,22 +107,28 @@ export function graceState(endsAt: string, meeting: MeetingSummary | null): HudS
   return { ...empty, kind: "grace", meeting, graceEndsAt: endsAt, autoDismissMs: null, nonce: nextNonce() };
 }
 
-/** “Q4 planning”, or "Microsoft Teams" while no AX title is readable (UI-SPEC §2.7 A). */
-export function callName(call: DetectedCall | null): string {
+/** The call's own title when Teams exposes one; null otherwise. The title is the headline, as in a system notification. */
+export function callTitle(call: DetectedCall | null): string | null {
   const t = call?.title?.trim();
-  return t ? `“${t}”` : "Microsoft Teams";
+  return t ? t : null;
 }
 
-function peopleSuffix(call: DetectedCall | null): string {
-  const n = call?.participant_count;
-  if (n === null || n === undefined) return "";
-  return ` · ${n} ${n === 1 ? "person" : "people"}`;
+function meetingTitle(meeting: MeetingSummary | null): string | null {
+  const t = meeting?.title?.trim();
+  return t ? t : null;
 }
+
+function people(call: DetectedCall | null): string | null {
+  const n = call?.participant_count;
+  if (n === null || n === undefined) return null;
+  return `${n} ${n === 1 ? "person" : "people"}`;
+}
+
+const joined = (parts: (string | null)[]): string => parts.filter((p): p is string => p !== null && p.length > 0).join(" · ");
 
 function savedMeta(meeting: MeetingSummary | null): string {
   if (!meeting) return "";
-  const parts = [formatDuration(meeting.duration_ms), snapshotsLine(meeting.frame_count), participantsLine(meeting.participants)];
-  return parts.filter((p) => p.length > 0).join(" · ");
+  return joined([formatDuration(meeting.duration_ms), snapshotsLine(meeting.frame_count), participantsLine(meeting.participants)]);
 }
 
 export function secondsLeft(iso: string, now: number): number {
@@ -141,15 +147,18 @@ const app: HudIcon = { kind: "app" };
 export function contentFor(state: HudState, now: number, liveStartedAt: string | null): HudContent {
   switch (state.kind) {
     case "detected": {
-      const title = state.call?.in_progress_at_launch ? "Teams call in progress" : "Teams call started";
+      const what = state.call?.in_progress_at_launch ? "Teams call in progress" : "Teams call started";
+      const name = callTitle(state.call);
+      const title = name ?? what;
+      const line = name ? joined([what, people(state.call)]) : (people(state.call) ?? "Not being recorded");
       return {
         icon: app,
         title,
-        lines: [`${callName(state.call)}${peopleSuffix(state.call)}`, "Mic, others' audio and snapshots"],
+        lines: [line],
         layout: "stacked",
         primary: { label: "Record", style: "default", action: "primary" },
-        secondary: { label: "Not now", action: "secondary" },
-        announce: `${title}. ${callName(state.call)}. Record, or not now.`,
+        secondary: { label: "Not Now", action: "secondary" },
+        announce: `${what}. ${name ?? ""} Record, or not now.`,
       };
     }
     case "blocked": {
@@ -165,42 +174,46 @@ export function contentFor(state: HudState, now: number, liveStartedAt: string |
       };
     }
     case "recording": {
-      const teams = state.call !== null;
-      const title = teams ? "Recording Teams call" : "Recording";
+      const name = callTitle(state.call) ?? meetingTitle(state.meeting);
+      const line = name ?? (state.call ? "Teams call" : "Microphone and system audio");
       return {
         icon: app,
-        title,
-        lines: [teams ? callName(state.call) : "Microphone, system audio and snapshots"],
+        title: "Recording",
+        lines: [line],
         layout: "stacked",
         primary: { label: "Stop", style: "standard", action: "primary" },
         secondary: null,
-        announce: `${title}.`,
+        announce: `Recording. ${line}.`,
       };
     }
     case "grace": {
       const left = state.graceEndsAt ? secondsLeft(state.graceEndsAt, now) : 0;
-      const body = left > 0 ? `Finishing the recording in ${left} s` : "Finishing the recording";
+      const body = left > 0 ? `Saving in ${left} s` : "Saving";
       return {
         icon: app,
-        title: "Teams call ended",
+        title: "Call ended",
         lines: [body],
         layout: "stacked",
         primary: { label: "Keep Recording", style: "standard", action: "primary" },
         secondary: null,
-        announce: `Teams call ended. ${body}.`,
+        announce: `Call ended. ${body}.`,
       };
     }
     case "saved": {
-      const title = state.partial ? "Saved what fit" : "Meeting saved";
+      const name = meetingTitle(state.meeting);
+      const saved = state.partial ? "Saved what fit" : "Saved";
       const meta = savedMeta(state.meeting);
+      // With a title: "Q4 planning" / "Saved · 48 min · 6 snapshots". Without: "Meeting saved" / "48 min · …".
+      const title = name ?? (state.partial ? "Saved what fit" : "Meeting saved");
+      const line = name ? joined([saved, meta]) : meta;
       return {
-        icon: check,
+        icon: app,
         title,
-        lines: meta ? [meta] : [],
+        lines: line ? [line] : [],
         layout: "stacked",
-        primary: { label: "Open", style: "default", action: "primary" },
+        primary: { label: "Open", style: "standard", action: "primary" },
         secondary: null,
-        announce: meta ? `${title}. ${meta}.` : `${title}.`,
+        announce: line ? `${title}. ${line}.` : `${title}.`,
       };
     }
     case "problem": {
@@ -231,16 +244,18 @@ export function contentFor(state: HudState, now: number, liveStartedAt: string |
     case "newCall": {
       const startedAt = state.meeting?.started_at ?? liveStartedAt;
       const elapsed = startedAt ? Math.max(0, now - new Date(startedAt).getTime()) : null;
-      const lines = [`${callName(state.call)} started`];
-      if (elapsed !== null) lines.push(`The current recording is ${formatTimer(elapsed)} long`);
+      const name = callTitle(state.call);
+      const lines = [name ? "Another Teams call started" : "Switch the recording to it?"];
+      if (elapsed !== null) lines.push(`Current recording is ${formatTimer(elapsed)} long`);
+      const title = name ?? "Another Teams call started";
       return {
         icon: app,
-        title: "New Teams call",
+        title,
         lines,
         layout: "stacked",
         primary: { label: "Switch", style: "default", action: "primary" },
-        secondary: { label: "Keep recording", action: "secondary" },
-        announce: `New Teams call. ${lines.join(". ")}. Switch, or keep recording.`,
+        secondary: { label: "Keep Recording", action: "secondary" },
+        announce: `Another Teams call started. ${name ?? ""} Switch, or keep recording.`,
       };
     }
   }

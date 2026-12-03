@@ -202,6 +202,8 @@ struct World {
 fn config() -> ControllerConfig {
     ControllerConfig {
         grace_ms: 300,
+        // The shipped value is 0 (stop at once); this run keeps a short grace so its event sequence is covered.
+        grace_call_ended_ms: 300,
         resume_window_ms: 3_000,
         heartbeat_ms: 200,
         engine_ready_timeout_ms: 30_000,
@@ -437,7 +439,16 @@ async fn speech_before_a_slow_engine_is_ready_is_transcribed() {
     clear_scripts();
     w.ctrl.wait_processing_idle().await;
 
-    let (lines, _) = read_transcript(&w.paths.meeting_dir(&id)).expect("transcript");
+    let (mut lines, _) = read_transcript(&w.paths.meeting_dir(&id)).expect("transcript");
+    // The fake mic and the fake Teams audio say the same sentences, so processing sets the mic copies aside as echo;
+    // they still count as transcribed.
+    if let Ok(echo) =
+        std::fs::read_to_string(w.paths.meeting_dir(&id).join("transcript.echo.jsonl"))
+    {
+        lines.extend(echo.lines().filter_map(|l| {
+            serde_json::from_str::<mt_core::store::transcript::TranscriptLine>(l).ok()
+        }));
+    }
     let first_mic = lines
         .iter()
         .filter(|l| l.source == ipc::Source::Mic)
@@ -786,6 +797,7 @@ async fn teams_call_end_to_end() {
             self_pid: std::process::id(),
             ax: true,
             adapter_path: None,
+            diagnostics_dir: None,
         },
     ));
     let w = world_with(
@@ -798,7 +810,13 @@ async fn teams_call_end_to_end() {
         },
     );
     let detection = Arc::new(DetectionService::new(
-        TeamsDetector::new(DetectorConfig::default()),
+        // The scripted call runs 20x fast but the detector's timers do not: with the shipped 1 s confirm the
+        // script's last lines, which the fakes keep emitting for real seconds after the hang-up, would fall
+        // after the end. 5 s keeps the script whole; the shipped value has its own detector test.
+        TeamsDetector::new(DetectorConfig {
+            call_end_confirm_ms: 5_000,
+            ..DetectorConfig::default()
+        }),
         Some(listener.clone()),
         Some(observer.clone()),
         w.sink.clone(),

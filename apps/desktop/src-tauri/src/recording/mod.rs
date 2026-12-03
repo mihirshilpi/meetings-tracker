@@ -104,11 +104,37 @@ impl StopCause {
     }
 }
 
+/// Prefix of the `meeting.json` note written when a recording was stopped by the call ending. Finalising then
+/// moves transcript lines that start after the meeting's end out of the transcript.
+pub const CALL_OVER_NOTE: &str = "call ended:";
+
+/// How the recorder learned the call might be over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndSignal {
+    /// The call detector: Teams released the microphone **and** its call window is gone (or Teams quit), and
+    /// that held for `CALL_END_CONFIRM_MS`. The call is over.
+    CallEnded,
+    /// The audio-only rules (the microphone was released, or both sides were silent). Teams can be muted or
+    /// quiet mid-call, so this is a guess and keeps the long grace.
+    Guess,
+}
+
+/// How long the recording waits before stopping, by how sure the end-of-call signal is.
+pub fn grace_for(signal: EndSignal, cfg: &ControllerConfig) -> u64 {
+    if signal == EndSignal::CallEnded {
+        cfg.grace_call_ended_ms.min(cfg.grace_ms)
+    } else {
+        cfg.grace_ms
+    }
+}
+
 /// Timers of the FSM (4.1 constants by default; tests and the integration test scale them).
 #[derive(Clone, Debug)]
 pub struct ControllerConfig {
-    /// Stop grace.
+    /// Stop grace after a weak signal (long silence).
     pub grace_ms: u64,
+    /// Stop grace after a direct end-of-call signal (see [`grace_for`]).
+    pub grace_call_ended_ms: u64,
     /// Rejoin-after-finish window.
     pub resume_window_ms: u64,
     /// `.recording.json` heartbeat.
@@ -132,6 +158,7 @@ impl Default for ControllerConfig {
         use crate::consts::*;
         Self {
             grace_ms: GRACE_MS,
+            grace_call_ended_ms: GRACE_CALL_ENDED_MS,
             resume_window_ms: RESUME_WINDOW_MS,
             heartbeat_ms: JOURNAL_HEARTBEAT_MS,
             disk_check_ms: DISK_CHECK_MS,
@@ -221,6 +248,9 @@ struct Finished {
 }
 
 struct Grace {
+    /// When the grace began: for a direct end-of-call signal this is when the call was over.
+    started_at: DateTime<Utc>,
+    signal: EndSignal,
     deadline: Instant,
     /// The wall-clock end shown to the user. The monotonic `deadline` does not advance while the Mac sleeps
     /// (`Instant` excludes sleep on macOS and Linux), so a wake re-derives it from this.
@@ -581,7 +611,8 @@ impl RecordingController {
         let app = l.meeting.app;
         let call_id = l.meeting.call_id.clone();
         let screen = deps.permissions.screen();
-        let mic = deps.permissions.microphone();
+        // A fake mic (MT_FAKE_MIC_WAV: smoke test, CI) reads a wav file and needs no Microphone grant.
+        let mic = deps.permissions.microphone() || mt_capture::mic::fake_mic_configured();
 
         let engine = self.engine(deps, &meeting_id).await;
 
@@ -785,6 +816,12 @@ impl RecordingController {
         }
         let grace_reason = live.grace.as_ref().map(|g| g.reason);
         let grace_ends_at = live.grace.as_ref().map(|g| g.ends_at);
+        // A grace begun by a direct signal ran after the call was over: the meeting ends where the grace began.
+        let call_over_at = live
+            .grace
+            .as_ref()
+            .filter(|g| g.signal == EndSignal::CallEnded)
+            .map(|g| g.started_at);
         let id = live.meeting_id.clone();
         tracing::info!(meeting_id = %id, ?cause, reason = %cause.reason(grace_reason), "recording stopping");
         self.set_state(ControllerState::Finishing {
@@ -816,10 +853,14 @@ impl RecordingController {
         };
         // 3. meeting.json. A grace that ran out while the Mac slept ends the meeting at the end of the grace, not
         // at the wake hours later (the lid was closed after the call).
-        let ended_at = match (&cause, grace_ends_at) {
-            (StopCause::Grace, Some(ends)) => Utc::now().min(ends.max(live.started_at)),
+        let ended_at = match (&cause, grace_ends_at, call_over_at) {
+            (StopCause::Grace, ends, Some(over)) => {
+                ends.map_or(over, |e| over.min(e)).max(live.started_at)
+            }
+            (StopCause::Grace, Some(ends), None) => Utc::now().min(ends.max(live.started_at)),
             _ => Utc::now(),
         };
+        let trimmed_tail = matches!(cause, StopCause::Grace) && call_over_at.is_some();
         let duration_ms =
             u64::try_from((ended_at - live.started_at).num_milliseconds()).unwrap_or(0);
         let (summary, info_call) = {
@@ -836,6 +877,14 @@ impl RecordingController {
             meta.meeting.frame_count = meta.frames.len() as u32;
             let truncated = meta.truncated || pstats.truncated;
             meta.meeting.truncated |= truncated;
+            if trimmed_tail {
+                meta.meeting
+                    .notes
+                    .retain(|n| !n.starts_with(CALL_OVER_NOTE));
+                meta.meeting.notes.push(format!(
+                    "{CALL_OVER_NOTE} what was picked up after it is not part of the meeting"
+                ));
+            }
             if let StopCause::Fatal(why) = &cause {
                 meta.meeting
                     .notes
@@ -956,13 +1005,16 @@ impl RecordingController {
         Ok(())
     }
 
-    fn enter_grace(&self, live: &mut Live, reason: StopReason) {
+    fn enter_grace(&self, live: &mut Live, reason: StopReason, signal: EndSignal) {
         if live.grace.is_some() || live.test {
             return;
         }
-        let grace_ms = self.cfg.read().grace_ms;
-        let ends_at = Utc::now() + chrono::Duration::milliseconds(grace_ms as i64);
+        let grace_ms = grace_for(signal, &self.cfg.read());
+        let started_at = Utc::now();
+        let ends_at = started_at + chrono::Duration::milliseconds(grace_ms as i64);
         live.grace = Some(Grace {
+            started_at,
+            signal,
             deadline: Instant::now() + Duration::from_millis(grace_ms),
             ends_at,
             reason,
@@ -973,12 +1025,16 @@ impl RecordingController {
                 tracing::warn!(error = %e, "journal write failed");
             }
         }
-        tracing::info!(meeting_id = %live.meeting_id, reason = reason.as_str(), %ends_at, "grace started");
+        tracing::info!(meeting_id = %live.meeting_id, reason = reason.as_str(), ?signal, grace_ms, %ends_at, "grace started");
         self.set_state(ControllerState::Grace {
             meeting_id: live.meeting_id.clone(),
             ends_at,
             reason,
         });
+        if grace_ms == 0 {
+            // Stopping at once: there is no countdown to show.
+            return;
+        }
         events::emit_recording_grace(
             self.events.as_ref(),
             &ipc::RecordingGraceEvent {
@@ -1030,7 +1086,16 @@ impl RecordingController {
         let Some(live) = guard.as_mut() else { return };
         let live_call = self.info.lock().as_ref().and_then(|i| i.call_id.clone());
         if live_call.as_ref() == Some(call_id) {
-            self.enter_grace(live, reason);
+            self.enter_grace(live, reason, EndSignal::CallEnded);
+            let stop_now = live
+                .grace
+                .as_ref()
+                .is_some_and(|g| g.deadline <= Instant::now());
+            drop(guard);
+            if stop_now {
+                // No countdown after a definite end: finish now instead of on the next 1 s tick.
+                self.tick(Instant::now()).await;
+            }
         } else {
             tracing::info!(call_id = %call_id, live_call = ?live_call, "call ended is not the recorded call; ignored");
         }
@@ -1349,7 +1414,7 @@ impl RecordingController {
             }
         }
         if !evidence {
-            self.enter_grace(live, StopReason::Silence);
+            self.enter_grace(live, StopReason::Silence, EndSignal::Guess);
             return;
         }
         {
@@ -1654,7 +1719,7 @@ impl RecordingController {
             if let Some(r) = grace_reason
                 && live.grace.is_none()
             {
-                self.enter_grace(live, r);
+                self.enter_grace(live, r, EndSignal::Guess);
             }
             if live.grace.as_ref().is_some_and(|g| now >= g.deadline) && stop.is_none() {
                 stop = Some(StopCause::Grace);

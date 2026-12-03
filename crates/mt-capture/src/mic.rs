@@ -246,6 +246,12 @@ impl MicSource for FakeMic {
     }
 }
 
+/// Whether `MT_FAKE_MIC_WAV` selects a wav file as the microphone (the smoke test and CI). A fake mic reads a
+/// file and needs no Microphone grant.
+pub fn fake_mic_configured() -> bool {
+    std::env::var_os(ENV_FAKE_MIC_WAV).is_some_and(|v| !v.is_empty())
+}
+
 /// `CpalMic` on macOS (feature `cpal-mic`), `FakeMic{None}` elsewhere; `MT_FAKE_MIC_WAV` env selects a file.
 pub fn default_mic() -> Box<dyn MicSource> {
     if let Some(path) = std::env::var_os(ENV_FAKE_MIC_WAV).filter(|v| !v.is_empty()) {

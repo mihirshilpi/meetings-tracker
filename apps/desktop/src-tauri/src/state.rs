@@ -343,7 +343,7 @@ mod desktop {
             let showing = crate::windows::main_frontmost(&self.app)
                 && s.ui_state.read().selected_id.as_ref() == Some(&summary.id);
             // A disk-full stop always surfaces the HUD: the user must learn the recording was cut short.
-            if !showing || disk_full {
+            if crate::hud::announce_saved(summary.duration_ms, disk_full, showing) {
                 tracing::info!(meeting_id = %summary.id, disk_full, "HUD C");
                 let mut ev =
                     HudController::event(ipc::HudVariant::Saved, None, Some(summary.clone()), None);
@@ -356,7 +356,10 @@ mod desktop {
         }
 
         fn problem_raised(&self, ev: &ipc::ProblemRaisedEvent, while_recording: bool) {
-            if while_recording && !crate::windows::main_frontmost(&self.app) {
+            if while_recording
+                && crate::hud::problem_interrupts(ev.problem.code)
+                && !crate::windows::main_frontmost(&self.app)
+            {
                 self.show(HudController::event(
                     ipc::HudVariant::Problem,
                     None,
@@ -504,6 +507,8 @@ mod desktop {
                             self_pid: std::process::id(),
                             ax: settings.read().read_speaker_names && permissions.accessibility(),
                             adapter_path: None,
+                            // support dir, not the (movable) storage root: this is about the app, not a meeting.
+                            diagnostics_dir: Some(paths.read().support_dir.join("diagnostics")),
                         },
                     ))
                 });
@@ -693,6 +698,15 @@ mod desktop {
                 TrayStatus::Recording { grace_left_ms, .. } => {
                     if grace_left_ms.is_some() {
                         self.recording.keep().await
+                    } else if crate::tray::click_raced_recording_start(
+                        snap.started_at,
+                        chrono::Utc::now(),
+                    ) {
+                        // The menu was opened while idle ("Record Now"); automatic recording began before the
+                        // click landed, so the same click would now mean "Stop". Seen on 2026-11-17: a call was
+                        // recorded for 0.13 s, stopped, and started again by a second click.
+                        tracing::info!("tray: ignoring a click that raced the start of recording");
+                        Ok(())
                     } else {
                         self.recording.stop(StopCause::User).await
                     }
@@ -981,6 +995,20 @@ mod desktop {
             && let Err(e) = crate::windows::show_main(app)
         {
             tracing::error!(error = %e, "main window failed");
+        }
+        // macOS lists the app under Privacy & Security only once it has asked. Onboarding asks; if the grant was
+        // reset since (tccutil, a re-signed build), ask again on the next foreground launch.
+        if settings.onboarding_complete
+            && !state.background_launch
+            && crate::platform::tcc::microphone_status()
+                == crate::platform_api::MicStatus::NotDetermined
+        {
+            tracing::info!("microphone access not decided; asking at launch");
+            let handle = app.clone();
+            crate::platform::tcc::request_microphone(move |granted| {
+                tracing::info!(granted, "microphone prompt answered (launch)");
+                tauri::async_runtime::spawn(async move { refresh_permissions(&handle).await });
+            });
         }
 
         // deep links delivered at launch / while running

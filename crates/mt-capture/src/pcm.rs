@@ -49,11 +49,9 @@ impl PcmAssembler {
                 }
             }
         }
-        let mut pairs = rest.chunks_exact(2);
-        for p in &mut pairs {
-            out.push(i16::from_le_bytes([p[0], p[1]]));
-        }
-        if let [last] = pairs.remainder() {
+        let (pairs, odd) = rest.as_chunks::<2>();
+        out.extend(pairs.iter().map(|p| i16::from_le_bytes(*p)));
+        if let [last] = odd {
             self.carry = Some(*last);
         }
         out

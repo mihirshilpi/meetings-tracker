@@ -22,12 +22,14 @@ import { useAutoDismiss } from "./useAutoDismiss";
  * The HUD has no app store: mirror `get_appearance` + `system://appearance`
  * (accent, reduce motion / transparency) and the webview's media queries onto <html> here.
  */
-function useHudAppearance(): void {
+function useHudAppearance(forcedTheme: "light" | "dark" | null): void {
   useEffect(() => {
     let current: Appearance = appearanceFromMedia();
     let alive = true;
     const set = (patch: Partial<Appearance>) => {
       current = { ...current, ...patch };
+      // Preview with ?theme=: the query wins over this machine's own appearance.
+      if (forcedTheme) current = { ...current, dark: forcedTheme === "dark" };
       applyAppearance(current);
     };
     void getAppearance()
@@ -42,7 +44,7 @@ function useHudAppearance(): void {
       off();
       stopMedia();
     };
-  }, []);
+  }, [forcedTheme]);
 }
 
 /** 1 s clock, subscribed only while a live number is on screen. */
@@ -59,8 +61,8 @@ function useNow(active: boolean): number {
 }
 
 export function HudApp() {
-  useHudAppearance();
   const harness = useMemo(() => readHarness(), []);
+  useHudAppearance(harness?.theme ?? null);
   const [state, setState] = useState<HudState | null>(harness?.state ?? null);
   const [liveStartedAt, setLiveStartedAt] = useState<string | null>(harness?.liveStartedAt ?? null);
   const [diskFull, setDiskFull] = useState(false);

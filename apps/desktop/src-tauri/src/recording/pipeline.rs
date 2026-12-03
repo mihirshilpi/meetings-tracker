@@ -562,8 +562,10 @@ fn read_wav_samples(path: &Utf8Path) -> std::io::Result<Vec<i16>> {
     let start = pos + 8;
     let data = bytes.get(start..).unwrap_or_default();
     Ok(data
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect())
 }
 

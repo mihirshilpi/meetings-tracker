@@ -13,7 +13,7 @@ pub mod online;
 pub mod protocol;
 pub(crate) mod ws;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -122,6 +122,9 @@ impl SherpaServerProtocol {
             format!("--encoder={}", dir.join("encoder.int8.onnx")).into(),
             format!("--decoder={}", dir.join("decoder.int8.onnx")).into(),
             format!("--joiner={}", dir.join("joiner.int8.onnx")).into(),
+            // The servers default to `--log-file=./log.txt`, and their cwd is the sidecar directory: inside the app
+            // bundle that file breaks the bundle's code-signature seal. Their stderr already lands in the app log.
+            "--log-file=/dev/null".into(),
         ]
     }
 
@@ -268,6 +271,8 @@ struct Running {
     life: Arc<AtomicU8>,
     tail: Arc<parking_lot::Mutex<VecDeque<String>>>,
     monitor: tokio::task::JoinHandle<()>,
+    /// Keeps the port out of this process's port scan until the server is gone.
+    _claim: PortClaim,
 }
 
 impl Running {
@@ -371,12 +376,13 @@ impl SherpaServer {
         let mut attempts = 0;
         while attempts < SHERPA_PORT_ATTEMPTS {
             attempts += 1;
-            let Some(port) = pick_free_port(&tried) else {
+            let Some(claim) = pick_free_port(&tried) else {
                 last = format!("no free loopback port in {SHERPA_PORT_RANGE:?}");
                 break;
             };
+            let port = claim.port();
             let started = Instant::now();
-            match self.start_on(port).await {
+            match self.start_on(claim).await {
                 Ok(running) => {
                     let started_ms = started.elapsed().as_millis() as u64;
                     tracing::info!(kind = ?self.cfg.kind, port, started_ms, "sherpa: server ready");
@@ -510,7 +516,8 @@ impl SherpaServer {
         }
     }
 
-    async fn start_on(&self, port: u16) -> std::result::Result<Running, StartFailure> {
+    async fn start_on(&self, claim: PortClaim) -> std::result::Result<Running, StartFailure> {
+        let port = claim.port();
         let protocol = SherpaServerProtocol::new(self.cfg.clone(), port)
             .without_model_type(self.without_model_type.load(Ordering::Acquire));
         let (sup, events) = Supervisor::spawn(self.cfg.sidecars.clone(), protocol);
@@ -529,6 +536,7 @@ impl SherpaServer {
             life,
             tail,
             monitor,
+            _claim: claim,
         };
 
         let wait = async {
@@ -676,15 +684,44 @@ async fn tcp_accepts(port: u16) {
     }
 }
 
-/// First port in [`SHERPA_PORT_RANGE`] that is not in `skip`, where nothing accepts a loopback connection and
-/// 127.0.0.1 can be bound right now.
+/// Ports this process has picked for a sherpa server that is starting or running. A port leaves the set when
+/// its [`PortClaim`] is dropped (the server stopped, died, or never became ready).
+///
+/// Without it two servers of one process (online and offline, or a respawn racing a start) could pick the same
+/// port between the scan and the child's bind: one child then fails with "address in use" while the other
+/// server's TCP readiness probe reaches the wrong child and streams audio to it.
+static CLAIMED_PORTS: parking_lot::Mutex<BTreeSet<u16>> = parking_lot::Mutex::new(BTreeSet::new());
+
+/// A port reserved in [`CLAIMED_PORTS`] for as long as this value lives.
+#[derive(Debug)]
+pub(crate) struct PortClaim(u16);
+
+impl PortClaim {
+    pub(crate) fn port(&self) -> u16 {
+        self.0
+    }
+}
+
+impl Drop for PortClaim {
+    fn drop(&mut self) {
+        CLAIMED_PORTS.lock().remove(&self.0);
+    }
+}
+
+/// Claims the first port in [`SHERPA_PORT_RANGE`] that is not in `skip`, not claimed by another server of this
+/// process, where nothing accepts a loopback connection and 127.0.0.1 can be bound right now.
 ///
 /// The bind alone is not enough on macOS: with SO_REUSEADDR (std sets it) a 127.0.0.1 bind succeeds next to another
 /// process's 0.0.0.0 listener, and the TCP readiness probe would then reach that process instead of ours.
-pub(crate) fn pick_free_port(skip: &[u16]) -> Option<u16> {
-    SHERPA_PORT_RANGE
-        .filter(|p| !skip.contains(p))
-        .find(|p| !loopback_accepts(*p) && std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+pub(crate) fn pick_free_port(skip: &[u16]) -> Option<PortClaim> {
+    let mut claimed = CLAIMED_PORTS.lock();
+    let port = SHERPA_PORT_RANGE
+        .filter(|p| !skip.contains(p) && !claimed.contains(p))
+        .find(|p| {
+            !loopback_accepts(*p) && std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok()
+        })?;
+    claimed.insert(port);
+    Some(PortClaim(port))
 }
 
 /// Whether something already accepts TCP on 127.0.0.1:`port` (loopback answers or refuses at once).
@@ -856,21 +893,36 @@ mod tests {
 
     #[test]
     fn port_scan_skips_occupied_and_skipped_ports() {
-        let first = pick_free_port(&[]).expect("some free port");
+        let first = pick_free_port(&[]).expect("some free port").port();
         assert!(SHERPA_PORT_RANGE.contains(&first));
         let _hold = std::net::TcpListener::bind(("127.0.0.1", first)).ok();
-        let next = pick_free_port(&[]).expect("another free port");
+        let next = pick_free_port(&[]).expect("another free port").port();
         assert_ne!(next, first);
-        let skipped = pick_free_port(&[next]).expect("free port");
+        let skipped = pick_free_port(&[next]).expect("free port").port();
         assert_ne!(skipped, next);
+    }
+
+    #[test]
+    fn port_scan_skips_a_port_claimed_by_another_server_of_this_process() {
+        let held = pick_free_port(&[]).expect("some free port");
+        let other = pick_free_port(&[]).expect("another free port");
+        assert_ne!(
+            other.port(),
+            held.port(),
+            "a claimed port is not offered twice"
+        );
+        let first = held.port();
+        drop(held);
+        let again = pick_free_port(&[other.port()]).expect("free port");
+        assert_eq!(again.port(), first, "dropping the claim frees the port");
     }
 
     #[test]
     fn port_scan_skips_a_port_another_process_listens_on_for_all_interfaces() {
         // OpenWhispr's sherpa servers bind 0.0.0.0; on macOS a 127.0.0.1 bind still succeeds beside them.
-        let first = pick_free_port(&[]).expect("some free port");
+        let first = pick_free_port(&[]).expect("some free port").port();
         let _other = std::net::TcpListener::bind(("0.0.0.0", first)).expect("wildcard listener");
-        let picked = pick_free_port(&[]).expect("another free port");
+        let picked = pick_free_port(&[]).expect("another free port").port();
         assert_ne!(picked, first);
     }
 

@@ -6,8 +6,8 @@
   padding: var(--titlebar-pad-top) 10px var(--titlebar-pad-bottom);
   transition: padding-left 280ms cubic-bezier(0.32, 0.72, 0, 1);
 }
-/* Sidebar collapsed: the traffic lights and the window's toggle (84–108 px) sit over this strip; the field starts after. */
-.clearToggle { padding-left: 120px; }
+/* Sidebar collapsed: the traffic lights and the window's toggle sit over this strip; the field starts after them. */
+.clearToggle { padding-left: var(--titlebar-after-toggle); }
 @media (prefers-reduced-motion: reduce) { .titlebar { transition: none; } }
 .fieldWrap { flex: 1; min-width: 0; -webkit-app-region: no-drag; }
 .scope { display: flex; padding: 0 10px var(--s-2); }

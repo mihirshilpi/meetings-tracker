@@ -1,0 +1,5 @@
+[
+  {"id": 1, "title": "Weekly sync | Microsoft Teams", "layer": 0, "bounds": {"x": 100, "y": 100, "w": 900, "h": 600}},
+  {"id": 2, "title": "Sharing Indicator", "layer": 0, "bounds": {"x": 0, "y": 0, "w": 1728, "h": 1117}},
+  {"id": 3, "title": "Chat | Microsoft Teams", "layer": 0, "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800}}
+]

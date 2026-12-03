@@ -6,7 +6,8 @@
  * restore the list to its previous scroll position.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { copyTranscript, openPrivacyPane, revealInFinder } from "../../ipc";
+import { allowPermission } from "../../lib/permissions";
+import { copyTranscript, revealInFinder } from "../../ipc";
 import type { MeetingSummary, SearchHit } from "../../ipc";
 import { useReducedMotion } from "../../motion";
 import { selectLiveSubLabel, useAppActions, useAppStore } from "../../state";
@@ -272,7 +273,7 @@ export function MeetingList() {
           canRecord={recording.canRecord}
           windowKey={windowKey}
           onRecord={() => void actions.record(recording.call?.call_id)}
-          onOpenSettings={() => void openPrivacyPane("screen")}
+          onOpenSettings={() => void allowPermission("screen")}
         />
       ) : null}
       {liveId && recording.startedAt ? (

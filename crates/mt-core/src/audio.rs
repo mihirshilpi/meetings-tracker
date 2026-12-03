@@ -67,10 +67,8 @@ pub fn f32_to_i16(src: &[f32], dst: &mut Vec<i16>) {
 
 /// Little-endian bytes to samples. A trailing odd byte is dropped; use `BytesToI16` to carry it across reads.
 pub fn bytes_to_i16_le(bytes: &[u8]) -> Vec<i16> {
-    bytes
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect()
+    let (pairs, _odd) = bytes.as_chunks::<2>();
+    pairs.iter().map(|c| i16::from_le_bytes(*c)).collect()
 }
 
 /// Stateful byte-to-sample converter that carries an odd trailing byte to the next `push`.
@@ -100,10 +98,10 @@ impl BytesToI16 {
                 }
             }
         }
-        let chunks = rest.chunks_exact(2);
-        self.carry = chunks.remainder().first().copied();
-        out.reserve(rest.len() / 2);
-        out.extend(chunks.map(|c| i16::from_le_bytes([c[0], c[1]])));
+        let (pairs, odd) = rest.as_chunks::<2>();
+        self.carry = odd.first().copied();
+        out.reserve(pairs.len());
+        out.extend(pairs.iter().map(|c| i16::from_le_bytes(*c)));
     }
 
     /// Whether an odd byte is waiting for its partner.

@@ -112,7 +112,13 @@ Per window of the app pid or any helper pid, on-screen, desktop elements exclude
 6. `compact`: area < 320x240x4 and title starts with one of `compact_titles`
 7. otherwise a call candidate; the largest by area is `call`, the rest `popout`. `meeting_name` = title minus `title_suffix`.
 
-Without any titles (no Screen Recording): the largest layer-0 window with w >= `call_window_min.w` and h >= `call_window_min.h` is `call` with `title`/`meeting_name` null, and `sharing` is `"unknown"`. `sharing` is `"local"` when a toolbar exists, else `"none"`.
+Without any titles (no Screen Recording): the largest layer-0 window with w >= `call_window_min.w` and h >= `call_window_min.h` is `call` with `title`/`meeting_name` null, and `sharing` is `"unknown"`. `sharing` is `"local"` when a toolbar or a `sharing_indicator` window exists, else `"none"`.
+
+Before rule 1: a window whose title equals a `sharing_indicator_titles` entry (`Sharing Indicator`, seen on Teams 26289) is `sharing_indicator` and never a call candidate. `--classify-windows <file.json>` prints the `windows` event for a JSON list of `{id,title,layer,bounds}` without touching the system (used by `crates/mt-capture/tests/native_helpers.rs`).
+
+Speaking mark: a node whose `AXDOMClassList` contains a `speaking_classes` entry (`vdi-frame-occlusion`) marks the talking participant; the name comes from the nearest labelled ancestor or the text inside the tile (`solveSpeakers`), reported with `confidence:"ax_dom_class"`. `--replay-ax <dump.ndjson>` runs that rule on a saved dump and prints one `replay` line.
+
+`--diagnostics-dir <dir>`: when the first speaker of a call is resolved (`dump_on_first_speaker`), or a call window's tree yields no names for 45 polls, its AX tree is saved once per call to `<dir>/teams-ax-<epoch ms>.ndjson` (`ax_node` lines with `dom_id`, `dom_classes`, `role_description` added; newest five kept) and an `ax_dump{path,reason}` event is sent. See `docs/FIELD-FINDINGS-2026-11-17.md`.
 
 ### Roster and active speaker (§2.2.5)
 

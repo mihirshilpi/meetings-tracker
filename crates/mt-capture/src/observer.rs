@@ -238,6 +238,9 @@ pub struct MeetingObserverProtocol {
     pub ax: bool,
     /// `<dir>/teams-adapter.json`.
     pub adapter_path: Option<Utf8PathBuf>,
+    /// Where the helper saves the call window's accessibility tree (once per call) when it finds no names in it.
+    /// The tree is the only evidence of what Teams exposes, so it is kept for writing the adapter. `None` = off.
+    pub diagnostics_dir: Option<Utf8PathBuf>,
 }
 
 // Revision R2: the helper sends `permission_denied` + `permission:"accessibility"` (README) where 2.2.2 says
@@ -300,6 +303,10 @@ impl SidecarProtocol for MeetingObserverProtocol {
         if let Some(adapter) = &self.adapter_path {
             v.push("--adapter".into());
             v.push(adapter.as_str().into());
+        }
+        if let Some(dir) = &self.diagnostics_dir {
+            v.push("--diagnostics-dir".into());
+            v.push(dir.as_str().into());
         }
         v
     }
@@ -521,6 +528,7 @@ mod tests {
             self_pid: 1,
             ax: true,
             adapter_path: None,
+            diagnostics_dir: None,
         };
         let hello = p.parse_stdout(HELLO).expect("hello");
         assert_eq!(p.readiness(&hello), Readiness::Ready);
@@ -635,6 +643,7 @@ mod tests {
             self_pid: 777,
             ax: false,
             adapter_path: Some("/b/teams-adapter.json".into()),
+            diagnostics_dir: Some("/s/diagnostics".into()),
         };
         let argv: Vec<String> = p
             .argv()
@@ -659,7 +668,9 @@ mod tests {
                 "--ax",
                 "off",
                 "--adapter",
-                "/b/teams-adapter.json"
+                "/b/teams-adapter.json",
+                "--diagnostics-dir",
+                "/s/diagnostics"
             ]
         );
     }

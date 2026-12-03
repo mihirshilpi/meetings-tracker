@@ -61,7 +61,7 @@ export const problemCatalog: Record<ProblemCode, Problem> = {
   ax_adapter: {
     code: "ax_adapter",
     title: "Speaker names from Teams aren't available right now",
-    body: "Speakers are labelled Speaker 1, 2, … and you can name them later.",
+    body: "Speakers are labelled Speaker 1, 2, … and you can name them later. What Teams exposed was saved for a fix.",
     action: { label: "Report", command: "report_issue:ax_adapter" },
     affects: ["names"],
   },

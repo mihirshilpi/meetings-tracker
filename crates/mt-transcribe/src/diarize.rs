@@ -427,7 +427,10 @@ impl SidecarProtocol for DiarizeProtocol {
             format!("--clustering.cluster-threshold={}", self.cfg.threshold),
             format!("--min-duration-on={}", self.cfg.min_on),
             format!("--min-duration-off={}", self.cfg.min_off),
-            format!("--num-threads={threads}"),
+            // The diarization binary has no global `--num-threads` (the ASR servers do): it exits 255 with
+            // "Invalid option --num-threads=4", which failed diarization after every real meeting.
+            format!("--segmentation.num-threads={threads}"),
+            format!("--embedding.num-threads={threads}"),
             self.wav.clone(),
         ]
         .into_iter()
@@ -504,6 +507,56 @@ mod tests {
         assert_eq!(c[1].speaker, "speaker_01");
         assert_eq!(c[3].start_ms, 10_000);
         assert_eq!(c[3].duration_ms(), 2_000);
+    }
+
+    /// Every `--name=` we pass must be an option `sherpa-onnx-offline-speaker-diarization` 1.13 has. The list is
+    /// its `--help` output; `--num-threads` (an ASR-server flag) is not in it and made every real run exit 255.
+    #[test]
+    fn argv_uses_only_options_the_real_binary_has() {
+        const KNOWN: [&str; 15] = [
+            "--min-duration-on",
+            "--min-duration-off",
+            "--clustering.cluster-threshold",
+            "--clustering.num-clusters",
+            "--clustering.compute-confidence",
+            "--embedding.model",
+            "--embedding.provider",
+            "--embedding.debug",
+            "--embedding.num-threads",
+            "--segmentation.pyannote-model",
+            "--segmentation.pyannote-window-shift-ratio",
+            "--segmentation.provider",
+            "--segmentation.debug",
+            "--segmentation.num-threads",
+            "--print-args",
+        ];
+        let root = camino::Utf8Path::new("/r");
+        let p = DiarizeProtocol {
+            cfg: DiarizeConfig::new(
+                mt_core::paths::AppPaths::for_root(root).model_paths(),
+                SidecarPaths::discover_with(root, None),
+            ),
+            wav: "/r/system.wav".into(),
+            timeout: Duration::from_secs(1),
+        };
+        let argv: Vec<String> = p
+            .argv()
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for arg in argv.iter().filter(|a| a.starts_with("--")) {
+            let name = arg.split('=').next().unwrap_or(arg);
+            assert!(KNOWN.contains(&name), "unknown diarizer option {arg}");
+        }
+        assert!(
+            argv.iter()
+                .any(|a| a.starts_with("--segmentation.num-threads="))
+        );
+        assert!(
+            argv.iter()
+                .any(|a| a.starts_with("--embedding.num-threads="))
+        );
+        assert_eq!(argv.last().map(String::as_str), Some("/r/system.wav"));
     }
 
     #[test]

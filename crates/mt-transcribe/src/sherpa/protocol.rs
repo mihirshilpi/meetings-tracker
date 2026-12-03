@@ -175,8 +175,10 @@ mod tests {
         let b = encode_f32_le(&[0, 16_384, -32_768]);
         assert_eq!(b.len(), 12);
         let vals: Vec<f32> = b
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect();
         assert_eq!(vals, vec![0.0, 0.5, -1.0]);
     }

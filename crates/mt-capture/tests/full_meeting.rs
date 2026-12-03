@@ -63,6 +63,7 @@ async fn ten_minute_teams_call_capture() {
             self_pid: std::process::id(),
             ax: true,
             adapter_path: None,
+            diagnostics_dir: None,
         },
     ));
     let mut mic_rx = listener.subscribe();

@@ -131,7 +131,7 @@ export const revealInFinder = (id: string): Promise<void> => invoke("reveal_in_f
 export const revealPath = (path: string): Promise<void> => invoke("reveal_path", { path });
 export const saveFrame = (id: string, index: number): Promise<string> => invoke("save_frame", { id, index });
 export const setSettings = (patch: Partial<Settings>): Promise<void> => invoke("set_settings", patch);
-export const requestPermission = (kind: "microphone"): Promise<void> => invoke("request_permission", { kind });
+export const requestPermission = (kind: PermissionKind): Promise<void> => invoke("request_permission", { kind });
 export const openPrivacyPane = (kind: PermissionKind): Promise<void> => invoke("open_privacy_pane", { kind });
 export const relaunch = (): Promise<void> => invoke("relaunch", undefined);
 export const linkExternalModels = (): Promise<void> => invoke("link_external_models", undefined);

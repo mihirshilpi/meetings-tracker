@@ -25,7 +25,8 @@ use mt_core::store::transcript::{rewrite_transcript, sort_lines};
 use mt_core::store::{LoadedMeeting, MeetingStore};
 use mt_transcribe::diarize::{DiarizeOutcome, Diarizer};
 use mt_transcribe::merge::{
-    MergeOptions, cap_speaker_clusters, merge_clusters, reconcile_ax_names,
+    MergeOptions, attribute_to_sole_named_speaker, cap_speaker_clusters, merge_clusters,
+    mic_echo_lines, prune_unused_speakers, reconcile_ax_names,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{Notify, mpsc};
@@ -33,6 +34,38 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{self, EventSink};
 use crate::hooks::UiHooks;
+
+/// Mic lines set aside as echo of the system audio (one JSON line each, same shape as `transcript.jsonl`).
+pub const MIC_ECHO_JSONL: &str = "transcript.echo.jsonl";
+/// Transcript lines that began after the call was over.
+pub const AFTER_CALL_JSONL: &str = "transcript.after-call.jsonl";
+/// A line may begin this long after the recorded end and still belong to the call (clock and chunking slack).
+pub const AFTER_CALL_SLACK_MS: u64 = 1_000;
+
+/// Whether a line starting at `offset_ms` began after a call that ended at `end_ms`.
+pub fn starts_after_call(offset_ms: u64, end_ms: u64) -> bool {
+    offset_ms > end_ms + AFTER_CALL_SLACK_MS
+}
+
+fn note_sole_speaker(notes: &mut Vec<String>, name: &str) {
+    notes.retain(|n| !n.starts_with("speakers:"));
+    notes.push(format!(
+        "speakers: all Teams audio is attributed to {name}, the only participant Teams showed speaking"
+    ));
+}
+
+/// Sole-named-speaker rule plus removal of unused speaker records. Returns whether any line changed.
+fn tidy_speakers(loaded: &mut LoadedMeeting) -> bool {
+    let changed = match attribute_to_sole_named_speaker(&mut loaded.lines, &mut loaded.speakers) {
+        Some(name) => {
+            note_sole_speaker(&mut loaded.meeting.notes, &name);
+            true
+        }
+        None => false,
+    };
+    prune_unused_speakers(&loaded.lines, &mut loaded.speakers);
+    changed
+}
 
 /// Minimum system audio for diarization (BACKEND-SPEC 4.3 "system.wav duration ≥ 20 s").
 pub const DIARIZE_MIN_WAV_MS: u64 = 20_000;
@@ -419,6 +452,80 @@ impl<'a> StageCtx<'a> {
         self.save(&mut loaded)
     }
 
+    /// Moves mic lines that are the other side's voice (speakers, no headphones) out of the transcript into
+    /// `transcript.echo.jsonl` in the meeting folder. Nothing is discarded: the file keeps every moved line.
+    fn set_aside_mic_echo(&self, loaded: &mut LoadedMeeting) -> crate::Result<()> {
+        let echo = mic_echo_lines(&loaded.lines);
+        if echo.is_empty() {
+            return Ok(());
+        }
+        let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut loaded.lines)
+            .into_iter()
+            .partition(|l| echo.contains(&l.id));
+        let mut out = String::new();
+        for l in &moved {
+            out.push_str(
+                &serde_json::to_string(l).map_err(|e| crate::Error::Internal(e.to_string()))?,
+            );
+            out.push('\n');
+        }
+        use std::io::Write as _;
+        let path = loaded.dir.join(MIC_ECHO_JSONL);
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(out.as_bytes()))?;
+        loaded.lines = kept;
+        rewrite_transcript(&loaded.dir, &loaded.lines)?;
+        tracing::info!(meeting_id = %self.id, moved = moved.len(), "mic echo of system audio set aside");
+        loaded.meeting.notes.retain(|n| !n.starts_with("mic echo:"));
+        loaded.meeting.notes.push(format!(
+            "mic echo: {} microphone segments repeated the other side's audio and were moved to {MIC_ECHO_JSONL}",
+            moved.len()
+        ));
+        Ok(())
+    }
+
+    /// After a recording stopped because the call ended, the meeting ends where the call did; the few seconds the
+    /// microphone kept running are not part of it. Lines that start after the end move to
+    /// `transcript.after-call.jsonl` (kept, not shown).
+    fn set_aside_after_call(&self, loaded: &mut LoadedMeeting) -> crate::Result<()> {
+        let stopped_by_call_end = loaded
+            .meeting
+            .notes
+            .iter()
+            .any(|n| n.starts_with(super::CALL_OVER_NOTE));
+        let end_ms = loaded.meeting.duration_ms;
+        if !stopped_by_call_end || end_ms == 0 || loaded.meeting.ended_at.is_none() {
+            return Ok(());
+        }
+        let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut loaded.lines)
+            .into_iter()
+            .partition(|l| starts_after_call(l.offset_ms, end_ms));
+        if moved.is_empty() {
+            loaded.lines = kept;
+            return Ok(());
+        }
+        let mut out = String::new();
+        for l in &moved {
+            out.push_str(
+                &serde_json::to_string(l).map_err(|e| crate::Error::Internal(e.to_string()))?,
+            );
+            out.push('\n');
+        }
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(loaded.dir.join(AFTER_CALL_JSONL))
+            .and_then(|mut f| f.write_all(out.as_bytes()))?;
+        loaded.lines = kept;
+        rewrite_transcript(&loaded.dir, &loaded.lines)?;
+        tracing::info!(meeting_id = %self.id, moved = moved.len(), "lines after the call ended set aside");
+        Ok(())
+    }
+
     /// transcript.md, mic.wav (unless keep_audio), participants, index rows.
     fn finalise(&self) -> crate::Result<()> {
         let mut loaded = self.open()?;
@@ -428,6 +535,12 @@ impl<'a> StageCtx<'a> {
             .all(|p| (p[0].offset_ms, p[0].source as u8) <= (p[1].offset_ms, p[1].source as u8));
         if loaded.torn_tail || !sorted {
             sort_lines(&mut loaded.lines);
+            rewrite_transcript(&loaded.dir, &loaded.lines)?;
+        }
+        self.set_aside_after_call(&mut loaded)?;
+        self.set_aside_mic_echo(&mut loaded)?;
+        // Without diarization (off, too short, no models) this is the only place the speaker list is tidied.
+        if tidy_speakers(&mut loaded) {
             rewrite_transcript(&loaded.dir, &loaded.lines)?;
         }
         // After a crash meeting.json can lag frames.json (frames are saved as they arrive); the folder is the truth.
@@ -536,6 +649,10 @@ impl<'a> StageCtx<'a> {
         );
         let mut lines = merged.lines;
         reconcile_ax_names(&mut lines, &mut loaded.speakers);
+        if let Some(name) = attribute_to_sole_named_speaker(&mut lines, &mut loaded.speakers) {
+            note_sole_speaker(&mut loaded.meeting.notes, &name);
+        }
+        prune_unused_speakers(&lines, &mut loaded.speakers);
         for l in &mut lines {
             l.speaker = Some(loaded.speakers.display_name(&l.speaker_key));
         }

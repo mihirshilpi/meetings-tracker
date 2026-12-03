@@ -27,32 +27,32 @@ fn tauri_err(e: tauri::Error) -> crate::Error {
     crate::Error::Internal(format!("window: {e}"))
 }
 
-/// While a normal window (main, Settings, Welcome) is open the app is a regular app: Dock icon, its own menu bar,
-/// ⌘-Tab. With every such window closed it goes back to living only in the menu bar. (HUD panels don't count.)
+/// Regular app (Dock icon, menu bar) while `main`, `settings` or `onboarding` is visible; menu bar only
+/// (`Accessory`) otherwise (UI-SPEC: regular Dock icon, keeps running when the window is closed).
 #[cfg(target_os = "macos")]
 pub fn sync_dock_presence(app: &AppHandle) {
-    let any_open = [MAIN, SETTINGS, ONBOARDING].iter().any(|label| {
+    let visible = [MAIN, SETTINGS, ONBOARDING].iter().any(|label| {
         app.get_webview_window(label)
             .is_some_and(|w| w.is_visible().unwrap_or(false))
     });
-    let policy = if any_open {
-        tauri::ActivationPolicy::Regular
+    let (policy, name) = if visible {
+        (tauri::ActivationPolicy::Regular, "regular")
     } else {
-        tauri::ActivationPolicy::Accessory
+        (tauri::ActivationPolicy::Accessory, "accessory")
     };
     if let Err(e) = app.set_activation_policy(policy) {
-        tracing::debug!(error = %e, "dock: activation policy change failed");
+        tracing::debug!(error = %e, policy = name, "activation policy");
     }
 }
 
 fn focus(w: &WebviewWindow) -> crate::Result<()> {
-    // Become a regular app before showing, so the window opens frontmost with the app's menu bar and Dock icon.
+    // Become a regular app before the window comes up, so it gets the Dock icon, the menu bar and focus.
     #[cfg(target_os = "macos")]
     if let Err(e) = w
         .app_handle()
         .set_activation_policy(tauri::ActivationPolicy::Regular)
     {
-        tracing::debug!(error = %e, "dock: activation policy change failed");
+        tracing::debug!(error = %e, "activation policy: regular");
     }
     w.show().map_err(tauri_err)?;
     if w.is_minimized().unwrap_or(false) {
@@ -89,8 +89,9 @@ fn build_main(app: &AppHandle) -> crate::Result<WebviewWindow> {
     {
         b = b
             .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(20.0, 29.0));
+            .hidden_title(true);
+        // No traffic-light inset: macos::titlebar gives the window a tall (toolbar) titlebar and AppKit centres the
+        // lights in it itself.
     }
     b = b.visible(false);
     let w = b.build().map_err(tauri_err)?;
@@ -206,9 +207,10 @@ pub fn apply_hud_vibrancy(w: &WebviewWindow) -> crate::Result<()> {
         use window_vibrancy::{NSVisualEffectMaterial, NSVisualEffectState, apply_vibrancy};
         apply_vibrancy(
             w,
-            NSVisualEffectMaterial::HudWindow,
+            // Follows light and dark, like a system notification banner (HudWindow is always dark).
+            NSVisualEffectMaterial::Popover,
             Some(NSVisualEffectState::Active),
-            Some(14.0),
+            Some(16.0),
         )
         .map_err(|e| crate::Error::Internal(format!("vibrancy: {e}")))?;
     }

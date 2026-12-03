@@ -1,26 +1,20 @@
 import type { Variants } from "framer-motion";
-import { fade, spring, useReducedMotion, variants as motionVariants } from "../../motion";
+import { fade, useReducedMotion } from "../../motion";
 
 const reducedFade = { duration: 0.15, ease: "linear" } as const;
 
 /**
- * Panel show/hide motion (UI-SPEC §5): y −20 → 0 with `spring.ui` and a fade in;
- * fade-only exit to y −12 (no spring on exit). Under reduced motion both become
- * a 150 ms opacity fade.
+ * Panel show/hide. The window is exactly the size of the panel and the app fades the window itself
+ * in and out, so the page must not move the panel (a slide is cut off at the window edge) and only
+ * needs a short fade of its own for the browser preview.
  */
 export function usePanelVariants(): Variants {
   const reduced = useReducedMotion();
-  if (reduced) {
-    return {
-      initial: { opacity: 0 },
-      animate: { opacity: 1, transition: reducedFade },
-      exit: { opacity: 0, transition: reducedFade },
-    };
-  }
+  const t = reduced ? reducedFade : fade;
   return {
-    initial: { ...motionVariants.hudIn.initial },
-    animate: { ...motionVariants.hudIn.animate, transition: { y: spring.ui, opacity: fade } },
-    exit: { ...motionVariants.hudIn.exit, transition: fade },
+    initial: { opacity: 0 },
+    animate: { opacity: 1, transition: t },
+    exit: { opacity: 0, transition: t },
   };
 }
 

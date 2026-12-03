@@ -76,6 +76,11 @@
   --titlebar-inset: 52px;  /* titlebar strip height; content starts below */
   /* Traffic lights' centreline from the window top. The app measures the real value on macOS and overrides this. */
   --titlebar-center: 26px;
+  /* Right edge of the zoom button from the window's left edge; measured on macOS like --titlebar-center. */
+  --titlebar-lights-end: 72px;
+  /* Where the window's sidebar toggle starts, and where a strip's content starts when the toggle floats over it. */
+  --titlebar-toggle-left: calc(var(--titlebar-lights-end) + 12px);
+  --titlebar-after-toggle: calc(var(--titlebar-toggle-left) + 24px + 12px);
   /* Padding that centres a strip's content on --titlebar-center inside a 52 px strip. */
   --titlebar-pad-top: max(0px, calc(2 * var(--titlebar-center) - var(--titlebar-inset)));
   --titlebar-pad-bottom: max(0px, calc(var(--titlebar-inset) - 2 * var(--titlebar-center)));

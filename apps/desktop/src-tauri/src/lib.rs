@@ -23,6 +23,8 @@ pub mod commands;
 pub mod shortcuts;
 #[cfg(feature = "desktop")]
 pub mod windows;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+pub mod menu;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -135,12 +137,6 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .plugin(tauri_nspanel::init())
-        .on_window_event(|window, event| {
-            // Settings / Welcome closing (main hides itself and syncs in install_close_to_hide).
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                crate::windows::sync_dock_presence(window.app_handle());
-            }
-        })
         .on_page_load(|webview, payload| {
             // The page's CSS needs the traffic lights' centreline once it has loaded (and after a reload).
             if payload.event() == tauri::webview::PageLoadEvent::Finished
@@ -149,13 +145,31 @@ pub fn run() {
             {
                 crate::macos::titlebar::sync(&w);
             }
-        });
+        })
+        .on_window_event(|window, event| {
+            // A closed settings/onboarding window may have been the last visible one: back to the menu bar only.
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                crate::windows::sync_dock_presence(tauri::Manager::app_handle(window));
+            }
+        })
+        .on_menu_event(|app, ev| crate::menu::on_menu_event(app, ev.id().as_ref()));
 
     let app = builder
         .setup(|app| {
             let handle = app.handle().clone();
+            // Menu bar app until a window shows (windows::sync_dock_presence flips it to a regular app then).
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                match menu::build(&handle) {
+                    Ok(m) => {
+                        if let Err(e) = app.set_menu(m) {
+                            tracing::warn!(error = %e, "app menu: set_menu failed");
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "app menu: build failed"),
+                }
+            }
             let state = state::AppState::bootstrap(&handle).map_err(|e| {
                 tracing::error!(error = %e, "bootstrap failed");
                 Box::new(e) as Box<dyn std::error::Error>

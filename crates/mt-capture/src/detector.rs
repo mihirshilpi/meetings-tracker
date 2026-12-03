@@ -898,7 +898,11 @@ mod tests {
         /// Detector without any observer data.
         fn bare() -> Self {
             Self {
-                d: TeamsDetector::new(DetectorConfig::default()),
+                // The arrow tests below are written against a 5 s confirm; the shipped value has its own test.
+                d: TeamsDetector::new(DetectorConfig {
+                    call_end_confirm_ms: 5_000,
+                    ..DetectorConfig::default()
+                }),
                 t0: Instant::now(),
             }
         }
@@ -1202,6 +1206,61 @@ mod tests {
         h.input(5000, DetectorInput::RecordingStarted { call_id: Some(&id) });
         assert!(matches!(h.d.state(), DetectorState::InCall { call_id, .. } if *call_id == id));
         assert_eq!(h.d.current_call().map(|c| c.call_id.clone()), Some(id));
+    }
+
+    /// With the shipped timings a hang-up is reported on the first tick a second after both signals are gone.
+    #[test]
+    fn hanging_up_is_reported_within_a_second_or_two() {
+        let mut h = H {
+            d: TeamsDetector::new(DetectorConfig::default()),
+            t0: Instant::now(),
+        };
+        h.apps(0, true);
+        let id = h.in_call();
+        // Presenting (no window, microphone held) and a mute (window, no microphone) still do not end it.
+        h.window(10_000, None);
+        assert!(h.ticks(11_000, 60_000).is_empty());
+        h.window(61_000, Some("Q4 planning sync"));
+        h.mic(70_000, &[]);
+        assert!(h.ticks(71_000, 120_000).is_empty());
+        h.mic(121_000, &[HELPER_PID]);
+        // Hang-up at 300.0 s: the window poll and the microphone event arrive, the next tick reports it.
+        h.mic(300_000, &[]);
+        h.window(300_400, None);
+        assert!(h.tick(301_000).is_empty());
+        assert_eq!(h.tick(302_000), vec![ended(&id)]);
+    }
+
+    /// While he presents, Teams replaces the meeting window with a compact one and a "Sharing Indicator", so the
+    /// call window can vanish for as long as the share lasts; a mute can drop the microphone briefly. Neither
+    /// alone ends the call. Only both together, held for the confirm time, do (17 Nov: reported 8 to 10 s after
+    /// the last word).
+    #[test]
+    fn presenting_or_a_short_mute_does_not_end_the_call_but_hanging_up_does() {
+        let mut h = H::new();
+        let id = h.in_call();
+        // Starts presenting: no call window for two minutes, Teams still holds the microphone.
+        h.window(10_000, None);
+        assert!(h.ticks(11_000, 130_000).is_empty());
+        // Stops presenting: the window is back.
+        assert!(h.window(131_000, Some("Q4 planning sync")).is_empty());
+        // The microphone drops for two minutes while the window is there.
+        h.mic(140_000, &[]);
+        assert!(h.ticks(141_000, 260_000).is_empty());
+        h.mic(261_000, &[HELPER_PID]);
+        // Both gone for under the confirm time (a window being recreated): still in the call.
+        h.window(270_000, None);
+        h.mic(270_000, &[]);
+        assert!(h.ticks(271_000, 273_000).is_empty());
+        h.window(274_000, Some("Q4 planning sync"));
+        h.mic(274_000, &[HELPER_PID]);
+        assert!(h.ticks(275_000, 290_000).is_empty());
+        assert_eq!(h.d.state_name(), "in_call");
+        // Hangs up: both gone and staying gone.
+        h.window(300_000, None);
+        h.mic(300_000, &[]);
+        assert!(h.ticks(301_000, 304_000).is_empty());
+        assert_eq!(h.tick(305_000), vec![ended(&id)]);
     }
 
     #[test]

@@ -145,17 +145,18 @@ mod tests {
 
     #[test]
     fn config_quotes_the_path() {
+        // Not the real /Applications path: the app may be installed on the machine running the tests.
         let c = mcp_config(Utf8Path::new(
-            "/Applications/Meetings Tracker.app/Contents/MacOS/meetings-mcp",
+            "/nonexistent/Meetings Tracker.app/Contents/MacOS/meetings-mcp",
         ));
         assert!(
             c.code_command
-                .ends_with("-- \"/Applications/Meetings Tracker.app/Contents/MacOS/meetings-mcp\"")
+                .ends_with("-- \"/nonexistent/Meetings Tracker.app/Contents/MacOS/meetings-mcp\"")
         );
         let v: serde_json::Value = serde_json::from_str(&c.desktop_json).expect("json");
         assert_eq!(
             v["mcpServers"]["meetings"]["command"],
-            "/Applications/Meetings Tracker.app/Contents/MacOS/meetings-mcp"
+            "/nonexistent/Meetings Tracker.app/Contents/MacOS/meetings-mcp"
         );
         assert!(!c.binary_present);
     }

@@ -31,13 +31,16 @@ let observerVersion = "0.1.0"
 // MARK: - Adapter (data-driven Teams string tables)
 
 struct Adapter {
-    var version = "2026-10-31"
+    var version = "2026-11-17"
     var bundlePrefixes = ["com.microsoft.teams"]
     var ownerNameContains = ["teams"]
     var titleSuffix = " | Microsoft Teams"
     var mainTitle = "Microsoft Teams"
     var mainPrefixes = ["Chat", "Calendar", "Activity", "Calls", "OneDrive", "Teams NRC", "Viva", "Engage", "Copilot", "Apps"]
     var compactTitles = ["Microsoft Teams Call in progress"]
+    // Seen on Teams 26289 (2026-11-17): while you share, Teams adds a large layer-0 window with exactly this
+    // title. It is not the meeting; it means "sharing".
+    var sharingIndicatorTitles = ["Sharing Indicator"]
     var toolbarMinLayer = 1
     var toolbarMaxHeight = 120.0
     var toolbarMinWidth = 200.0
@@ -48,7 +51,14 @@ struct Adapter {
     var roleSuffixes = ["Organizer", "Presenter", "Attendee"]
     var galleryMarkers = ["Gallery", "Participants", "video"]
     var rosterMarkers = ["Attendees", "In this meeting"]
-    var selfMarkers = ["(You)"]
+    // "Myself video, <name>, …" is the real label of the own tile (Teams 26289); "(You)" was a guess, kept.
+    var selfMarkers = ["Myself video", "(You)"]
+    // Teams (web client inside the desktop app) draws the ring around whoever is talking by adding this CSS
+    // class to an element of that participant's tile. Chromium exposes class lists as AXDOMClassList.
+    var speakingClasses = ["vdi-frame-occlusion"]
+    // Save the call window's tree once per call when the first speaker is resolved, so the result can be
+    // checked against what Teams exposed. Turn off once the rules are verified on real calls.
+    var dumpOnFirstSpeaker = true
     var leaveLabels = ["Hang up", "Leave"]
     var muteLabels = ["Mute microphone", "Unmute microphone"]
 
@@ -62,6 +72,7 @@ struct Adapter {
             "main_title": mainTitle,
             "main_prefixes": mainPrefixes,
             "compact_titles": compactTitles,
+            "sharing_indicator_titles": sharingIndicatorTitles,
             "toolbar": ["min_layer": toolbarMinLayer, "max_height": toolbarMaxHeight, "min_width": toolbarMinWidth],
             "call_window_min": ["w": callWindowMinW, "h": callWindowMinH],
             "tile_roles": tileRoles,
@@ -70,6 +81,8 @@ struct Adapter {
             "gallery_markers": galleryMarkers,
             "roster_markers": rosterMarkers,
             "self_markers": selfMarkers,
+            "speaking_classes": speakingClasses,
+            "dump_on_first_speaker": dumpOnFirstSpeaker,
             "control_labels": ["leave": leaveLabels, "mute": muteLabels],
         ]
     }
@@ -125,12 +138,18 @@ struct Adapter {
         try string("main_title", &adapter.mainTitle)
         try strings("main_prefixes", &adapter.mainPrefixes)
         try strings("compact_titles", &adapter.compactTitles)
+        try strings("sharing_indicator_titles", &adapter.sharingIndicatorTitles)
         try strings("tile_roles", &adapter.tileRoles)
         try strings("state_suffixes", &adapter.stateSuffixes)
         try strings("role_suffixes", &adapter.roleSuffixes)
         try strings("gallery_markers", &adapter.galleryMarkers)
         try strings("roster_markers", &adapter.rosterMarkers)
         try strings("self_markers", &adapter.selfMarkers)
+        try strings("speaking_classes", &adapter.speakingClasses)
+        if let raw = root["dump_on_first_speaker"] {
+            guard let value = raw as? Bool else { throw LoadError.badField("dump_on_first_speaker") }
+            adapter.dumpOnFirstSpeaker = value
+        }
 
         if let raw = root["toolbar"] {
             guard let toolbar = raw as? [String: Any] else { throw LoadError.badField("toolbar") }
@@ -167,6 +186,8 @@ enum RunMode {
     case probe
     case once
     case dumpAx
+    case classify
+    case replay
     case version
     case help
 }
@@ -188,6 +209,8 @@ struct Config {
     var dumpPid: pid_t? = nil
     var dumpDepth = 40
     var dumpOut: String? = nil
+    var diagnosticsDir: String? = nil     // where the call-window AX tree is saved when no names are found
+    var classifyPath: String? = nil       // --classify-windows <file>: classify windows from JSON, no system access
 }
 
 func parseConfig() -> Config {
@@ -233,6 +256,13 @@ func parseConfig() -> Config {
             if let n = peekInt() { config.dumpPid = pid_t(n) }
         case "--dump-depth": if let v = next(), let n = Int(v) { config.dumpDepth = max(1, n) }
         case "--dump-out": if let v = next() { config.dumpOut = v }
+        case "--diagnostics-dir": if let v = next() { config.diagnosticsDir = v }
+        case "--replay-ax":
+            config.mode = .replay
+            if let v = next() { config.classifyPath = v }
+        case "--classify-windows":
+            config.mode = .classify
+            if let v = next() { config.classifyPath = v }
         case "--probe": config.mode = .probe
         case "--once": config.mode = .once
         case "--version": config.mode = .version
@@ -253,7 +283,10 @@ macos-meeting-observer \(observerVersion)
   [--ax on|off] [--ax-timeout-ms 600] [--ax-max-depth 32] [--ax-max-nodes 4000]
   [--adapter <path/to/teams-adapter.json>]  overrides the embedded string tables
   [--prompt]                                ask macOS to show the Accessibility prompt when not trusted
+  [--diagnostics-dir <dir>]                 save the call window's AX tree there (once per call) when no names are found
   --dump-ax [pid] [--dump-depth 40] [--dump-out <path>]   dump the AX tree of every watched pid, exit 0
+  --replay-ax <dump.ndjson>                 run the speaker rules on a saved dump; prints one `replay` line; exit 0
+  --classify-windows <file.json>            classify [{id,title,layer,bounds:{x,y,w,h}}] and print one `windows` line; exit 0
   --probe                                   one hello, apps, windows; exit 0
   --once                                    probe plus one AX pass (roster, active_speaker); exit 0
   --version
@@ -438,6 +471,7 @@ func scanWatchedApps(prefixes: [String], selfPid: pid_t) -> [WatchedApp] {
 enum WindowClass: String {
     case main, call, compact, popout, toolbar, stub
     case chatPopout = "chat_popout"
+    case sharingIndicator = "sharing_indicator"
     case unknown
 }
 
@@ -478,10 +512,11 @@ struct WindowSnapshot {
     var compactWindow: WindowInfo? = nil
     var popouts: [WindowInfo] = []
     var toolbar: WindowInfo? = nil
+    var sharingIndicator: WindowInfo? = nil
     var titlesAvailable = true
 
     var sharing: String {
-        if toolbar != nil { return "local" }
+        if toolbar != nil || sharingIndicator != nil { return "local" }
         return titlesAvailable ? "none" : "unknown"
     }
 
@@ -573,8 +608,15 @@ final class WindowClassifier {
             let isStub = area < 10_000 || w < 200 || h < 200
             let isToolbar = layer >= adapter.toolbarMinLayer && layer > 0 && h <= adapter.toolbarMaxHeight && w >= adapter.toolbarMinWidth
 
+            let isSharingIndicator = adapter.sharingIndicatorTitles.contains {
+                $0.caseInsensitiveCompare(title) == .orderedSame
+            }
+
             var cls = WindowClass.unknown
-            if isToolbar {
+            if isSharingIndicator {
+                // Before every size/layer rule: whatever its geometry, it must never become the call window.
+                cls = .sharingIndicator
+            } else if isToolbar {
                 cls = .toolbar
             } else if isStub {
                 cls = .stub
@@ -613,8 +655,17 @@ final class WindowClassifier {
         snapshot.compactWindow = windows.first { $0.cls == .compact }
         snapshot.popouts = windows.filter { $0.cls == .popout }
         snapshot.toolbar = windows.filter { $0.cls == .toolbar }.max { $0.area < $1.area }
+        snapshot.sharingIndicator = windows.first { $0.cls == .sharingIndicator }
         return snapshot
     }
+}
+
+/// Whether an AX window title is one of Teams' main (non-meeting) windows, by the adapter's tables.
+func classifierIsMainTitle(_ title: String) -> Bool {
+    let adapter = currentAdapter
+    if title == adapter.mainTitle { return true }
+    let bare = title.hasSuffix(adapter.titleSuffix) ? String(title.dropLast(adapter.titleSuffix.count)) : title
+    return adapter.mainPrefixes.contains { bare.hasPrefix($0) }
 }
 
 // MARK: - Accessibility primitives
@@ -672,7 +723,8 @@ func axFrame(_ element: AXUIElement) -> CGRect? {
 }
 
 /// The attributes read for every node in one IPC round trip.
-let nodeAttributes = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXHelp", "AXChildren"]
+let nodeAttributes = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXHelp", "AXChildren",
+                      "AXDOMIdentifier", "AXDOMClassList"]
 
 struct AXNodeInfo {
     var role = ""
@@ -682,6 +734,8 @@ struct AXNodeInfo {
     var value: String?
     var help: String?
     var children: [AXUIElement] = []
+    var domId: String?
+    var domClasses: [String] = []
     var error: AXError = .success
 }
 
@@ -699,6 +753,10 @@ func axReadNode(_ element: AXUIElement) -> AXNodeInfo {
         info.description = axString(element, "AXDescription")
         info.value = axString(element, "AXValue")
         info.children = axElements(element, "AXChildren")
+        info.domId = axString(element, "AXDOMIdentifier")
+        if let value = axCopy(element, "AXDOMClassList").value, CFGetTypeID(value) == CFArrayGetTypeID() {
+            info.domClasses = (value as? [String]) ?? []
+        }
         if !info.role.isEmpty { info.error = .success }
         return info
     }
@@ -718,6 +776,11 @@ func axReadNode(_ element: AXUIElement) -> AXNodeInfo {
     let childrenObject = array[6] as CFTypeRef
     if CFGetTypeID(childrenObject) == CFArrayGetTypeID() {
         info.children = (childrenObject as? [AXUIElement]) ?? []
+    }
+    info.domId = string(7)
+    let classesObject = array[8] as CFTypeRef
+    if CFGetTypeID(classesObject) == CFArrayGetTypeID() {
+        info.domClasses = (classesObject as? [String]) ?? []
     }
     // Large containers (chat history, big galleries): only what is on screen.
     if info.children.count > 64 {
@@ -816,7 +879,99 @@ struct Participant: Equatable {
     }
 }
 
+/// One node of a walked tree, reduced to what the speaker rules need. `path` is the child-index path from the
+/// walk root ("r0.3.1"); a node's parent is its path minus the last component. The same shape is rebuilt from a
+/// saved dump by `--replay-ax`, so the rules can be run on a recorded tree.
+struct TreeRecord {
+    var path: String
+    var role: String
+    var label: String?        // AXDescription, else AXTitle
+    var value: String?
+    var domClasses: [String]
+}
+
+struct SolvedSpeakers {
+    var names: [String] = []      // other participants with the speaking mark, in tree order
+    var selfSpeaking = false
+    var markers = 0               // nodes carrying a speaking class (named or not)
+    var unnamedMarkers = 0
+}
+
+/// Who has the speaking mark. Pure: no AX calls.
+///
+/// A node carrying one of `adapter.speakingClasses` belongs to the tile of the participant who is talking. The
+/// name is not on that node, so it is looked for (1) on the node and its ancestors, nearest first, up to the web
+/// area, and failing that (2) in the text nodes inside the nearest enclosing ancestors. A label is read as
+/// "Name, more, more": the name is what precedes the first comma.
+func solveSpeakers(records: [TreeRecord], parser: LabelParser) -> SolvedSpeakers {
+    var solved = SolvedSpeakers()
+    let marks = Set(parser.adapter.speakingClasses.filter { !$0.isEmpty })
+    guard !marks.isEmpty else { return solved }
+    var byPath: [String: Int] = [:]
+    for (index, record) in records.enumerated() { byPath[record.path] = index }
+
+    func parent(_ path: String) -> String? {
+        guard let dot = path.lastIndex(of: ".") else { return nil }
+        return String(path[..<dot])
+    }
+    enum Candidate { case person(String), me, none }
+    func candidate(_ text: String?) -> Candidate {
+        guard let text else { return .none }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.contains(" | ") { return .none }   // window titles
+        if parser.isSelf(trimmed) { return .me }
+        if parser.isChrome(trimmed) { return .none }
+        let head = trimmed.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
+        let name = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A person, not a sentence or a control: letters present, short, at most five words.
+        guard name.count >= 2, name.count <= 60, name.split(separator: " ").count <= 5,
+              name.rangeOfCharacter(from: .letters) != nil
+        else { return .none }
+        if parser.isChrome(name) { return .none }
+        return .person(name)
+    }
+
+    var seen = Set<String>()
+    for record in records where !marks.isDisjoint(with: record.domClasses) {
+        solved.markers += 1
+        var found = Candidate.none
+        // (1) the node and its ancestors
+        var chain: [String] = []
+        var cursor: String? = record.path
+        while let path = cursor, chain.count < 10, let index = byPath[path] {
+            let node = records[index]
+            if node.role == "AXWebArea" || node.role == "AXWindow" { break }
+            chain.append(path)
+            if case .none = found { found = candidate(node.label) }
+            cursor = parent(path)
+        }
+        // (2) text inside the nearest enclosing ancestors (the tile), smallest enclosure first
+        if case .none = found {
+            for ancestor in chain.dropFirst().prefix(4) {
+                let prefix = ancestor + "."
+                for node in records where node.path.hasPrefix(prefix) && node.role == "AXStaticText" {
+                    found = candidate(node.value ?? node.label)
+                    if case .none = found { continue }
+                    break
+                }
+                if case .none = found { continue }
+                break
+            }
+        }
+        switch found {
+        case .person(let name):
+            if seen.insert(name.lowercased()).inserted { solved.names.append(name) }
+        case .me:
+            solved.selfSpeaking = true
+        case .none:
+            solved.unnamedMarkers += 1
+        }
+    }
+    return solved
+}
+
 struct WalkResult {
+    var records: [TreeRecord] = []
     var tiles: [Participant] = []
     var selfTiles = 0
     var rosterRows: [Participant] = []
@@ -829,16 +984,18 @@ struct WalkResult {
 }
 
 /// Breadth-first walk of one AX subtree collecting tiles and People-pane rows.
-func walkMeetingTree(root: AXUIElement, parser: LabelParser, maxDepth: Int, maxNodes: Int, result: inout WalkResult) {
+func walkMeetingTree(root: AXUIElement, rootPath: String, parser: LabelParser, maxDepth: Int, maxNodes: Int, result: inout WalkResult) {
     struct Item {
         let element: AXUIElement
         let depth: Int
         let inGallery: Bool
         let inRoster: Bool
+        let path: String
+        let insideTile: Bool    // under a node already taken as a tile or roster row
     }
     let adapter = parser.adapter
     let tileRoles = Set(adapter.tileRoles)
-    var queue: [Item] = [Item(element: root, depth: 0, inGallery: false, inRoster: false)]
+    var queue: [Item] = [Item(element: root, depth: 0, inGallery: false, inRoster: false, path: rootPath, insideTile: false)]
     var head = 0
     var timeouts = 0
 
@@ -863,6 +1020,8 @@ func walkMeetingTree(root: AXUIElement, parser: LabelParser, maxDepth: Int, maxN
             continue
         }
         if node.role == "AXWebArea" { result.foundWebArea = true }
+        result.records.append(TreeRecord(path: item.path, role: node.role, label: node.description ?? node.title,
+                                         value: node.value, domClasses: node.domClasses))
 
         let ownText = node.description ?? node.title
         let label: String? = {
@@ -883,7 +1042,7 @@ func walkMeetingTree(root: AXUIElement, parser: LabelParser, maxDepth: Int, maxN
         let inGallery = item.inGallery || isGalleryContainer
 
         var consumed = false
-        if let label {
+        if let label, !item.insideTile {
             let isRow = node.role == "AXRow" || node.role == "AXOutlineRow" || node.subrole == "AXOutlineRow"
             if item.inRoster && isRow {
                 if parser.isSelf(label) {
@@ -906,10 +1065,11 @@ func walkMeetingTree(root: AXUIElement, parser: LabelParser, maxDepth: Int, maxN
                 }
             }
         }
-        // A tile's own subtree (name text, "..." menu) holds nothing more for us.
-        if consumed || item.depth >= maxDepth { continue }
-        for child in node.children {
-            queue.append(Item(element: child, depth: item.depth + 1, inGallery: inGallery, inRoster: inRoster))
+        // A tile's own subtree holds no further tiles, but the speaking mark can sit inside it.
+        if item.depth >= maxDepth { continue }
+        for (offset, child) in node.children.enumerated() {
+            queue.append(Item(element: child, depth: item.depth + 1, inGallery: inGallery, inRoster: inRoster,
+                              path: "\(item.path).\(offset)", insideTile: item.insideTile || consumed))
         }
     }
 }
@@ -955,6 +1115,8 @@ struct AXTarget {
     let appPid: pid_t
     let helperPids: [pid_t]
     let callWindow: WindowInfo?
+    var sharing = false                 // the user is presenting (toolbar or sharing indicator)
+    var skipWindowIds: Set<CGWindowID> = []   // main (chat/calendar) windows: never walked for speakers
 }
 
 final class AXController: @unchecked Sendable {
@@ -983,6 +1145,13 @@ final class AXController: @unchecked Sendable {
     private var lastRosterWalk = Date.distantPast
     private var forceRoster = false
     private var hadCallWindow = false
+    private var dumpedCallWindows: Set<CGWindowID> = []  // one diagnostics dump per call window
+    private var firstSpeakerDumps: Set<CGWindowID> = []
+    private var layoutDumps: Set<String> = []
+    private var pendingLayout = ""
+    private var pendingLayoutTicks = 0
+    private var knownNames: [String] = []                // everyone resolved in this call so far (insertion order)
+    private var domSolvedNames: Set<String> = []         // lowercased; speaking came from the DOM class this tick
 
     private let targetsLock = NSLock()
     private var targets: [AXTarget] = []
@@ -1081,7 +1250,8 @@ final class AXController: @unchecked Sendable {
     private func tick(force: Bool) {
         let now = Date()
         if !force {
-            let interval = available == false ? 10.0 : Double(config.axIntervalMs) / 1000
+            let slow = lastStatusReason == "empty_tree" ? 2.0 : 10.0
+            let interval = available == false ? slow : Double(config.axIntervalMs) / 1000
             if now.timeIntervalSince(lastTick) < interval - 0.05 { return }
             if now < backoffUntil { return }
         }
@@ -1113,6 +1283,8 @@ final class AXController: @unchecked Sendable {
                 hadCallWindow = false
                 emptyPolls = 0
                 tileLabels.removeAll()
+                knownNames.removeAll()
+                layoutDumps.removeAll()
                 emitSpeaker(name: nil, confidence: "none", available: available ?? true, force: true)
             }
             return
@@ -1121,6 +1293,7 @@ final class AXController: @unchecked Sendable {
 
         var result = WalkResult()
         var webAreaPid: pid_t? = nil
+        var walkedRoots: [(pid: pid_t, element: AXUIElement)] = []
         for target in calls {
             guard let callWindow = target.callWindow else { continue }
             var ready = true
@@ -1139,29 +1312,101 @@ final class AXController: @unchecked Sendable {
                 } else if pid != target.appPid {
                     roots = axElements(app, "AXWindows")
                 }
+                // While the user presents, Teams shrinks the meeting to a small floating window and the big
+                // one goes away or is minimised; which of them carries the tiles is not fixed. Walk every other
+                // window of the app except the main (chat/calendar) ones. AXWindows lists minimised windows too.
+                if pid == target.appPid {
+                    for window in axElements(app, "AXWindows") where !roots.contains(where: { CFEqual($0, window) }) {
+                        var id: CGWindowID = 0
+                        if _AXUIElementGetWindow(window, &id) == .success, target.skipWindowIds.contains(id) { continue }
+                        if let title = axString(window, "AXTitle"), classifierIsMainTitle(title) { continue }
+                        roots.append(window)
+                    }
+                }
                 if roots.isEmpty { continue }
                 result.foundWindow = true
                 let hadWebArea = result.foundWebArea
                 for root in roots {
-                    walkMeetingTree(root: root, parser: parser, maxDepth: config.axMaxDepth,
+                    let rootPath = "r\(walkedRoots.count)"
+                    walkedRoots.append((pid: pid, element: root))
+                    walkMeetingTree(root: root, rootPath: rootPath, parser: parser, maxDepth: config.axMaxDepth,
                                     maxNodes: config.axMaxNodes, result: &result)
                 }
                 if !hadWebArea && result.foundWebArea && webAreaPid == nil { webAreaPid = pid }
-                if !result.tiles.isEmpty || !result.rosterRows.isEmpty { break }
+                if !result.tiles.isEmpty || !result.rosterRows.isEmpty
+                    || result.records.contains(where: { !Set(parser.adapter.speakingClasses).isDisjoint(with: $0.domClasses) }) { break }
+            }
+        }
+
+        // Speaking marks (DOM class) on top of whatever the label rules found.
+        let solved = solveSpeakers(records: result.records, parser: parser)
+        domSolvedNames = Set(solved.names.map { $0.lowercased() })
+        for name in solved.names {
+            if let at = result.tiles.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                result.tiles[at].speaking = true
+            } else {
+                result.tiles.append(Participant(name: name, muted: nil, speaking: true, role: nil))
+            }
+        }
+        if solved.selfSpeaking { result.selfTiles += 1 }
+        let hadNames = !knownNames.isEmpty
+        for person in result.tiles + result.rosterRows
+        where !knownNames.contains(where: { $0.caseInsensitiveCompare(person.name) == .orderedSame }) {
+            knownNames.append(person.name)
+        }
+        // People who are in the call but silent right now leave no trace in the tree once names come from the
+        // speaking mark alone; keep them in the roster for the rest of the call.
+        for name in knownNames where !result.tiles.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            result.tiles.append(Participant(name: name, muted: nil, speaking: false, role: nil))
+        }
+        if !hadNames, !knownNames.isEmpty, parser.adapter.dumpOnFirstSpeaker, let dir = config.diagnosticsDir,
+           let callWindow = calls.first?.callWindow, firstSpeakerDumps.insert(callWindow.id).inserted, !walkedRoots.isEmpty {
+            if let path = saveDiagnosticsDump(dir: dir, roots: walkedRoots, reason: "first_speaker", windowTitle: callWindow.meetingName) {
+                emit(["type": "ax_dump", "path": path, "reason": "first_speaker", "nodes_walked": result.nodes])
+            }
+        }
+
+        // The tree looks different when the user starts or stops presenting, or the meeting moves to another
+        // window. Keep one tree per layout (at most four per call) so rules can be checked for each.
+        if let dir = config.diagnosticsDir, let target = calls.first, !walkedRoots.isEmpty, !knownNames.isEmpty {
+            let layout = "\(target.callWindow?.id ?? 0)|\(target.sharing)|\(walkedRoots.count)"
+            if layout == pendingLayout { pendingLayoutTicks += 1 } else { pendingLayout = layout; pendingLayoutTicks = 0 }
+            if pendingLayoutTicks == 5, !layoutDumps.contains(layout), layoutDumps.count < 4 {
+                layoutDumps.insert(layout)
+                // The first layout of a call is already covered by the first_speaker dump.
+                if layoutDumps.count > 1 || !parser.adapter.dumpOnFirstSpeaker {
+                    let reason = target.sharing ? "layout_presenting" : "layout_changed"
+                    if let path = saveDiagnosticsDump(dir: dir, roots: walkedRoots, reason: reason, windowTitle: target.callWindow?.meetingName) {
+                        emit(["type": "ax_dump", "path": path, "reason": reason, "nodes_walked": result.nodes])
+                    }
+                }
             }
         }
 
         if result.tiles.isEmpty && result.rosterRows.isEmpty && result.selfTiles == 0 {
             emptyPolls += 1
-            if emptyPolls >= 10 && available != false {
-                let reason = result.timedOut ? "timeout" : (!result.foundWindow || !result.foundWebArea ? "no_webarea" : "empty_tree")
+            let reason = result.timedOut ? "timeout" : (!result.foundWindow || !result.foundWebArea ? "no_webarea" : "empty_tree")
+            // Names now come from whoever is talking, so a readable tree is legitimately empty until someone
+            // other than the user speaks: give that 45 polls before calling it a failure.
+            if emptyPolls >= (reason == "empty_tree" ? 45 : 10) && available != false {
                 if result.timedOut { emitError(code: "ax_timeout", message: "AX messaging timed out walking the call window") }
                 sendStatus(available: false, reason: reason, webAreaPid: webAreaPid)
                 emitRoster(tiles: [], rows: [], truncated: result.truncated, available: false, force: true)
                 emitSpeaker(name: nil, confidence: "none", available: false, force: true)
-                backoffUntil = now.addingTimeInterval(10)
+                // The tree is there but nothing in it matched: keep what Teams actually exposes, so the
+                // adapter can be written against it instead of guessed.
+                if let dir = config.diagnosticsDir, let callWindow = calls.first?.callWindow,
+                   !dumpedCallWindows.contains(callWindow.id), !walkedRoots.isEmpty {
+                    dumpedCallWindows.insert(callWindow.id)
+                    if let path = saveDiagnosticsDump(dir: dir, roots: walkedRoots, reason: reason, windowTitle: callWindow.meetingName) {
+                        emit(["type": "ax_dump", "path": path, "reason": reason, "nodes_walked": result.nodes])
+                    }
+                }
+                backoffUntil = now.addingTimeInterval(reason == "empty_tree" ? 2 : 10)
             } else if available == false {
-                backoffUntil = now.addingTimeInterval(10)
+                // A readable tree with nobody talking yet looks the same as one we cannot parse: keep looking
+                // often, or the first speaker is found up to 10 s late.
+                backoffUntil = now.addingTimeInterval(lastStatusReason == "empty_tree" ? 2 : 10)
             }
             return
         }
@@ -1189,7 +1434,7 @@ final class AXController: @unchecked Sendable {
         var confidence = "none"
         if !speaking.isEmpty {
             name = speaking.max { (tileLabels[$0.name]?.changedAt ?? .distantPast) < (tileLabels[$1.name]?.changedAt ?? .distantPast) }?.name
-            confidence = "ax_speaking_suffix"
+            confidence = name.map { domSolvedNames.contains($0.lowercased()) } == true ? "ax_dom_class" : "ax_speaking_suffix"
         } else {
             let unmuted = tiles.filter { $0.muted == false }
             let muted = tiles.filter { $0.muted == true }
@@ -1423,7 +1668,9 @@ final class Observer: @unchecked Sendable {
             } else if snapshot.titlesAvailable && !own.isEmpty {
                 reportedNoTitles = false
             }
-            targets.append(AXTarget(appPid: app.pid, helperPids: app.helperPids, callWindow: snapshot.callWindow))
+            targets.append(AXTarget(appPid: app.pid, helperPids: app.helperPids, callWindow: snapshot.callWindow,
+                                    sharing: snapshot.sharing == "local",
+                                    skipWindowIds: Set(snapshot.all.filter { $0.cls == .main || $0.cls == .chatPopout }.map { $0.id })))
 
             var event = snapshot.json()
             let key = canonicalKey(event)
@@ -1444,17 +1691,39 @@ final class Observer: @unchecked Sendable {
 
 // MARK: - AX dump (debug: tune teams-adapter.json on the real machine)
 
+/// Chromium-only attributes that say what a node *is* when its label does not: the DOM id and class list.
+/// Teams marks state (who is speaking, muted) with classes far more reliably than with label text.
+func axDomHints(_ element: AXUIElement) -> [String: Any] {
+    var out: [String: Any] = [:]
+    if let id = axString(element, "AXDOMIdentifier") { out["dom_id"] = id }
+    if let value = axCopy(element, "AXDOMClassList").value, CFGetTypeID(value) == CFArrayGetTypeID(),
+       let classes = value as? [String], !classes.isEmpty {
+        out["dom_classes"] = classes
+    }
+    if let roleDescription = axString(element, "AXRoleDescription") { out["role_description"] = roleDescription }
+    return out
+}
+
 func dumpAX(pids: [pid_t], maxDepth: Int, maxNodes: Int, timeoutMs: Int, write: (String) -> Void) {
+    for pid in pids {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, Float(timeoutMs) / 1000)
+        axAssertEnablement(app)
+        dumpAXSubtree(root: app, pid: pid, rootPath: "0", isApplication: true, maxDepth: maxDepth, maxNodes: maxNodes, write: write)
+    }
+}
+
+/// Depth-first dump of one subtree as `ax_node` lines. Returns the number of nodes written.
+@discardableResult
+func dumpAXSubtree(root: AXUIElement, pid: pid_t, rootPath: String, isApplication: Bool, maxDepth: Int, maxNodes: Int,
+                   write: (String) -> Void) -> Int {
     struct Item {
         let element: AXUIElement
         let depth: Int
         let path: String
     }
-    for pid in pids {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, Float(timeoutMs) / 1000)
-        axAssertEnablement(app)
-        var stack: [Item] = [Item(element: app, depth: 0, path: "0")]
+    do {
+        var stack: [Item] = [Item(element: root, depth: 0, path: rootPath)]
         var count = 0
         // Depth-first keeps parent/child lines adjacent, which is easier to read.
         while let item = stack.popLast() {
@@ -1478,6 +1747,7 @@ func dumpAX(pids: [pid_t], maxDepth: Int, maxNodes: Int, timeoutMs: Int, write: 
                 "children": node.children.count,
             ]
             if node.error != .success { line["ax_error"] = Int(node.error.rawValue) }
+            for (key, value) in axDomHints(item.element) { line[key] = value }
             if let frame = axFrame(item.element) {
                 line["frame"] = ["x": Double(frame.origin.x), "y": Double(frame.origin.y), "w": Double(frame.width), "h": Double(frame.height)]
             }
@@ -1489,7 +1759,7 @@ func dumpAX(pids: [pid_t], maxDepth: Int, maxNodes: Int, timeoutMs: Int, write: 
             if item.depth >= maxDepth { continue }
             // The application element answers AXWindows; AXChildren may omit some windows.
             var children = node.children
-            if item.depth == 0 {
+            if item.depth == 0 && isApplication {
                 let windows = axElements(item.element, "AXWindows")
                 if !windows.isEmpty { children = windows }
             }
@@ -1497,7 +1767,46 @@ func dumpAX(pids: [pid_t], maxDepth: Int, maxNodes: Int, timeoutMs: Int, write: 
                 stack.append(Item(element: child, depth: item.depth + 1, path: "\(item.path).\(offset)"))
             }
         }
+        return count
     }
+}
+
+/// Saves the AX tree under `roots` (the call window as each Teams process sees it) to
+/// `<dir>/teams-ax-<epoch ms>.ndjson`, mode 0600, and keeps the eight newest files. The file holds what is on
+/// screen in the meeting window (participant names, visible captions or chat), so it never leaves this folder
+/// by itself. Returns the path written.
+func saveDiagnosticsDump(dir: String, roots: [(pid: pid_t, element: AXUIElement)], reason: String, windowTitle: String?) -> String? {
+    let fm = FileManager.default
+    do {
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    } catch {
+        diag("diagnostics: cannot create \(dir): \(error.localizedDescription)")
+        return nil
+    }
+    let path = (dir as NSString).appendingPathComponent("teams-ax-\(nowMs()).ndjson")
+    guard fm.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600]),
+          let handle = FileHandle(forWritingAtPath: path)
+    else {
+        diag("diagnostics: cannot write \(path)")
+        return nil
+    }
+    let write: (String) -> Void = { handle.write(Data(($0 + "\n").utf8)) }
+    write(lineJSON(["type": "ax_dump_header", "reason": reason, "observer": observerVersion,
+                    "adapter_version": currentAdapter.version, "window_title": jsonOrNull(windowTitle),
+                    "pids": roots.map { Int($0.pid) }]))
+    var total = 0
+    for (index, root) in roots.enumerated() {
+        total += dumpAXSubtree(root: root.element, pid: root.pid, rootPath: "r\(index)", isApplication: false,
+                               maxDepth: 60, maxNodes: 6000, write: write)
+    }
+    handle.closeFile()
+    // Keep the newest five.
+    if let names = try? fm.contentsOfDirectory(atPath: dir) {
+        let dumps = names.filter { $0.hasPrefix("teams-ax-") && $0.hasSuffix(".ndjson") }.sorted()
+        for old in dumps.dropLast(8) { try? fm.removeItem(atPath: (dir as NSString).appendingPathComponent(old)) }
+    }
+    diag("diagnostics: saved \(total) AX nodes to \(path) (\(reason))")
+    return path
 }
 
 func lineJSON(_ object: [String: Any]) -> String {
@@ -1585,6 +1894,54 @@ if let path = config.adapterPath {
     } catch {
         adapterError = "\(error) (\(path)); using the embedded table"
     }
+}
+
+if config.mode == .replay {
+    // Pure: the tree comes from a saved dump (`ax_node` lines), so the rules can be tested without Teams.
+    guard let path = config.classifyPath, let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+        diag("--replay-ax needs a readable dump")
+        exit(2)
+    }
+    var records: [TreeRecord] = []
+    for line in text.split(separator: "\n") {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              object["type"] as? String == "ax_node", let nodePath = object["path"] as? String
+        else { continue }
+        records.append(TreeRecord(path: nodePath, role: object["role"] as? String ?? "",
+                                  label: (object["description"] as? String) ?? (object["title"] as? String),
+                                  value: object["value"] as? String,
+                                  domClasses: object["dom_classes"] as? [String] ?? []))
+    }
+    let solved = solveSpeakers(records: records, parser: LabelParser(adapter: currentAdapter))
+    emit(["type": "replay", "nodes": records.count, "speakers": solved.names, "self_speaking": solved.selfSpeaking,
+          "markers": solved.markers, "unnamed_markers": solved.unnamedMarkers])
+    exit(0)
+}
+
+if config.mode == .classify {
+    // Pure: windows come from a JSON file, so the classification rules can be tested without Teams.
+    guard let path = config.classifyPath, let data = FileManager.default.contents(atPath: path),
+          let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+    else {
+        diag("--classify-windows needs a readable JSON array")
+        exit(2)
+    }
+    let windows: [WindowInfo] = list.enumerated().map { index, w in
+        let b = w["bounds"] as? [String: Any] ?? [:]
+        func num(_ key: String) -> Double { (b[key] as? NSNumber)?.doubleValue ?? 0 }
+        return WindowInfo(id: CGWindowID((w["id"] as? NSNumber)?.uint32Value ?? UInt32(index + 1)), ownerPid: 1,
+                          title: w["title"] as? String,
+                          bounds: CGRect(x: num("x"), y: num("y"), width: num("w"), height: num("h")),
+                          layer: (w["layer"] as? NSNumber)?.intValue ?? 0, onScreen: true)
+    }
+    var event = WindowClassifier(adapter: currentAdapter).classify(ownerPid: 1, windows: windows).json()
+    event["v"] = 1
+    event["ts"] = nowMs()
+    if let data = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]) {
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data([0x0a]))
+    }
+    exit(0)
 }
 
 if config.mode == .dumpAx {

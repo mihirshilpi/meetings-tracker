@@ -627,6 +627,7 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       }));
     });
     on("ui://focus_search", () => setState((s) => ({ focusSearchNonce: s.focusSearchNonce + 1 })));
+    on("ui://toggle_sidebar", () => actions.toggleSidebar());
 
     return () => {
       for (const u of subs) u();

@@ -112,7 +112,7 @@ impl Problem {
             (C::AxAdapter, _) => problem(
                 code,
                 "Speaker names from Teams aren't available right now",
-                "",
+                "Speakers are labelled Speaker 1, 2, … and you can name them later. What Teams exposed was saved for a fix.",
                 action("Report", "report_issue:ax_adapter"),
                 &[A::Names],
             ),

@@ -64,6 +64,7 @@ async fn thirty_second_session_with_every_stream() {
             self_pid: std::process::id(),
             ax: true,
             adapter_path: None,
+            diagnostics_dir: None,
         },
     ));
     let cfg = CaptureConfig {

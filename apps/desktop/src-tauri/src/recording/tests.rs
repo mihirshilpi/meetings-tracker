@@ -235,6 +235,7 @@ struct Harness {
 fn test_cfg() -> ControllerConfig {
     ControllerConfig {
         grace_ms: 200,
+        grace_call_ended_ms: 200,
         resume_window_ms: 5_000,
         heartbeat_ms: 50,
         disk_check_ms: 0,
@@ -739,6 +740,7 @@ async fn quit_finalises_and_defers_the_rest() {
 async fn grace_that_ran_out_during_sleep_ends_at_wake_without_the_sleep() {
     let h = harness();
     h.ctrl.cfg.write().grace_ms = 60_000;
+    h.ctrl.cfg.write().grace_call_ended_ms = 60_000;
     let call_id = CallId::new();
     let ev = h
         .ctrl
@@ -783,6 +785,7 @@ async fn grace_that_ran_out_during_sleep_ends_at_wake_without_the_sleep() {
 async fn grace_with_time_left_survives_a_short_sleep() {
     let h = harness();
     h.ctrl.cfg.write().grace_ms = 60_000;
+    h.ctrl.cfg.write().grace_call_ended_ms = 60_000;
     let call_id = CallId::new();
     h.ctrl
         .start(StartArgs::Teams {
@@ -810,6 +813,7 @@ async fn always_record_switches_to_a_new_call_detected_during_grace() {
 
     let h = harness();
     h.ctrl.cfg.write().grace_ms = 60_000;
+    h.ctrl.cfg.write().grace_call_ended_ms = 60_000;
     let mut settings = Settings::defaults(&h.paths);
     settings.on_call = ipc::OnCall::Always;
     let detection = Arc::new(DetectionService::new(
@@ -1319,4 +1323,99 @@ async fn resume_waits_for_processing_without_holding_the_live_lock() {
     assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_RESUMED), 1);
     h.ctrl.stop(StopCause::User).await.expect("stop");
     h.ctrl.wait_processing_idle().await;
+}
+
+/// 17 Nov 2026, both real calls: the detector reported the call over 8 to 10 s after the last word, and the
+/// recording then ran a fixed 60 s more ("grace started reason=mic-released" at 15:58:33, finished 15:59:33).
+#[test]
+fn a_confirmed_call_end_does_not_wait() {
+    let cfg = ControllerConfig::default();
+    assert_eq!(
+        grace_for(EndSignal::CallEnded, &cfg),
+        0,
+        "no countdown after a definite end"
+    );
+    // Silence, or the microphone alone going quiet (Teams muted mid-call), is a guess and keeps the long wait.
+    assert_eq!(grace_for(EndSignal::Guess, &cfg), 60_000);
+}
+
+/// A recording stopped by the call ending is as long as the call, not the call plus the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_end_stop_ends_the_meeting_where_the_call_ended() {
+    let h = harness();
+    h.ctrl.cfg.write().grace_ms = 60_000;
+    h.ctrl.cfg.write().grace_call_ended_ms = 1_500;
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    let ControllerState::Grace { ends_at, .. } = h.ctrl.state() else {
+        panic!("expected the grace state");
+    };
+    let call_over_at = ends_at - chrono::Duration::milliseconds(1_500);
+    // The wait runs out; the tick stops the recording.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(h.ctrl.state(), ControllerState::Grace { .. }) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        h.ctrl.tick(Instant::now()).await;
+    }
+    let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
+    let ended = m.ended_at.expect("ended_at");
+    assert!(
+        (ended - call_over_at).num_milliseconds().abs() < 200,
+        "meeting ends at the call end ({call_over_at}), got {ended}"
+    );
+    assert!(
+        m.notes.iter().any(|n| n.starts_with(CALL_OVER_NOTE)),
+        "{:?}",
+        m.notes
+    );
+}
+
+#[test]
+fn lines_after_the_call_are_trailing() {
+    use super::processing::starts_after_call;
+    // Real numbers, 17 Nov: the last word began 705.1 s in, the call was reported over at 715.6 s.
+    assert!(!starts_after_call(705_069, 715_600));
+    assert!(!starts_after_call(716_000, 715_600), "inside the slack");
+    assert!(starts_after_call(719_000, 715_600));
+}
+
+/// With the shipped zero grace the recording is finished by the time `on_call_ended` returns: no countdown, no
+/// wait for the next tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_end_stops_the_recording_at_once() {
+    let h = harness();
+    h.ctrl.cfg.write().grace_ms = 60_000;
+    h.ctrl.cfg.write().grace_call_ended_ms = 0;
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    assert!(
+        !matches!(
+            h.ctrl.state(),
+            ControllerState::Grace { .. } | ControllerState::Recording { .. }
+        ),
+        "{:?}",
+        h.ctrl.state()
+    );
+    let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
+    assert!(m.ended_at.is_some());
 }

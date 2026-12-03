@@ -377,6 +377,118 @@ pub fn suggestions(
 /// Share of a cluster's speech that one AX name must cover for the cluster to be that person.
 pub const AX_RECONCILE_SHARE: f64 = 0.60;
 
+/// Drops speaker records no transcript line uses (never "me"). Returns how many were removed.
+///
+/// While a meeting is recorded every stretch of unnamed speech gets a provisional record; once clusters and names
+/// are applied most of those label nothing. Left in place they were counted as people: a two-person call listed 24
+/// speakers (field findings 2026-11-17).
+pub fn prune_unused_speakers(lines: &[TranscriptLine], speakers: &mut SpeakerTable) -> usize {
+    let stats = SpeakerStats::from_lines(lines);
+    let keys: Vec<SpeakerKey> = speakers.records().iter().map(|r| r.key.clone()).collect();
+    keys.iter()
+        .filter(|k| speakers.remove_unused(k, &stats))
+        .count()
+}
+
+/// When the meeting app named exactly one remote speaker in the whole meeting, every other system-audio line that
+/// carries no name of its own is theirs too. Returns that person's name when anything changed.
+///
+/// This is what makes a one-to-one call come out as two speakers: voice clustering alone split one remote voice
+/// into several "Speaker N". It is an inference, not an observation: someone who spoke only while names were
+/// unavailable is attributed to the named person. Lines renamed by the user are left alone, and nothing happens
+/// when two or more names were seen (then the clusters decide).
+pub fn attribute_to_sole_named_speaker(
+    lines: &mut [TranscriptLine],
+    speakers: &mut SpeakerTable,
+) -> Option<String> {
+    let mut named = speakers
+        .records()
+        .iter()
+        .filter(|r| r.source == SpeakerSource::Ax && !r.key.is_me());
+    let sole = named.next()?.key.clone();
+    if named.next().is_some() {
+        return None;
+    }
+    let user_keys: HashSet<SpeakerKey> = speakers
+        .records()
+        .iter()
+        .filter(|r| r.source == SpeakerSource::User)
+        .map(|r| r.key.clone())
+        .collect();
+    let name = speakers.display_name(&sole);
+    let mut changed = false;
+    for l in lines.iter_mut().filter(|l| l.source == Source::System) {
+        if l.speaker_key == sole
+            || l.speaker_source == SpeakerSource::User
+            || user_keys.contains(&l.speaker_key)
+        {
+            continue;
+        }
+        l.speaker_key = sole.clone();
+        l.speaker_source = SpeakerSource::Ax;
+        l.speaker = Some(name.clone());
+        changed = true;
+    }
+    changed.then_some(name)
+}
+
+/// Mic lines shorter than this many words are never judged echo: "Okay. Yeah." matches anything.
+pub const ECHO_MIN_WORDS: usize = 5;
+/// Share of a mic line's word pairs that must also occur in nearby system audio for the line to be echo.
+pub const ECHO_PAIR_SHARE: f64 = 0.6;
+/// How far apart (ms) the two transcriptions of the same speech can land (the engines cut segments differently).
+pub const ECHO_WINDOW_MS: u64 = 30_000;
+
+/// Ids of mic lines that are the other side's voice picked up by the microphone (no headphones): the same words
+/// are in the system-audio transcript within [`ECHO_WINDOW_MS`]. Such a line shows the remote speaker's sentence a
+/// second time under "Me".
+///
+/// A line is echo when at least [`ECHO_PAIR_SHARE`] of its adjacent word pairs occur in the system text around it.
+/// What the user says themselves does not appear in system audio, so their own lines stay; a mic line that mixes
+/// both stays too unless the echo dominates it.
+pub fn mic_echo_lines(lines: &[TranscriptLine]) -> Vec<mt_core::ids::SegmentId> {
+    fn words(text: &str) -> Vec<String> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let system: Vec<(u64, u64, Vec<String>)> = lines
+        .iter()
+        .filter(|l| l.source == Source::System)
+        .map(|l| (l.offset_ms, l.end_ms(), words(&l.text)))
+        .collect();
+    let mut out = Vec::new();
+    for l in lines.iter().filter(|l| l.source == Source::Mic) {
+        let mine = words(&l.text);
+        if mine.len() < ECHO_MIN_WORDS {
+            continue;
+        }
+        let (from, to) = (
+            l.offset_ms.saturating_sub(ECHO_WINDOW_MS),
+            l.end_ms().saturating_add(ECHO_WINDOW_MS),
+        );
+        let mut theirs: HashSet<(&str, &str)> = HashSet::new();
+        for (start, end, w) in &system {
+            if *end >= from && *start <= to {
+                theirs.extend(w.windows(2).map(|p| (p[0].as_str(), p[1].as_str())));
+            }
+        }
+        if theirs.is_empty() {
+            continue;
+        }
+        let pairs = mine.len() - 1;
+        let hits = mine
+            .windows(2)
+            .filter(|p| theirs.contains(&(p[0].as_str(), p[1].as_str())))
+            .count();
+        if hits as f64 / pairs as f64 >= ECHO_PAIR_SHARE {
+            out.push(l.id.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,5 +776,213 @@ mod tests {
         assert_eq!(s[1].meetings, 3);
         let many: Vec<(String, u32)> = (0..20).map(|i| (format!("N{i:02}"), 20 - i)).collect();
         assert_eq!(suggestions(&m, &t, &many).len(), SPEAKER_SUGGESTIONS_MAX);
+    }
+
+    fn said(source: Source, seq: u32, off: u64, dur: u64, text: &str) -> TranscriptLine {
+        let mut l = line(
+            source,
+            seq,
+            off,
+            dur,
+            if source == Source::Mic {
+                SpeakerKey::me()
+            } else {
+                SpeakerKey::unresolved()
+            },
+            if source == Source::Mic {
+                SpeakerSource::Mic
+            } else {
+                SpeakerSource::Diarization
+            },
+        );
+        l.text = text.into();
+        l
+    }
+
+    // The shape of the real two-person call of 2026-11-17: 17 provisional records nobody uses any more, one name
+    // from Teams on the last lines, five voice clusters for one remote voice.
+    #[test]
+    fn two_person_call_ends_with_two_speakers() {
+        let mut t = SpeakerTable::new();
+        for _ in 0..17 {
+            t.allocate(SpeakerSource::Diarization, None);
+        }
+        let named = t.key_for_ax_name("Jennifer McKenney");
+        let mut lines: Vec<TranscriptLine> = Vec::new();
+        for (i, c) in [
+            "speaker_04",
+            "speaker_00",
+            "speaker_15",
+            "speaker_03",
+            "speaker_06",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let key = t.key_for_cluster(c);
+            let i = i as u32;
+            lines.push(line(
+                Source::System,
+                i,
+                u64::from(i) * 30_000,
+                14_000,
+                key,
+                SpeakerSource::Diarization,
+            ));
+        }
+        lines.push(line(
+            Source::System,
+            9,
+            667_000,
+            15_000,
+            named.clone(),
+            SpeakerSource::Ax,
+        ));
+        lines.push(line(
+            Source::Mic,
+            0,
+            1_000,
+            2_000,
+            SpeakerKey::me(),
+            SpeakerSource::Mic,
+        ));
+        assert_eq!(t.records().len(), 24);
+
+        let who = attribute_to_sole_named_speaker(&mut lines, &mut t);
+        assert_eq!(who.as_deref(), Some("Jennifer McKenney"));
+        assert_eq!(prune_unused_speakers(&lines, &mut t), 22);
+        let names: Vec<String> = t.records().iter().map(|r| t.display_name(&r.key)).collect();
+        assert_eq!(names, ["Me", "Jennifer McKenney"]);
+        assert!(
+            lines
+                .iter()
+                .filter(|l| l.source == Source::System)
+                .all(|l| l.speaker_key == named && l.speaker_source == SpeakerSource::Ax)
+        );
+    }
+
+    #[test]
+    fn two_named_speakers_are_left_to_the_clusters() {
+        let mut t = SpeakerTable::new();
+        let a = t.key_for_ax_name("Priya");
+        let b = t.key_for_ax_name("Jon");
+        let c = t.key_for_cluster("speaker_02");
+        let mut lines = vec![
+            line(Source::System, 0, 0, 1_000, a, SpeakerSource::Ax),
+            line(Source::System, 1, 2_000, 1_000, b, SpeakerSource::Ax),
+            line(
+                Source::System,
+                2,
+                4_000,
+                1_000,
+                c.clone(),
+                SpeakerSource::Diarization,
+            ),
+        ];
+        assert_eq!(attribute_to_sole_named_speaker(&mut lines, &mut t), None);
+        assert_eq!(lines[2].speaker_key, c);
+        assert_eq!(prune_unused_speakers(&lines, &mut t), 0);
+    }
+
+    #[test]
+    fn a_user_rename_survives_the_sole_speaker_rule() {
+        let mut t = SpeakerTable::new();
+        let named = t.key_for_ax_name("Priya");
+        let renamed = t.key_for_user_name("Guest from Acme").expect("key");
+        let mut lines = vec![
+            line(Source::System, 0, 0, 1_000, named, SpeakerSource::Ax),
+            line(
+                Source::System,
+                1,
+                2_000,
+                1_000,
+                renamed.clone(),
+                SpeakerSource::User,
+            ),
+        ];
+        assert_eq!(attribute_to_sole_named_speaker(&mut lines, &mut t), None);
+        assert_eq!(lines[1].speaker_key, renamed);
+    }
+
+    #[test]
+    fn mic_echo_of_the_other_side_is_found_and_own_speech_kept() {
+        // Wording from the real call: the remote sentence appears under "Me" 13 s before the system-audio segment.
+        let lines = vec![
+            said(
+                Source::Mic,
+                0,
+                675_000,
+                9_000,
+                "I think. Okay. Then maybe share this with her but when you're on that call",
+            ),
+            said(
+                Source::Mic,
+                1,
+                690_000,
+                8_000,
+                "I don't know. I'm surprised she hasn't moved the meeting. She usually moves it. Um so I'll see",
+            ),
+            said(
+                Source::System,
+                0,
+                688_000,
+                14_000,
+                "But just I don't know. I'm surprised she hasn't moved the meeting. She usually moves it. Um, so I'll see if she actually meets with me today.",
+            ),
+            said(Source::Mic, 2, 700_000, 1_000, "Okay. Yeah."),
+            // Same words, but half an hour away: not echo.
+            said(
+                Source::Mic,
+                3,
+                2_500_000,
+                8_000,
+                "I'm surprised she hasn't moved the meeting. She usually moves it.",
+            ),
+        ];
+        let echo = mic_echo_lines(&lines);
+        assert_eq!(echo, vec![lines[1].id.clone()]);
+    }
+
+    /// Dry run on a real meeting folder (reads only): `MT_REAL_MEETING=<dir> cargo test -p mt-transcribe --lib
+    /// real_meeting_dry_run -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs MT_REAL_MEETING=<meeting dir>"]
+    fn real_meeting_dry_run() {
+        let dir = std::env::var("MT_REAL_MEETING").expect("MT_REAL_MEETING");
+        let dir = camino::Utf8Path::new(&dir);
+        let (mut lines, _) = mt_core::store::transcript::read_transcript(dir).expect("transcript");
+        let meeting: MeetingJson =
+            serde_json::from_slice(&std::fs::read(dir.join("meeting.json")).expect("meeting.json"))
+                .expect("json");
+        let mut t = SpeakerTable::from_json(&meeting);
+        let before = t.records().len();
+        let echo = mic_echo_lines(&lines);
+        let mic = lines.iter().filter(|l| l.source == Source::Mic).count();
+        println!("mic lines {mic}, echo {}", echo.len());
+        for l in lines.iter().filter(|l| echo.contains(&l.id)) {
+            println!(
+                "  ECHO {:>4}s {}",
+                l.offset_ms / 1000,
+                l.text.chars().take(90).collect::<String>()
+            );
+        }
+        for l in lines
+            .iter()
+            .filter(|l| l.source == Source::Mic && !echo.contains(&l.id))
+        {
+            println!(
+                "  KEEP {:>4}s {}",
+                l.offset_ms / 1000,
+                l.text.chars().take(90).collect::<String>()
+            );
+        }
+        lines.retain(|l| !echo.contains(&l.id));
+        let who = attribute_to_sole_named_speaker(&mut lines, &mut t);
+        let pruned = prune_unused_speakers(&lines, &mut t);
+        let names: Vec<String> = t.records().iter().map(|r| t.display_name(&r.key)).collect();
+        println!(
+            "speakers {before} -> {} {names:?}; sole named {who:?}; pruned {pruned}",
+            names.len()
+        );
     }
 }

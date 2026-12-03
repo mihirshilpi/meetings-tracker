@@ -511,6 +511,7 @@ impl CaptureSession {
                 frames,
                 presenting: None,
                 names_up: false,
+                adapter_problem: false,
             };
             // Initial snapshot so a session started mid-call knows the title, roster and AX state.
             let snap = observer.latest();
@@ -596,6 +597,12 @@ impl Drop for CaptureSession {
 // ---------------------------------------------------------------------------------------------------------------
 // pumps
 // ---------------------------------------------------------------------------------------------------------------
+
+/// Keyframes error codes that mean "no snapshot was taken" (as opposed to a permission problem, which has its own
+/// banner, or `start_failed`/`unsupported_os`, which end the helper and are reported when the supervisor gives up).
+fn frames_error_is_capture_failure(code: &str) -> bool {
+    matches!(code, "capture_failed" | "write_failed")
+}
 
 fn tap_problem(reason: &str) -> ProblemCode {
     if reason == "permission_denied" {
@@ -703,6 +710,8 @@ async fn mic_pump(
 async fn frames_pump(shared: Arc<Shared>, mut rx: mpsc::Receiver<SupervisorEvent<FramesEvent>>) {
     let mut revoked = false;
     let mut gave_up = false;
+    // `frames_sidecar` raised because captures fail while the helper itself is alive.
+    let mut capture_failing = false;
     while let Some(ev) = rx.recv().await {
         match ev {
             SupervisorEvent::Ready { .. } => {
@@ -719,6 +728,12 @@ async fn frames_pump(shared: Arc<Shared>, mut rx: mpsc::Receiver<SupervisorEvent
             }
             SupervisorEvent::Event(frame @ FramesEvent::Frame { .. }) => {
                 shared.stats.lock().frames += 1;
+                if capture_failing {
+                    capture_failing = false;
+                    shared
+                        .emit(CaptureEvent::ProblemCleared(ProblemCode::FramesSidecar))
+                        .await;
+                }
                 shared
                     .emit(CaptureEvent::FrameKept { entry_raw: frame })
                     .await;
@@ -739,6 +754,17 @@ async fn frames_pump(shared: Arc<Shared>, mut rx: mpsc::Receiver<SupervisorEvent
                             .emit(CaptureEvent::Problem(ProblemCode::ScreenRevoked))
                             .await;
                     }
+                } else if frames_error_is_capture_failure(&code)
+                    && !capture_failing
+                    && !revoked
+                    && !shared.stopping.is_cancelled()
+                {
+                    // The helper reports a failing capture once and keeps trying; until a frame arrives the
+                    // meeting is getting no snapshots, which used to be visible only in the log.
+                    capture_failing = true;
+                    shared
+                        .emit(CaptureEvent::Problem(ProblemCode::FramesSidecar))
+                        .await;
                 }
             }
             SupervisorEvent::GaveUp { reason } => {
@@ -779,6 +805,14 @@ struct ObserverForwarder {
     frames: Arc<tokio::sync::Mutex<Option<ScreenFramesClient>>>,
     presenting: Option<PresentingMode>,
     names_up: bool,
+    /// `ax_adapter` is raised.
+    adapter_problem: bool,
+}
+
+/// Reasons the helper gives for "Accessibility is granted, but no names came out of Teams' window".
+/// `ax_not_trusted` / `disabled` are the user's choice and have their own UI (the Accessibility nudge).
+fn names_reason_is_adapter_failure(reason: &str) -> bool {
+    matches!(reason, "empty_tree" | "no_webarea" | "timeout")
 }
 
 impl ObserverForwarder {
@@ -794,7 +828,27 @@ impl ObserverForwarder {
     }
 
     async fn names(&mut self, up: bool, reason: &str) {
-        if !self.shared.names || up == self.names_up {
+        if !self.shared.names {
+            return;
+        }
+        // Teams' tree is readable but nothing in it looked like a participant (or it could not be read at all):
+        // without this the meeting silently ends up with "Speaker 1, 2, ..." and nobody knows why.
+        // Raised by a failing walk, cleared only when names actually arrive.
+        let adapter_failed = if up {
+            false
+        } else {
+            self.adapter_problem || names_reason_is_adapter_failure(reason)
+        };
+        if adapter_failed != self.adapter_problem && !self.shared.stopping.is_cancelled() {
+            self.adapter_problem = adapter_failed;
+            let ev = if adapter_failed {
+                CaptureEvent::Problem(ProblemCode::AxAdapter)
+            } else {
+                CaptureEvent::ProblemCleared(ProblemCode::AxAdapter)
+            };
+            self.shared.emit(ev).await;
+        }
+        if up == self.names_up {
             return;
         }
         self.names_up = up;
@@ -893,6 +947,31 @@ mod tests {
             Some(PresentingMode::Off)
         );
         assert_eq!(ObserverForwarder::presenting_for(&w("unknown")), None);
+    }
+
+    #[test]
+    fn only_unreadable_teams_trees_raise_the_adapter_problem() {
+        // What the installed app logged in every Teams meeting up to 2026-11-17: `reason=empty_tree`.
+        for reason in ["empty_tree", "no_webarea", "timeout"] {
+            assert!(names_reason_is_adapter_failure(reason), "{reason}");
+        }
+        for reason in [
+            "ax_not_trusted",
+            "disabled",
+            "unavailable",
+            "observer_unavailable",
+            "",
+        ] {
+            assert!(!names_reason_is_adapter_failure(reason), "{reason}");
+        }
+    }
+
+    #[test]
+    fn failing_captures_are_a_visible_problem() {
+        assert!(frames_error_is_capture_failure("capture_failed"));
+        assert!(frames_error_is_capture_failure("write_failed"));
+        assert!(!frames_error_is_capture_failure("permission_denied"));
+        assert!(!frames_error_is_capture_failure("start_failed"));
     }
 
     #[test]

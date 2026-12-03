@@ -17,7 +17,9 @@ pub const OPEN_MEETING_DELAY_MS: u64 = 100;
 /// Processing stage attempts before recovery skips the stage.
 pub const PROCESSING_MAX_ATTEMPTS: u32 = 3;
 /// Unresolved system segments closer than this share one allocated speaker (1.5.4).
-pub const UNRESOLVED_RUN_GAP_MS: u64 = 3_000;
+// 3 s made a new "Speaker N" for almost every remote utterance (17 in a 12-minute call with one remote voice);
+// who is who is only known after clustering, so until then unnamed speech stays one speaker across pauses.
+pub const UNRESOLVED_RUN_GAP_MS: u64 = 120_000;
 /// Minimum share of a segment an AX active speaker must cover to name it (1.5.4).
 pub const SPEAKER_SHARE_MIN: f64 = 0.5;
 pub const HUD_WIDTH: f64 = 360.0;

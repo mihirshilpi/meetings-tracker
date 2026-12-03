@@ -6,6 +6,7 @@ members = [
   "crates/mt-capture/tests/fakes",     # package name mt-fakes
   "crates/mt-transcribe",
   "crates/mt-mcp",
+  "crates/mt-live",
   "apps/desktop/src-tauri",
 ]
 
@@ -72,6 +73,7 @@ window-vibrancy = "0.8"
 mt-core = { path = "crates/mt-core" }
 mt-capture = { path = "crates/mt-capture" }
 mt-transcribe = { path = "crates/mt-transcribe" }
+mt-live = { path = "crates/mt-live" }
 
 [profile.release]
 lto = "thin"

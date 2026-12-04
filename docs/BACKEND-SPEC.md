@@ -1719,7 +1719,7 @@ Every FSM in this section is a pure Rust type with `fn step(&mut self, input) ->
 | `FINISH_IDLE_TIMEOUT_MS` | 10 000 | SegmentAccumulator | after `Done` sent, no frame for 10 s → emit pending partial with `truncated=true` |
 | `FINISH_HARD_TIMEOUT_MS` | 30 000 | StreamHandle | absolute cap on `finish()` |
 | `GATE_RMS` / `GATE_HANGOVER_MS` | 0.001 / 800 | Gate | RMS gating before WS |
-| `OFFLINE_CUT_SILENCE_MS` / `OFFLINE_MAX_UTTERANCE_MS` | 700 / 15 000 | SherpaOfflineWs | utterance segmentation for the fallback engine |
+| `OFFLINE_CUT_SILENCE_MS` / `OFFLINE_SOFT_UTTERANCE_MS` + `OFFLINE_SOFT_CUT_SILENCE_MS` / `OFFLINE_MAX_UTTERANCE_MS` | 600 / 6 000 + 300 / 15 000 | SherpaOfflineWs | utterance segmentation for the fallback engine |
 | `MAX_SPEAKER_COUNT` | 8 ✔ | merge_clusters | clusters beyond 8 by speech time fold into "Speaker 8" |
 | `DIARIZE_THRESHOLD` / `MIN_ON` / `MIN_OFF` | 0.55 / 0.2 s / 0.5 s | Diarizer | sherpa-onnx-diarize args |
 | `DIARIZE_TIMEOUT` | `max(60 min, 2 s × audio_s + 60 s)` | Diarizer | kill → `diarization_failed` |
@@ -2422,7 +2422,7 @@ Fixture files (`crates/mt-capture/tests/fixtures/`, `crates/mt-transcribe/tests/
 - `accumulator`: latest-wins per segment, segment advance emits Final, sent-time mapping with gated gaps, idle timeout emits `truncated=true`, reconnect renumbering.
 - `gate`: RMS threshold + hangover; no send on pure silence; hangover carries 800 ms.
 - `sherpa_server`: readiness by log line and by TCP connect; port scan skips occupied ports (bind one in the test); restart budget → `Unavailable`; thread-flag computation for 8/10/12/16 cores.
-- `offline`: utterance cutter (700 ms / 15 s) on the speech-like fixture.
+- `offline`: utterance cutter (600 ms, 300 ms once 6 s long, 15 s) on the speech-like fixture.
 - `diarize`: `parse_stdout` on `diarize-10min.txt`; timeout path with `--hang`; exit code non-zero ⇒ empty clusters; progress ≤ 2 Hz.
 - `merge`: `merge_clusters` majority overlap, `cap_speaker_clusters` folds to 8, `reconcile_ax_names` by cluster overlap then by name, user names survive re-run, `suggestions` ordering (this_call first, then recent by meeting count).
 - `models`: discovery with `MT_MODELS_FROM`, symlink vs copy install into a temp support dir, `.models.json` marker, probe without sidecars → `present=false` not an error.

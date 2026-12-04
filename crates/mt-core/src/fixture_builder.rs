@@ -367,6 +367,8 @@ pub fn fixture_frames() -> Result<FrameIndex> {
             window_title: title.map(str::to_owned),
             app: (*source == FrameSource::TeamsWindow).then(|| "Microsoft Teams".to_owned()),
             phash: None,
+            ocr_text: None,
+            ocr_words: None,
         });
     }
     Ok(idx)

@@ -92,6 +92,8 @@ pub struct Frame {
     pub path: String,
     pub thumb_path: String,
     pub window_title: Option<String>,
+    /// Text read off the snapshot on device; `None` when it has not been read or shows no text.
+    pub text: Option<String>,
     pub width: u32,
     pub height: u32,
 }

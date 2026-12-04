@@ -6,6 +6,7 @@ pub mod journal;
 pub mod layout;
 pub mod markdown;
 pub mod meeting_json;
+pub mod ocr;
 pub mod speakers;
 pub mod transcript;
 

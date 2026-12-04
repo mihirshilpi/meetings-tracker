@@ -1255,6 +1255,8 @@ mod tests {
                 window_title: Some("Launch plan | Microsoft Teams".into()),
                 app: None,
                 phash: None,
+                ocr_text: None,
+                ocr_words: None,
             });
         }
         idx.replace_frames(&newer.id, &frames).expect("frames");

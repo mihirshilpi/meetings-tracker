@@ -176,3 +176,16 @@ Icons: `<Icon name="record.circle" size={16|20|32} />` from `../../icons`. Names
 ## 9. Accessibility checklist (§9)
 
 List `role="listbox"` + `aria-activedescendant`, rows `role="option"`; segmented control is `role="radiogroup"` (done in the primitive); toggles `role="switch"` (done); filmstrip `role="listbox" aria-label="Snapshots"`, thumbs `aria-label="Snapshot at 08:44, Q3 roadmap.pptx — slide 4"`; scrubber `role="slider"` with `aria-valuetext={formatOffsetSpoken(ms)}`; transcript region `aria-live="polite"` only while following live; status changes go through `actions.announce()` (the shell renders the hidden `role="status"` node). Focus order sidebar → search → list → filmstrip → transcript.
+
+## 10. Editing, marks, People, vocabulary, export
+
+Rust side: `mt_core::ipc_ext` (payloads and event names), `commands/extras.rs` (commands), `extras.rs` (the logic, no Tauri).
+
+- **IPC** (`ipc/index.ts`): `editSegmentText`, `revertSegmentText`, `deleteSegments`, `listMarks`, `addMark(id, offsetMs?, note?)`, `setMarkNote`, `deleteMark`; `getVocabulary`, `setVocabulary`, `dismissVocabularySuggestion`, `applyVocabularyToPast`; `listPeople`, `getPerson`, `getPersonLines`, `addPerson`, `updatePerson`, `mergePeople`, `removePerson`; `getAutomation`, `setAutomation(patch)`, `chooseExportFolder`, `exportNow`, `exportAll`, `testMeetingHook`. Edits are refused while a meeting is live or processing; marks are allowed live.
+- **Events**: `meeting://transcript_edited { meeting_id, segments, deleted }`, `meeting://marks_changed`, `meeting://mark_added`, `vocabulary://changed`, `people://changed`, `automation://changed`, `automation://problem`.
+- **`Segment.asr_text`**: present only when `text` differs from what the recogniser wrote (hand edit or vocabulary). The transcript shows a pencil and offers "Restore Original Wording".
+- **Store**: `MeetingData.marks`, `MeetingData.revision` (bumps on any text edit or delete; the detail regroups on it) and `MeetingData.shape` (bumps when rows appear or disappear away from the tail; row measurements reset). `view: "library" | "people"` and `personId` choose what columns 2 and 3 show; actions `setView`, `selectPerson`, `openMeetingAt(id, offsetMs?)`.
+- **Transcript rows**: `buildRows(groups, frames, partial, marks)` adds `kind: "mark"` rows. A group is edited in place with one field per segment, so each line keeps its timing.
+- **Screens**: `screens/People/` (list column and person page), `Settings/panes/VocabularyPane.tsx`, `Settings/panes/ExportPane.tsx`; the mark shortcut is in the General pane. Pane ids `vocabulary` and `export` are valid for `open_settings`.
+- **Mock**: `ipc/mock/extras.ts` implements all of the above in memory; `__mock.markNow()` does what the global mark shortcut does.
+- **Keys**: double-click or Return on a selected line edits it (Return saves, Esc cancels); `M` marks the playhead (the live position while recording); ⌘4 opens People.

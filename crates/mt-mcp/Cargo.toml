@@ -21,11 +21,20 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 camino.workspace = true
 schemars.workspace = true
-rmcp.workspace = true
+rmcp = { workspace = true, features = ["server-side-http"] }
 base64.workspace = true
+image.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+http.workspace = true
+flate2.workspace = true
+crc32fast.workspace = true
+fs2.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 mt-core = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
-rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 insta = { version = "1", features = ["json"] }

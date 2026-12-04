@@ -1,4 +1,5 @@
-//! `MeetingsServer`: rmcp `ServerHandler` with the five tools and the `meeting://` resources (BACKEND-SPEC 1.4).
+//! `MeetingsServer`: rmcp `ServerHandler` with the tools, the `meeting://` resources and the prompts
+//! (BACKEND-SPEC 1.4, extended; see docs/MCP.md).
 
 use std::sync::Arc;
 
@@ -18,9 +19,9 @@ use rmcp::{
 
 use crate::catalog::{Catalog, internal};
 use crate::tools::{
-    GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION, GetFrameParams,
-    GetFramesParams, GetMeetingParams, LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame,
-    McpMeetingSummary, McpSearchHit, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
+    FramesPage, GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION,
+    GetFrameParams, GetFramesParams, GetMeetingParams, HitsPage, LIST_MEETINGS_DESCRIPTION,
+    ListMeetingsParams, MeetingsPage, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
     is_caller_error,
 };
 
@@ -68,7 +69,7 @@ impl MeetingsServer {
         Ok(Self {
             catalog: Arc::new(Catalog::open(root.clone())),
             root,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::extra_tool_router(),
         })
     }
 
@@ -77,15 +78,20 @@ impl MeetingsServer {
         &self.root
     }
 
-    /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`), all
-    /// `read_only_hint = true, open_world_hint = false`.
-    pub fn tool_names() -> [&'static str; 5] {
+    /// Every tool this server offers, all `read_only_hint = true, open_world_hint = false`: the five of
+    /// BACKEND-SPEC 1.4 and the five of `extra.rs`.
+    pub fn tool_names() -> [&'static str; 10] {
         [
             "list_meetings",
             "get_meeting",
             "search_transcripts",
             "get_frames",
             "get_frame",
+            "get_transcript_context",
+            "list_speakers",
+            "find_mentions",
+            "get_recent_activity",
+            "get_status",
         ]
     }
 
@@ -117,7 +123,7 @@ impl MeetingsServer {
     async fn list_meetings_tool(
         &self,
         params: Parameters<ListMeetingsParams>,
-    ) -> Result<Json<Vec<McpMeetingSummary>>, ToolFailure> {
+    ) -> Result<Json<MeetingsPage>, ToolFailure> {
         Ok(Json(self.list_meetings(params.0).await?))
     }
 
@@ -141,20 +147,21 @@ impl MeetingsServer {
     async fn search_transcripts_tool(
         &self,
         params: Parameters<SearchTranscriptsParams>,
-    ) -> Result<Json<Vec<McpSearchHit>>, ToolFailure> {
+    ) -> Result<Json<HitsPage>, ToolFailure> {
         Ok(Json(self.search_transcripts(params.0).await?))
     }
 
     #[tool(
         name = "get_frames",
         description = GET_FRAMES_DESCRIPTION,
+        output_schema = rmcp::handler::server::tool::schema_for_output::<FramesPage>(),
         annotations(title = "List screen snapshots", read_only_hint = true, open_world_hint = false)
     )]
     async fn get_frames_tool(
         &self,
         params: Parameters<GetFramesParams>,
-    ) -> Result<Json<Vec<McpFrame>>, ToolFailure> {
-        Ok(Json(self.get_frames(params.0).await?))
+    ) -> Result<CallToolResult, ToolFailure> {
+        Ok(self.get_frames(params.0).await?)
     }
 
     #[tool(
@@ -347,7 +354,7 @@ mod tests {
             .filter(|t| t.output_schema.is_some())
             .map(|t| t.name.as_ref())
             .collect();
-        assert_eq!(with_output.len(), 3, "{with_output:?}");
+        assert_eq!(with_output.len(), 7, "{with_output:?}");
     }
 
     #[test]

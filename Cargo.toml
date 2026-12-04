@@ -53,6 +53,13 @@ rubato = "0.16"
 tokio-tungstenite = "0.30"
 # mcp
 rmcp = { version = "3", features = ["server", "transport-io", "macros", "schemars"] }
+# meetings-mcp --http (the tower service is driven by hyper directly; no web framework)
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "service"] }
+http-body-util = "0.1"
+http = "1"
+flate2 = "1"
+crc32fast = "1"
 # tauri (app crate only)
 tauri = { version = "2.12", features = ["tray-icon", "macos-private-api", "image-png", "protocol-asset"] }
 tauri-build = "2.7"

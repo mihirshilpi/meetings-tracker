@@ -5,10 +5,16 @@
 
 mod catalog;
 mod check;
+mod extra;
+mod images;
+mod paging;
 mod resources;
 mod server;
 mod text;
 mod tools;
+
+#[cfg(test)]
+mod tests_extended;
 
 use std::process::ExitCode;
 

@@ -138,7 +138,9 @@ async fn serves_tools_and_resources_over_stdio() {
         .expect("list_meetings");
     assert_ne!(r.is_error, Some(true));
     let list = r.structured_content.expect("structured");
-    assert_eq!(list[0]["id"], FIXTURE_ID);
+    assert_eq!(list["items"][0]["id"], FIXTURE_ID);
+    assert_eq!(list["total"], 1);
+    assert!(list["next_cursor"].is_null());
 
     let r = call("get_meeting", serde_json::json!({ "id": FIXTURE_ID }))
         .await
@@ -154,7 +156,8 @@ async fn serves_tools_and_resources_over_stdio() {
     .expect("search");
     let hits = r.structured_content.expect("structured");
     assert!(
-        hits.as_array()
+        hits["items"]
+            .as_array()
             .is_some_and(|a| !a.is_empty() && a.len() <= 3),
         "{hits}"
     );
@@ -216,7 +219,7 @@ async fn serves_tools_and_resources_over_stdio() {
         .expect("get_frames");
     assert_eq!(
         r.structured_content
-            .and_then(|v| v.as_array().map(Vec::len)),
+            .and_then(|v| v["items"].as_array().map(Vec::len)),
         Some(5)
     );
 

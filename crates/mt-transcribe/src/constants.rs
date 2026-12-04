@@ -37,7 +37,7 @@ pub const OFFLINE_IN_FLIGHT_PER_SOURCE: usize = 2;
 pub const OFFLINE_FRAME_BYTES: usize = 32_000;
 
 /// `--clustering.cluster-threshold`.
-pub const DIARIZE_THRESHOLD: f32 = 0.55;
+pub const DIARIZE_THRESHOLD: f32 = 0.8;
 /// `--min-duration-on` (seconds).
 pub const DIARIZE_MIN_ON_S: f32 = 0.2;
 /// `--min-duration-off` (seconds).

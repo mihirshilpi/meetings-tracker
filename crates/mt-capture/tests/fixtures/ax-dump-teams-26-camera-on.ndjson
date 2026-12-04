@@ -1,0 +1,154 @@
+{"window_title": "Weekly sync", "adapter_version": "2026-11-17", "reason": "layout_presenting", "pids": [27572, 27572], "observer": "0.1.0", "ts": 1796317392671, "type": "ax_dump_header", "v": 1, "note": "Real Teams call window saved by the observer on 2026-12-03 (one-to-one call, the other person has the camera on, the user presents). Names and the title are replaced; nodes outside the stage are reduced to their role."}
+{"type": "ax_node", "v": 1, "ts": 1796317392672, "pid": 27572, "path": "r0", "depth": 0, "role": "AXWindow", "children": 4, "subrole": "AXStandardWindow", "title": "Weekly sync"}
+{"type": "ax_node", "v": 1, "ts": 1796317392672, "pid": 27572, "path": "r0.0", "depth": 1, "role": "AXGroup", "children": 1, "subrole": null, "title": "Weekly sync - Web content", "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392672, "pid": 27572, "path": "r0.0.0", "depth": 2, "role": "AXGroup", "children": 2, "subrole": null, "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392673, "pid": 27572, "path": "r0.0.0.0", "depth": 3, "role": "AXGroup", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392673, "pid": 27572, "path": "r0.0.0.1", "depth": 3, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392673, "pid": 27572, "path": "r0.0.0.1.0", "depth": 4, "role": "AXGroup", "children": 2, "subrole": null, "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392673, "pid": 27572, "path": "r0.0.0.1.0.0", "depth": 5, "role": "AXScrollArea", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392674, "pid": 27572, "path": "r0.0.0.1.0.0.0", "depth": 6, "role": "AXWebArea", "children": 1, "subrole": null, "title": "Weekly sync"}
+{"type": "ax_node", "v": 1, "ts": 1796317392674, "pid": 27572, "path": "r0.0.0.1.0.0.0.0", "depth": 7, "role": "AXGroup", "children": 27, "subrole": "AXWebApplication"}
+{"type": "ax_node", "v": 1, "ts": 1796317392674, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0", "depth": 8, "role": "AXGroup", "children": 2, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392675, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0", "depth": 9, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392675, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0", "depth": 10, "role": "AXGroup", "children": 7, "subrole": null, "dom_classes": ["fui-AppLayout"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392676, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.0", "depth": 11, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392676, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.0.0", "depth": 12, "role": "AXGroup", "children": 3, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392676, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.0.0.0", "depth": 13, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392677, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.0.0.1", "depth": 13, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392677, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.0.0.2", "depth": 13, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392677, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.0.0.2.0", "depth": 14, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392677, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1", "depth": 11, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392678, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0", "depth": 12, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392678, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0.0", "depth": 13, "role": "AXGroup", "children": 3, "subrole": "AXApplicationGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392678, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0.0.0", "depth": 14, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392678, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0.0.0.0", "depth": 15, "role": "AXStaticText", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392678, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0.0.1", "depth": 14, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392679, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0.0.2", "depth": 14, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392679, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.1.0.0.2.0", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392679, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2", "depth": 11, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392680, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0", "depth": 12, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392680, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0", "depth": 13, "role": "AXGroup", "children": 3, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392680, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.0", "depth": 14, "role": "AXToolbar", "children": 3, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392681, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.0.0", "depth": 15, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392681, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.0.1", "depth": 15, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392681, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.0.2", "depth": 15, "role": "AXGroup", "children": 1, "subrole": "AXTimeGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392682, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.0.2.0", "depth": 16, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392682, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.0.2.0.0", "depth": 17, "role": "AXStaticText", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392683, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1", "depth": 14, "role": "AXToolbar", "children": 15, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392683, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.0", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392683, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.1", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392684, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.2", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392684, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.3", "depth": 15, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392684, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.4", "depth": 15, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392685, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.5", "depth": 15, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392685, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.6", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392685, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.7", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392685, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.8", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392686, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.9", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392686, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.10", "depth": 15, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392686, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.11", "depth": 15, "role": "AXSplitter", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392687, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.12", "depth": 15, "role": "AXGroup", "children": 2, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392687, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.12.0", "depth": 16, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392687, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.12.1", "depth": 16, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392688, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.13", "depth": 15, "role": "AXGroup", "children": 2, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392688, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.13.0", "depth": 16, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392688, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.13.1", "depth": 16, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392688, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.1.14", "depth": 15, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392689, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.2", "depth": 14, "role": "AXGroup", "children": 1, "subrole": "AXApplicationGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392689, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.2.0", "depth": 15, "role": "AXGroup", "children": 2, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392689, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.2.0.0", "depth": 16, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392690, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.2.0.0.2.0.1", "depth": 16, "role": "AXPopUpButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392690, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.3", "depth": 11, "role": "AXGroup", "children": 1, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392690, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.3.0", "depth": 12, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392691, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4", "depth": 11, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-AppLayoutArea"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392691, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0", "depth": 12, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392691, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0", "depth": 13, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392691, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0", "depth": 14, "role": "AXGroup", "children": 3, "subrole": null, "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392692, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.0", "depth": 15, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392692, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1", "depth": 15, "role": "AXGroup", "children": 2, "subrole": null, "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392692, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.0", "depth": 16, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392693, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1", "depth": 16, "role": "AXGroup", "children": 2, "subrole": "AXLandmarkMain", "title": "Shared content view", "description": "Shared content view", "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392693, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.0", "depth": 17, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup", "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392693, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1", "depth": 17, "role": "AXGroup", "children": 2, "subrole": null, "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392694, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.0", "depth": 18, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392694, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.0.0", "depth": 19, "role": "AXImage", "children": 0, "subrole": null, "title": "Myself video, Alex Rivera, Has control of production tools, Unmuted, video is on, Fill frame, Has context menu", "description": "Myself video, Alex Rivera, Has control of production tools, Unmuted, video is on, Fill frame, Has context menu", "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392694, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1", "depth": 18, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392694, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0", "depth": 19, "role": "AXGroup", "children": 2, "subrole": null, "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392695, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.0", "depth": 20, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup", "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392696, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1", "depth": 20, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392696, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0", "depth": 21, "role": "AXMenuItem", "children": 3, "subrole": null, "title": "Jon Doe, video is on, Has control of production tools, Context menu is available", "description": "Jon Doe, video is on, Has control of production tools, Context menu is available", "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392696, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.0", "depth": 22, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup", "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392697, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.1", "depth": 22, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Primitive"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392697, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.1.0", "depth": 23, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Flex", "vdi-occlusion"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392697, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.1.0.0", "depth": 24, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": ["fui-Flex"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392697, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.1.0.0.0", "depth": 25, "role": "AXGroup", "children": 1, "subrole": null, "dom_classes": []}
+{"type": "ax_node", "v": 1, "ts": 1796317392698, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.1.0.0.0.0", "depth": 26, "role": "AXStaticText", "children": 0, "subrole": null, "value": "Jon Doe"}
+{"type": "ax_node", "v": 1, "ts": 1796317392698, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.1.1.1.1.0.1.0.2", "depth": 22, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup", "dom_classes": ["fui-Flex", "vdi-frame-occlusion"]}
+{"type": "ax_node", "v": 1, "ts": 1796317392698, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.4.0.0.0.2", "depth": 15, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392699, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.5", "depth": 11, "role": "AXGroup", "children": 1, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392699, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.5.0", "depth": 12, "role": "AXGroup", "children": 2, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392700, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.5.0.0", "depth": 13, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392700, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.5.0.1", "depth": 13, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392700, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.6", "depth": 11, "role": "AXGroup", "children": 1, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392700, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.0.0.6.0", "depth": 12, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392701, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.0.1", "depth": 9, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392701, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.1", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392701, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.2", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392702, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.3", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392702, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.4", "depth": 8, "role": "AXGroup", "children": 1, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392702, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.4.0", "depth": 9, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392703, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.5", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392703, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.6", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392704, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.7", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392704, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.8", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392704, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.9", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392705, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.10", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392705, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.11", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392706, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.12", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392706, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.13", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392706, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.14", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392707, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.15", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392707, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.16", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392707, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.17", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392708, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.18", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392708, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.19", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392708, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.20", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392708, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.21", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392709, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.22", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392709, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.23", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392710, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.24", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392710, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.25", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392710, "pid": 27572, "path": "r0.0.0.1.0.0.0.0.26", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392711, "pid": 27572, "path": "r0.0.0.1.0.1", "depth": 5, "role": "AXGroup", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392711, "pid": 27572, "path": "r0.1", "depth": 1, "role": "AXButton", "children": 0, "subrole": "AXCloseButton"}
+{"type": "ax_node", "v": 1, "ts": 1796317392711, "pid": 27572, "path": "r0.2", "depth": 1, "role": "AXButton", "children": 1, "subrole": "AXFullScreenButton"}
+{"type": "ax_node", "v": 1, "ts": 1796317392712, "pid": 27572, "path": "r0.2.0", "depth": 2, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392712, "pid": 27572, "path": "r0.2.0.0", "depth": 3, "role": "AXGroup", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392712, "pid": 27572, "path": "r0.3", "depth": 1, "role": "AXButton", "children": 0, "subrole": "AXMinimizeButton"}
+{"type": "ax_node", "v": 1, "ts": 1796317392713, "pid": 27572, "path": "r1", "depth": 0, "role": "AXWindow", "children": 1, "subrole": "AXSystemDialog", "title": "Weekly sync"}
+{"type": "ax_node", "v": 1, "ts": 1796317392713, "pid": 27572, "path": "r1.0", "depth": 1, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392714, "pid": 27572, "path": "r1.0.0", "depth": 2, "role": "AXGroup", "children": 2, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392714, "pid": 27572, "path": "r1.0.0.0", "depth": 3, "role": "AXGroup", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392714, "pid": 27572, "path": "r1.0.0.1", "depth": 3, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392715, "pid": 27572, "path": "r1.0.0.1.0", "depth": 4, "role": "AXGroup", "children": 2, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392715, "pid": 27572, "path": "r1.0.0.1.0.0", "depth": 5, "role": "AXScrollArea", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392715, "pid": 27572, "path": "r1.0.0.1.0.0.0", "depth": 6, "role": "AXWebArea", "children": 1, "subrole": null, "title": "Weekly sync"}
+{"type": "ax_node", "v": 1, "ts": 1796317392716, "pid": 27572, "path": "r1.0.0.1.0.0.0.0", "depth": 7, "role": "AXGroup", "children": 5, "subrole": "AXWebApplication"}
+{"type": "ax_node", "v": 1, "ts": 1796317392716, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0", "depth": 8, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392716, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0", "depth": 9, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392717, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0", "depth": 10, "role": "AXGroup", "children": 3, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392717, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.0", "depth": 11, "role": "AXGroup", "children": 1, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392718, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.0.0", "depth": 12, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392718, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.1", "depth": 11, "role": "AXGroup", "children": 1, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392718, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.1.0", "depth": 12, "role": "AXGroup", "children": 3, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392719, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.1.0.0", "depth": 13, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392719, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.1.0.1", "depth": 13, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392719, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.1.0.2", "depth": 13, "role": "AXGroup", "children": 1, "subrole": "AXApplicationGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392720, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.1.0.2.0", "depth": 14, "role": "AXButton", "children": 0, "subrole": null}
+{"type": "ax_node", "v": 1, "ts": 1796317392720, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.2", "depth": 11, "role": "AXGroup", "children": 1, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392720, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.0.0.0.2.0", "depth": 12, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392721, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.1", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392721, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.2", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392721, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.3", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392721, "pid": 27572, "path": "r1.0.0.1.0.0.0.0.4", "depth": 8, "role": "AXGroup", "children": 0, "subrole": "AXEmptyGroup"}
+{"type": "ax_node", "v": 1, "ts": 1796317392721, "pid": 27572, "path": "r1.0.0.1.0.1", "depth": 5, "role": "AXGroup", "children": 0, "subrole": null}

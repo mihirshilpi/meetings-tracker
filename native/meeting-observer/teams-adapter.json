@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-17",
+  "version": "2026-12-04",
   "bundle_prefixes": ["com.microsoft.teams"],
   "owner_name_contains": ["teams"],
   "title_suffix": " | Microsoft Teams",
@@ -15,6 +15,7 @@
   "gallery_markers": ["Gallery", "Participants", "video"],
   "roster_markers": ["Attendees", "In this meeting"],
   "self_markers": ["Myself video", "(You)"],
+  "non_person_labels": ["Shared content view", "Shared content", "Meeting stage", "Meeting content"],
   "speaking_classes": ["vdi-frame-occlusion"],
   "dump_on_first_speaker": true,
   "control_labels": { "leave": ["Hang up", "Leave"], "mute": ["Mute microphone", "Unmute microphone"] }

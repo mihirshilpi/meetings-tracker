@@ -2,6 +2,7 @@
 //! merge and the model manager (BACKEND-SPEC section 1.3). Depends on `mt-core` and on `mt_capture::supervisor` only.
 
 pub mod accumulator;
+pub mod attribution;
 pub mod constants;
 pub mod diarize;
 pub mod engine;

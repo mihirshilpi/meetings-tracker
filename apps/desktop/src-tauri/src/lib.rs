@@ -19,12 +19,12 @@ pub mod tray;
 
 #[cfg(feature = "desktop")]
 pub mod commands;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+pub mod menu;
 #[cfg(feature = "desktop")]
 pub mod shortcuts;
 #[cfg(feature = "desktop")]
 pub mod windows;
-#[cfg(all(feature = "desktop", target_os = "macos"))]
-pub mod menu;
 
 #[cfg(target_os = "macos")]
 pub mod macos;

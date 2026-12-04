@@ -10,6 +10,7 @@ use super::layout::MEETING_JSON;
 pub use super::speakers::SpeakerRecord;
 use super::speakers::SpeakerTable;
 use crate::Result;
+use crate::health::HealthBlock;
 use crate::ids::{CallId, MeetingId};
 use crate::ipc::{App, EngineKind};
 
@@ -74,6 +75,9 @@ pub struct MeetingJson {
     /// Free-form provenance lines ("recovered at launch 2026-…", "diarization failed: …").
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Capture health: verdict, gaps and findings. Meetings recorded before health checks read as `not_checked`.
+    #[serde(default)]
+    pub health: HealthBlock,
 }
 
 /// Where the title came from; once `user`, observer titles are ignored.
@@ -150,6 +154,7 @@ impl MeetingJson {
             diarization: DiarizationInfo::default(),
             resumed_count: 0,
             notes: Vec::new(),
+            health: HealthBlock::default(),
         }
     }
 

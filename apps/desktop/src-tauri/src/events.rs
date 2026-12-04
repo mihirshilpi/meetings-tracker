@@ -145,6 +145,16 @@ pub fn emit_problem_cleared(sink: &dyn EventSink, payload: &ProblemClearedEvent)
     send(sink, EmitTarget::All, EVENT_PROBLEM_CLEARED, payload);
 }
 
+/// `EVENT_HEALTH_CHANGED`.
+pub fn emit_health_changed(sink: &dyn EventSink, payload: &HealthChangedEvent) {
+    send(sink, EmitTarget::All, EVENT_HEALTH_CHANGED, payload);
+}
+
+/// `EVENT_HEALTH_NOTICE`.
+pub fn emit_health_notice(sink: &dyn EventSink, payload: &HealthNoticeEvent) {
+    send(sink, EmitTarget::All, EVENT_HEALTH_NOTICE, payload);
+}
+
 /// `EVENT_PERMISSION_CHANGED`.
 pub fn emit_permission_changed(sink: &dyn EventSink, payload: &PermissionChangedEvent) {
     send(sink, EmitTarget::All, EVENT_PERMISSION_CHANGED, payload);

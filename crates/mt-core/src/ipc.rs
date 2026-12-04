@@ -67,7 +67,37 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub folder_path: String,
     pub has_audio: bool,
+    /// Capture report (verdict, banner line, gaps, findings). `verdict == not_checked` for older meetings.
+    #[serde(default)] pub health: HealthReport,
 }
+
+/// What the meeting page shows about the capture's health.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthReport {
+    pub verdict: crate::health::Verdict,
+    /// Banner line; `None` when the capture was complete or never checked.
+    pub summary: Option<String>,
+    pub gaps: Vec<HealthGap>,
+    pub findings: Vec<HealthFinding>,
+}
+
+/// A stretch that was not captured, with its divider text ("2 min 10 s not captured (call audio restarted)").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthGap { pub from_ms: u64, pub to_ms: u64, pub label: String }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthFinding { pub severity: crate::health::Severity, pub at_ms: u64, pub text: String, pub detail: Option<String> }
+
+/// The state dot of the live recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthStatus { pub state: crate::health::Severity, pub headline: Option<String> }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthChangedEvent { pub meeting_id: MeetingId, #[serde(flatten)] pub status: HealthStatus }
+
+/// A notice the HUD shows once per cause per meeting (`recovered == false`) or its recovery.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthNoticeEvent { pub meeting_id: MeetingId, pub severity: crate::health::Severity, pub text: String, pub recovered: bool }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Segment {
@@ -221,6 +251,8 @@ pub struct RecordingState {
     #[serde(skip_serializing_if = "Option::is_none")] pub grace_ends_at: Option<DateTime<Utc>>,
     pub streams: Streams,
     #[serde(skip_serializing_if = "Option::is_none")] pub problem: Option<Problem>,
+    /// State dot while recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub health: Option<HealthStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -341,6 +373,8 @@ pub const EVENT_MEETING_DELETED: &str = "meeting://deleted";
 pub const EVENT_MEETING_RECOVERED: &str = "meeting://recovered";
 pub const EVENT_PROBLEM_RAISED: &str = "problem://raised";
 pub const EVENT_PROBLEM_CLEARED: &str = "problem://cleared";
+pub const EVENT_HEALTH_CHANGED: &str = "health://changed";
+pub const EVENT_HEALTH_NOTICE: &str = "health://notice";
 pub const EVENT_PERMISSION_CHANGED: &str = "permission://changed";
 pub const EVENT_SETTINGS_CHANGED: &str = "settings://changed";
 pub const EVENT_MODELS_PROGRESS: &str = "models://progress";

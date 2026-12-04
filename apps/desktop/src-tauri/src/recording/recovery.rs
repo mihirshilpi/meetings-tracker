@@ -167,6 +167,13 @@ fn finish_recording(
     meeting.streams.system |= journal.streams.system;
     meeting.streams.snapshots |= journal.streams.snapshots;
     meeting.streams.names |= journal.streams.names;
+    meeting.health.finalise_recovered(
+        meeting.duration_ms,
+        mt_core::health::FinishFacts {
+            segments: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+            frames: meeting.frame_count,
+        },
+    );
     meeting.notes.push(format!(
         "recovered at launch; last segment at {}",
         mt_core::time::format_mm_ss(last_end)

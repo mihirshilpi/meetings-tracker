@@ -203,6 +203,10 @@ pub struct McpMeeting {
     pub speakers: Vec<Speaker>,
     /// Segments in time order, restricted to `from_ms`/`to_ms` when given.
     pub segments: Vec<McpSegment>,
+    /// How complete the capture was: `verdict` is "complete", "partial", "nothing" or "not_checked" (recorded
+    /// before health checks existed); `summary` says what is missing; `gaps` are stretches with no audio or
+    /// transcript, as meeting offsets. Do not treat silence inside a gap as nobody speaking.
+    pub capture: mt_core::ipc::HealthReport,
 }
 
 /// One `search_transcripts` hit.
@@ -420,6 +424,7 @@ pub(crate) fn meeting_json(
         summary: crate::catalog::summary_from_ipc(&loaded.meeting.to_summary(None)),
         speakers: loaded.speakers.to_ipc(&stats),
         segments,
+        capture: loaded.meeting.health.report(),
     }
 }
 

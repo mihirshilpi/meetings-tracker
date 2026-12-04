@@ -374,8 +374,11 @@ export function MeetingDetail() {
         onDismiss: () => appActions.dismissProblem(p.code),
       };
     }
+    // Capture report: what this meeting is missing and why (lowest priority; live problems come first).
+    const captureSummary = !isLive ? detail?.health?.summary : null;
+    if (captureSummary) return { key: "capture-report", text: captureSummary };
     return null;
-  }, [recording.newCall, topProblem, processing, isLive, permissions, settings, loaded, unnamedOnly, id, appActions]);
+  }, [recording.newCall, topProblem, processing, isLive, permissions, settings, loaded, unnamedOnly, id, appActions, detail?.health?.summary]);
 
   /* ───────── Keyboard (§6; app-wide chords such as ⌘N, ⌘., ⌘G live in App.tsx) ───────── */
 

@@ -9,6 +9,7 @@ pub mod detection;
 pub mod events;
 pub mod hooks;
 pub mod hud;
+pub mod live;
 pub mod logging;
 pub mod permissions;
 pub mod platform_api;
@@ -198,6 +199,7 @@ pub fn run() {
                 tracing::warn!(error = %e, "reopen: main unavailable");
             }
         }
+        tauri::RunEvent::Exit => live::shutdown(handle),
         tauri::RunEvent::ExitRequested { api, code, .. } => {
             // `app.exit(0)` from `state::quit` passes through here with `quitting` set.
             let quitting = handle

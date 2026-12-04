@@ -28,6 +28,7 @@ tauri-build.workspace = true
 mt-core.workspace = true
 mt-capture.workspace = true
 mt-transcribe.workspace = true
+mt-live.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

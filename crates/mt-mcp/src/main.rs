@@ -5,6 +5,7 @@
 
 mod catalog;
 mod check;
+mod live;
 mod resources;
 mod server;
 mod text;

@@ -134,6 +134,77 @@
     "annotations": {
       "openWorldHint": false,
       "readOnlyHint": true,
+      "title": "Is a meeting live?"
+    },
+    "description": "Check whether a meeting is being recorded right now by Meetings Tracker. Returns the live meeting (id, title, app, start time, state: recording | ending | ended, how many segments so far, and the speakers named so far) or null when no meeting has been recorded since the live feed was switched on, plus `cursor`, the position to pass to get_live_transcript as `since`. Call this first when asked to follow, listen to or help during a call in progress. Needs the Live Feed switched on in Meetings Tracker's settings; says so when it is off. Read-only.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_live_status"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Follow the meeting in progress"
+    },
+    "description": "Read what is being said in the meeting in progress, as it is transcribed. Returns the lines spoken after `since` (a cursor from the previous call or from get_live_status; omit it on the first call to get everything so far), each as `[mm:ss] Speaker: text`, followed by a line `cursor=N`. Pass that N as `since` next time to get only what is new. To follow a call, call this in a loop with `wait_s` (up to 50): the call then waits for the next speech instead of returning nothing. \"Me\" is the person recording; other speakers have their Teams name once known, else \"Speaker N\" (a later line `--- Speaker 2 is Dana ---` gives the name). Lines are final recognised speech, usually available within a couple of seconds of being spoken; expect occasional misheard words. `since_ms` starts at an offset into the meeting instead of a cursor. format \"json\" returns the raw feed events (segments, speaker changes, snapshots, cards) for exact fields. When the meeting has ended, use get_meeting for the cleaned-up transcript. Read-only.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "format": {
+          "description": "\"text\" (default) or \"json\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Most events to return (default 200, at most 1000).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "Cursor: return what happened after it. Use the `cursor=N` from the previous call. Omit to read from the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "description": "Instead of `since`: start at this offset into the live meeting, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wait_s": {
+          "description": "Wait up to this many seconds (0 to 50) for new speech when there is none yet. Default 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_live_transcript"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
       "title": "Read a meeting transcript"
     },
     "description": "Read one meeting's transcript. The default format \"markdown\" returns a header (title, date and time, duration, participants, snapshot and segment counts) followed by the transcript grouped into speaker paragraphs, each stamped [mm:ss] from the start of the meeting, with an image marker ![mm:ss](meeting://<id>/frames/<n>.jpg) wherever the shared screen changed (call get_frame with that n to see the slide or document). This is the best input for summarising a meeting, extracting decisions, open questions, action items and their owners, and turning them into a task plan or follow-up message. For long meetings, read a window with from_ms/to_ms (milliseconds from the meeting start; e.g. a search_transcripts hit's offset_ms minus 60000 to plus 120000). format \"json\" returns structured data instead: the summary, the speakers with talk time, and every segment with exact offset_ms, duration_ms, speaker and text. Speaker names come from the Teams roster or voice clustering; unidentified voices appear as \"Speaker N\" and \"Me\" is the person who recorded. The text is automatic speech recognition: expect occasional misheard words, especially names and jargon, and a \"partial\" marker where transcription was cut off. Read-only.",
@@ -444,5 +515,72 @@
       },
       "type": "array"
     }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Show a card during the meeting"
+    },
+    "description": "Show the user a short card on their screen during the meeting, in Meetings Tracker's own panel (by default kept out of screen sharing). Use it for something worth interrupting for: the answer to a question that was just asked, a figure or document that was requested, a commitment or deadline they may have missed. Keep `title` to one line that stands alone; put detail in `body` (plain text, a few lines). `kind` is info, answer, alert or action. `url` makes the card open a web page when clicked. `ttl_s` removes it after that many seconds (default: it stays until dismissed). A later card with the same `dedupe_key` replaces the earlier one, so refine an answer instead of stacking cards. Do not send a card for every line; at most a few a minute are accepted. Returns the card id.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "body": {
+          "description": "Optional detail in plain text, up to 4000 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dedupe_key": {
+          "description": "A card with the same key replaces the earlier one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "\"info\" (default), \"answer\", \"alert\" or \"action\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "segment_id": {
+          "description": "Id of the transcript segment this card is about, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "One line, up to 200 characters.",
+          "type": "string"
+        },
+        "ttl_s": {
+          "description": "Seconds until the card removes itself (1 to 3600). Omit to keep it until dismissed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Optional http(s) link opened when the card is clicked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "name": "show_card"
   }
 ]

@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Every app window: core window/event APIs and the plugin calls the pages make. Sidecars are spawned by Rust only (no shell permission).",
-  "windows": ["main", "settings", "onboarding", "hud"],
+  "windows": ["main", "settings", "onboarding", "hud", "cards"],
   "permissions": [
     "core:default",
     "core:event:default",

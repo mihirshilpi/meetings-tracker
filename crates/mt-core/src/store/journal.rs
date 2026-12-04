@@ -9,7 +9,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::atomic::{
-    Durability, atomic_write_json, atomic_write_json_with, io_err, read_json_opt, remove_file_durable,
+    Durability, atomic_write_json, atomic_write_json_with, io_err, read_json_opt,
+    remove_file_durable,
 };
 use super::layout::{
     ACTIVE_JSON, FRAMES_DIR, FRAMES_JSON, MEETING_JSON, PROCESSING_JOURNAL, RECORDING_JOURNAL,

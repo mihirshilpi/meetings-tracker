@@ -601,7 +601,8 @@ mod tests {
             Ok(())
         }
         fn log_sync_barrier(&mut self) -> io::Result<()> {
-            self.barrier.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.barrier
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
         fn log_set_len(&mut self, len: u64) -> io::Result<()> {
@@ -645,7 +646,10 @@ mod tests {
         log.append_line("{}").expect("append");
         drop(log);
         assert_eq!((barrier.load(SeqCst), full.load(SeqCst)), (21, 3));
-        assert_eq!(std::fs::read_to_string(&p).expect("read").lines().count(), 22);
+        assert_eq!(
+            std::fs::read_to_string(&p).expect("read").lines().count(),
+            22
+        );
     }
 
     #[test]

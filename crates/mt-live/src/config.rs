@@ -81,7 +81,10 @@ impl LiveConfig {
                 ));
             }
         }
-        if self.token.len() < 16 || !self.token.is_ascii() || self.token.contains(char::is_whitespace) {
+        if self.token.len() < 16
+            || !self.token.is_ascii()
+            || self.token.contains(char::is_whitespace)
+        {
             self.token = new_token();
         }
         Ok(self)
@@ -109,7 +112,10 @@ impl LiveConfig {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        write_private(&dir.join(CONFIG_FILE), &serde_json::to_vec_pretty(self).unwrap_or_default())
+        write_private(
+            &dir.join(CONFIG_FILE),
+            &serde_json::to_vec_pretty(self).unwrap_or_default(),
+        )
     }
 }
 
@@ -185,21 +191,65 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(CONFIG_FILE)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(dir.path().join(CONFIG_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
     }
 
     #[test]
     fn validation() {
-        let base = LiveConfig { token: new_token(), ..LiveConfig::default() };
-        assert!(LiveConfig { port: 80, ..base.clone() }.validated(false).is_err());
-        assert!(LiveConfig { port: 0, ..base.clone() }.validated(false).is_err());
-        assert!(LiveConfig { port: 0, ..base.clone() }.validated(true).is_ok());
-        assert!(LiveConfig { webhook_url: Some("ftp://x".into()), ..base.clone() }.validated(false).is_err());
-        let c = LiveConfig { webhook_url: Some("  ".into()), ..base.clone() }.validated(false).unwrap();
+        let base = LiveConfig {
+            token: new_token(),
+            ..LiveConfig::default()
+        };
+        assert!(
+            LiveConfig {
+                port: 80,
+                ..base.clone()
+            }
+            .validated(false)
+            .is_err()
+        );
+        assert!(
+            LiveConfig {
+                port: 0,
+                ..base.clone()
+            }
+            .validated(false)
+            .is_err()
+        );
+        assert!(
+            LiveConfig {
+                port: 0,
+                ..base.clone()
+            }
+            .validated(true)
+            .is_ok()
+        );
+        assert!(
+            LiveConfig {
+                webhook_url: Some("ftp://x".into()),
+                ..base.clone()
+            }
+            .validated(false)
+            .is_err()
+        );
+        let c = LiveConfig {
+            webhook_url: Some("  ".into()),
+            ..base.clone()
+        }
+        .validated(false)
+        .unwrap();
         assert_eq!(c.webhook_url, None);
-        let c = LiveConfig { token: "short".into(), ..base }.validated(false).unwrap();
+        let c = LiveConfig {
+            token: "short".into(),
+            ..base
+        }
+        .validated(false)
+        .unwrap();
         assert!(c.token.len() > 40);
     }
 }

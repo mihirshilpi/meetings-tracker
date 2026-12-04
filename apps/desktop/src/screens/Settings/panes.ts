@@ -23,6 +23,7 @@ export const panes: readonly PaneDef[] = [
   { id: "storage", label: "Storage", icon: "externaldrive", tint: "teal" },
   { id: "permissions", label: "Permissions", icon: "hand.raised", tint: "blue" },
   { id: "connect", label: "Connect to Claude", icon: "sparkle", tint: "orange" },
+  { id: "live", label: "Live Feed", icon: "dot.radiowaves", tint: "green" },
   { id: "about", label: "About", icon: "info.circle", tint: "grey" },
 ];
 

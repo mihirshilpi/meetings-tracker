@@ -54,7 +54,10 @@ pub fn live_dir(paths: &mt_core::paths::AppPaths) -> std::path::PathBuf {
 }
 
 /// Top-left of the card stack: the HUD's column, just under the HUD's slot so the two never overlap.
-pub fn cards_origin(display: &crate::platform_api::DisplayFrame, menu_bar_height: f64) -> (f64, f64) {
+pub fn cards_origin(
+    display: &crate::platform_api::DisplayFrame,
+    menu_bar_height: f64,
+) -> (f64, f64) {
     let (x, y) = crate::hud::hud_origin(display, menu_bar_height);
     (x, y + crate::consts::HUD_HEIGHT + CARDS_GAP)
 }
@@ -208,20 +211,24 @@ mod desktop {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            tauri::WebviewWindowBuilder::new(app, WINDOW_CARDS, WebviewUrl::App("cards.html".into()))
-                .title("Meetings Tracker cards")
-                .inner_size(CARDS_WIDTH, 1.0)
-                .resizable(false)
-                .decorations(false)
-                .always_on_top(true)
-                .visible_on_all_workspaces(true)
-                .skip_taskbar(true)
-                .focused(false)
-                .visible(false)
-                .transparent(true)
-                .content_protected(protect)
-                .build()
-                .map_err(|e| crate::Error::Internal(format!("cards window: {e}")))?;
+            tauri::WebviewWindowBuilder::new(
+                app,
+                WINDOW_CARDS,
+                WebviewUrl::App("cards.html".into()),
+            )
+            .title("Meetings Tracker cards")
+            .inner_size(CARDS_WIDTH, 1.0)
+            .resizable(false)
+            .decorations(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .transparent(true)
+            .content_protected(protect)
+            .build()
+            .map_err(|e| crate::Error::Internal(format!("cards window: {e}")))?;
         }
         tracing::info!(protect, "cards panel created");
         Ok(())
@@ -301,14 +308,29 @@ mod tests {
         assert_eq!(app_events::CALL_DETECTED, ipc::EVENT_CALL_DETECTED);
         assert_eq!(app_events::RECORDING_STARTED, ipc::EVENT_RECORDING_STARTED);
         assert_eq!(app_events::RECORDING_GRACE, ipc::EVENT_RECORDING_GRACE);
-        assert_eq!(app_events::RECORDING_GRACE_CANCELLED, ipc::EVENT_RECORDING_GRACE_CANCELLED);
+        assert_eq!(
+            app_events::RECORDING_GRACE_CANCELLED,
+            ipc::EVENT_RECORDING_GRACE_CANCELLED
+        );
         assert_eq!(app_events::RECORDING_RESUMED, ipc::EVENT_RECORDING_RESUMED);
-        assert_eq!(app_events::RECORDING_FINISHED, ipc::EVENT_RECORDING_FINISHED);
-        assert_eq!(app_events::TRANSCRIPT_PARTIAL, ipc::EVENT_TRANSCRIPT_PARTIAL);
-        assert_eq!(app_events::TRANSCRIPT_SEGMENT, ipc::EVENT_TRANSCRIPT_SEGMENT);
+        assert_eq!(
+            app_events::RECORDING_FINISHED,
+            ipc::EVENT_RECORDING_FINISHED
+        );
+        assert_eq!(
+            app_events::TRANSCRIPT_PARTIAL,
+            ipc::EVENT_TRANSCRIPT_PARTIAL
+        );
+        assert_eq!(
+            app_events::TRANSCRIPT_SEGMENT,
+            ipc::EVENT_TRANSCRIPT_SEGMENT
+        );
         assert_eq!(app_events::FRAMES_KEPT, ipc::EVENT_FRAMES_KEPT);
         assert_eq!(app_events::SPEAKER_ACTIVE, ipc::EVENT_SPEAKER_ACTIVE);
-        assert_eq!(app_events::MEETING_SPEAKERS_UPDATED, ipc::EVENT_MEETING_SPEAKERS_UPDATED);
+        assert_eq!(
+            app_events::MEETING_SPEAKERS_UPDATED,
+            ipc::EVENT_MEETING_SPEAKERS_UPDATED
+        );
         assert_eq!(app_events::MEETING_READY, ipc::EVENT_MEETING_READY);
         assert_eq!(app_events::MEETING_UPDATED, ipc::EVENT_MEETING_UPDATED);
         assert_eq!(app_events::FEED_SEGMENT, events::EVENT_FEED_SEGMENT);
@@ -354,13 +376,20 @@ mod tests {
         events::emit_feed_segment(&sink, &id, &l);
         events::emit_transcript_segment(
             &sink,
-            &ipc::TranscriptSegmentEvent { meeting_id: id.clone(), segment: l.to_ipc() },
+            &ipc::TranscriptSegmentEvent {
+                meeting_id: id.clone(),
+                segment: l.to_ipc(),
+            },
         );
         events::emit_transcript_partial(
             &sink,
             &ipc::TranscriptPartialEvent {
                 meeting_id: id.clone(),
-                partial: ipc::Partial { source: Source::System, speaker_key: SpeakerKey::unresolved(), text: "and".into() },
+                partial: ipc::Partial {
+                    source: Source::System,
+                    speaker_key: SpeakerKey::unresolved(),
+                    text: "and".into(),
+                },
             },
         );
         events::emit_recording_finished(
@@ -412,8 +441,18 @@ mod tests {
     fn cards_sit_under_the_hud() {
         use crate::platform_api::{DisplayFrame, Rect};
         let d = DisplayFrame {
-            frame: Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 },
-            visible: Rect { x: 0.0, y: 25.0, w: 1440.0, h: 875.0 },
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1440.0,
+                h: 900.0,
+            },
+            visible: Rect {
+                x: 0.0,
+                y: 25.0,
+                w: 1440.0,
+                h: 875.0,
+            },
             ..DisplayFrame::default()
         };
         let (hx, hy) = crate::hud::hud_origin(&d, 25.0);

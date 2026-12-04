@@ -29,7 +29,10 @@ fn invoke_error(e: mt_live::Error) -> InvokeError {
         mt_live::Error::Invalid(m) => m,
         other => other.to_string(),
     };
-    InvokeError { code: code.into(), message }
+    InvokeError {
+        code: code.into(),
+        message,
+    }
 }
 
 #[tauri::command]
@@ -44,7 +47,12 @@ pub async fn get_live_feed(app: AppHandle) -> CmdResult<LiveFeedInfo> {
 pub async fn set_live_feed(app: AppHandle, config: LiveConfig) -> CmdResult<LiveFeedInfo> {
     let feed = feed(&app)?;
     let protect = config.hide_cards_from_capture;
-    tracing::info!(enabled = config.enabled, port = config.port, webhook = config.webhook_url.is_some(), "live feed settings change");
+    tracing::info!(
+        enabled = config.enabled,
+        port = config.port,
+        webhook = config.webhook_url.is_some(),
+        "live feed settings change"
+    );
     feed.apply(config).await.map_err(invoke_error)?;
     live::set_capture_protection(&app, protect);
     live::emit_changed(&app, &feed);
@@ -90,7 +98,10 @@ fn open_web(app: &AppHandle, url: &str) {
 /// The user pressed a card's button: agents are told, and the button's link (if any) opens.
 #[tauri::command]
 pub async fn agent_card_action(app: AppHandle, id: String, action_id: String) -> CmdResult<()> {
-    let url = feed(&app)?.hub().card_action(&id, &action_id).map_err(invoke_error)?;
+    let url = feed(&app)?
+        .hub()
+        .card_action(&id, &action_id)
+        .map_err(invoke_error)?;
     if let Some(url) = url {
         open_web(&app, &url);
     }
@@ -100,7 +111,12 @@ pub async fn agent_card_action(app: AppHandle, id: String, action_id: String) ->
 /// The user clicked the card itself: its link opens.
 #[tauri::command]
 pub async fn open_agent_card(app: AppHandle, id: String) -> CmdResult<()> {
-    let url = feed(&app)?.hub().cards().into_iter().find(|c| c.id == id).and_then(|c| c.url);
+    let url = feed(&app)?
+        .hub()
+        .cards()
+        .into_iter()
+        .find(|c| c.id == id)
+        .and_then(|c| c.url);
     if let Some(url) = url {
         open_web(&app, &url);
     }
@@ -110,7 +126,33 @@ pub async fn open_agent_card(app: AppHandle, id: String) -> CmdResult<()> {
 /// The cards page reports the height of its stack; zero hides the panel.
 #[tauri::command]
 pub async fn set_cards_panel_height(app: AppHandle, height: f64) -> CmdResult<()> {
-    live::layout_panel(&app, if height.is_finite() { height.max(0.0) } else { 0.0 });
+    live::layout_panel(
+        &app,
+        if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        },
+    );
+    Ok(())
+}
+
+/// Settings > Live Feed > "Show a Test Card": the same path an agent's card takes.
+#[tauri::command]
+pub async fn show_test_card(app: AppHandle) -> CmdResult<()> {
+    let card = mt_live::NewCard {
+        title: "This is what a card looks like".into(),
+        body: Some(
+            "Your agent can show an answer, a link or a reminder here while you are in a meeting."
+                .into(),
+        ),
+        kind: mt_live::CardKind::Answer,
+        source: Some("Meetings Tracker".into()),
+        ttl_s: Some(20),
+        dedupe_key: Some("test-card".into()),
+        ..mt_live::NewCard::default()
+    };
+    feed(&app)?.hub().post_card(card).map_err(invoke_error)?;
     Ok(())
 }
 
@@ -123,6 +165,9 @@ pub async fn reveal_live_folder(app: AppHandle) -> CmdResult<()> {
     let _ = std::fs::create_dir_all(&dir);
     app.opener()
         .open_path(dir.display().to_string(), None::<&str>)
-        .map_err(|e| InvokeError { code: "io".into(), message: e.to_string() })?;
+        .map_err(|e| InvokeError {
+            code: "io".into(),
+            message: e.to_string(),
+        })?;
     Ok(())
 }

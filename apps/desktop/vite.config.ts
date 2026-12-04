@@ -4,7 +4,7 @@ import { defineConfig } from "vite";
 
 const host = process.env.TAURI_DEV_HOST;
 
-// Multi-page build: index.html = main/settings/onboarding windows (routed by ?window=), hud.html = HUD panel.
+// Multi-page build: index.html = main/settings/onboarding windows (routed by ?window=), hud.html = HUD panel, cards.html = agent cards panel.
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
@@ -22,6 +22,7 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         hud: fileURLToPath(new URL("./hud.html", import.meta.url)),
+        cards: fileURLToPath(new URL("./cards.html", import.meta.url)),
       },
     },
   },

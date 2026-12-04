@@ -277,7 +277,13 @@ impl Hub {
                 });
                 let data = m.info();
                 g.meeting = Some(m);
-                self.publish(&mut g, kinds::MEETING_STARTED, Some(id.to_owned()), data, true);
+                self.publish(
+                    &mut g,
+                    kinds::MEETING_STARTED,
+                    Some(id.to_owned()),
+                    data,
+                    true,
+                );
             }
             MEETING_UPDATED => {
                 let Some(m) = g.meeting.as_mut().filter(|m| Some(m.id.as_str()) == id) else {
@@ -317,7 +323,13 @@ impl Hub {
                     m.phase = Phase::Ended;
                 }
                 let data = json!({"ended_at": p["ended_at"], "duration_ms": p["duration_ms"]});
-                self.publish(&mut g, kinds::MEETING_ENDED, Some(id.to_owned()), data, true);
+                self.publish(
+                    &mut g,
+                    kinds::MEETING_ENDED,
+                    Some(id.to_owned()),
+                    data,
+                    true,
+                );
             }
             MEETING_READY => {
                 let Some(id) = id else { return };
@@ -326,7 +338,13 @@ impl Hub {
                     "duration_ms": p["duration_ms"],
                     "participants": p["participants"],
                 });
-                self.publish(&mut g, kinds::MEETING_READY, Some(id.to_owned()), data, true);
+                self.publish(
+                    &mut g,
+                    kinds::MEETING_READY,
+                    Some(id.to_owned()),
+                    data,
+                    true,
+                );
             }
             FEED_SEGMENT | TRANSCRIPT_SEGMENT => self.on_segment(&mut g, id, p),
             TRANSCRIPT_PARTIAL => {
@@ -351,7 +369,13 @@ impl Hub {
             SPEAKER_ACTIVE => {
                 let Some(id) = id else { return };
                 let data = json!({"name": p["name"], "available": p["available"]});
-                self.publish(&mut g, kinds::SPEAKER_ACTIVE, Some(id.to_owned()), data, false);
+                self.publish(
+                    &mut g,
+                    kinds::SPEAKER_ACTIVE,
+                    Some(id.to_owned()),
+                    data,
+                    false,
+                );
             }
             MEETING_SPEAKERS_UPDATED => self.on_speakers(&mut g, id, p),
             FRAMES_KEPT => {
@@ -397,7 +421,10 @@ impl Hub {
         let offset_ms = p["offset_ms"].as_u64().unwrap_or(0);
         // The full line carries the name as written; learn it, and tell listeners when a key gets (or changes) one.
         let mut renamed = None;
-        if let Some(name) = p["speaker"].as_str().map(str::trim).filter(|n| !n.is_empty())
+        if let Some(name) = p["speaker"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
             && m.names.get(&key).map(String::as_str) != Some(name)
         {
             let before = m.label(&key);
@@ -444,7 +471,9 @@ impl Hub {
         let mut speakers = Vec::new();
         let mut renamed = Vec::new();
         for s in p["speakers"].as_array().into_iter().flatten() {
-            let Some(key) = s["key"].as_str() else { continue };
+            let Some(key) = s["key"].as_str() else {
+                continue;
+            };
             let name = s["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
             let before = m.label(key);
             match name {
@@ -633,7 +662,9 @@ impl Hub {
             .as_ref()
             .filter(|m| m.phase != Phase::Ended)
             .map(|m| m.id.clone());
-        let expires_at = new.ttl_s.map(|s| at + chrono::Duration::seconds(i64::from(s)));
+        let expires_at = new
+            .ttl_s
+            .map(|s| at + chrono::Duration::seconds(i64::from(s)));
         let existing = new.dedupe_key.as_ref().and_then(|k| {
             g.cards
                 .iter()
@@ -808,7 +839,11 @@ impl Subscriber {
 
     fn refill(&mut self) {
         loop {
-            let from = self.backlog.back().and_then(|e| e.seq).unwrap_or(self.last_seq);
+            let from = self
+                .backlog
+                .back()
+                .and_then(|e| e.seq)
+                .unwrap_or(self.last_seq);
             let page = self.hub.since(from, PAGE_MAX, None);
             let more = page.more;
             self.backlog.extend(page.events);
@@ -846,7 +881,10 @@ impl Subscriber {
                     None => {}
                 },
                 Err(broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::debug!(skipped = n, "live feed: reader fell behind, catching up from the buffer");
+                    tracing::debug!(
+                        skipped = n,
+                        "live feed: reader fell behind, catching up from the buffer"
+                    );
                     self.refill();
                 }
                 Err(broadcast::error::RecvError::Closed) => std::future::pending::<()>().await,
@@ -892,10 +930,19 @@ mod tests {
     fn nothing_is_kept_while_off() {
         let h = Hub::new();
         start(&h, "m1");
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", Some("Priya"), 0, "hello"));
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-1", "s1", Some("Priya"), 0, "hello"),
+        );
         assert_eq!(h.latest(), 0);
         assert!(h.since(0, 10, None).events.is_empty());
-        assert!(matches!(h.post_card(NewCard { title: "x".into(), ..Default::default() }), Err(Error::Unavailable)));
+        assert!(matches!(
+            h.post_card(NewCard {
+                title: "x".into(),
+                ..Default::default()
+            }),
+            Err(Error::Unavailable)
+        ));
     }
 
     #[test]
@@ -913,7 +960,10 @@ mod tests {
     fn turning_off_forgets_the_buffer() {
         let h = hub();
         start(&h, "m1");
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", None, 0, "secret"));
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-1", "s1", None, 0, "secret"),
+        );
         h.set_options(false, true, true);
         assert!(h.since(0, 10, None).events.is_empty());
     }
@@ -922,9 +972,18 @@ mod tests {
     fn segments_carry_names_and_absolute_time() {
         let h = hub();
         start(&h, "m1");
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", Some("Priya"), 61_000, " hello there "));
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-2", "me", None, 63_000, "hi"));
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-3", "s2", None, 65_000, "who"));
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-1", "s1", Some("Priya"), 61_000, " hello there "),
+        );
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-2", "me", None, 63_000, "hi"),
+        );
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-3", "s2", None, 65_000, "who"),
+        );
         let p = h.since(0, 10, Some(&[kinds::SEGMENT.to_owned()]));
         assert_eq!(p.events.len(), 3);
         let d = &p.events[0].data;
@@ -947,11 +1006,20 @@ mod tests {
     fn the_window_event_is_a_fallback_not_a_duplicate() {
         let h = hub();
         start(&h, "m1");
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", Some("Priya"), 0, "one"));
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-1", "s1", Some("Priya"), 0, "one"),
+        );
         // The same segment as the app sends it to its windows (no name).
-        h.ingest(app_events::TRANSCRIPT_SEGMENT, &line("m1", "s-1", "s1", None, 0, "one"));
+        h.ingest(
+            app_events::TRANSCRIPT_SEGMENT,
+            &line("m1", "s-1", "s1", None, 0, "one"),
+        );
         // Only the window event (an app build without the feed hook): still published, name from memory.
-        h.ingest(app_events::TRANSCRIPT_SEGMENT, &line("m1", "s-2", "s1", None, 2000, "two"));
+        h.ingest(
+            app_events::TRANSCRIPT_SEGMENT,
+            &line("m1", "s-2", "s1", None, 2000, "two"),
+        );
         let p = h.since(0, 10, Some(&[kinds::SEGMENT.to_owned()]));
         assert_eq!(p.events.len(), 2);
         assert_eq!(p.events[1].data["speaker_label"], "Priya");
@@ -961,22 +1029,43 @@ mod tests {
     fn a_name_learned_later_is_announced_once() {
         let h = hub();
         start(&h, "m1");
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", None, 0, "one"));
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-2", "s1", Some("Priya"), 2000, "two"));
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-3", "s1", Some("Priya"), 4000, "three"));
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-1", "s1", None, 0, "one"),
+        );
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-2", "s1", Some("Priya"), 2000, "two"),
+        );
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-3", "s1", Some("Priya"), 4000, "three"),
+        );
         let p = h.since(0, 10, None);
         assert_eq!(
             kinds_of(&p),
-            [kinds::MEETING_STARTED, kinds::SEGMENT, kinds::SPEAKERS, kinds::SEGMENT, kinds::SEGMENT]
+            [
+                kinds::MEETING_STARTED,
+                kinds::SEGMENT,
+                kinds::SPEAKERS,
+                kinds::SEGMENT,
+                kinds::SEGMENT
+            ]
         );
-        assert_eq!(p.events[2].data["renamed"][0], json!({"key": "s1", "from": "Speaker 1", "to": "Priya"}));
+        assert_eq!(
+            p.events[2].data["renamed"][0],
+            json!({"key": "s1", "from": "Speaker 1", "to": "Priya"})
+        );
     }
 
     #[test]
     fn speaker_updates_relabel() {
         let h = hub();
         start(&h, "m1");
-        h.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", None, 0, "one"));
+        h.ingest(
+            app_events::FEED_SEGMENT,
+            &line("m1", "s-1", "s1", None, 0, "one"),
+        );
         h.ingest(
             app_events::MEETING_SPEAKERS_UPDATED,
             &json!({
@@ -988,26 +1077,50 @@ mod tests {
         let p = h.since(0, 10, Some(&[kinds::SPEAKERS.to_owned()]));
         assert_eq!(p.events.len(), 1);
         let d = &p.events[0].data;
-        assert_eq!(d["renamed"], json!([{"key": "s1", "from": "Speaker 1", "to": "Dana"}]));
+        assert_eq!(
+            d["renamed"],
+            json!([{"key": "s1", "from": "Speaker 1", "to": "Dana"}])
+        );
         assert_eq!(d["relabels"][0]["speaker_label"], "Dana");
         // Nothing changed: no event.
         h.ingest(
             app_events::MEETING_SPEAKERS_UPDATED,
             &json!({"meeting_id": "m1", "speakers": [{"key": "s1", "name": "Dana"}], "relabels": []}),
         );
-        assert_eq!(h.since(0, 10, Some(&[kinds::SPEAKERS.to_owned()])).events.len(), 1);
+        assert_eq!(
+            h.since(0, 10, Some(&[kinds::SPEAKERS.to_owned()]))
+                .events
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn lifecycle_and_the_sound_check() {
         let h = hub();
-        h.ingest(app_events::RECORDING_STARTED, &json!({"meeting_id": "test", "started_at": "2026-12-03T10:00:00Z"}));
-        assert_eq!(h.latest(), 0, "the onboarding sound check stays out of the feed");
+        h.ingest(
+            app_events::RECORDING_STARTED,
+            &json!({"meeting_id": "test", "started_at": "2026-12-03T10:00:00Z"}),
+        );
+        assert_eq!(
+            h.latest(),
+            0,
+            "the onboarding sound check stays out of the feed"
+        );
         start(&h, "m1");
         assert!(h.meeting_live());
-        h.ingest(app_events::RECORDING_GRACE, &json!({"meeting_id": "m1", "ends_at": "2026-12-03T10:30:00Z"}));
-        h.ingest(app_events::RECORDING_GRACE_CANCELLED, &json!({"meeting_id": "m1"}));
-        h.ingest(app_events::MEETING_UPDATED, &json!({"id": "m1", "title": "Renamed"}));
+        h.ingest(
+            app_events::RECORDING_GRACE,
+            &json!({"meeting_id": "m1", "ends_at": "2026-12-03T10:30:00Z"}),
+        );
+        h.ingest(
+            app_events::RECORDING_GRACE_CANCELLED,
+            &json!({"meeting_id": "m1"}),
+        );
+        h.ingest(
+            app_events::MEETING_UPDATED,
+            &json!({"id": "m1", "title": "Renamed"}),
+        );
         h.ingest(app_events::RECORDING_FINISHED, &json!({"meeting_id": "m1", "ended_at": "2026-12-03T10:31:00Z", "duration_ms": 1_860_000}));
         h.ingest(app_events::MEETING_READY, &json!({"meeting_id": "m1", "title": "Renamed", "duration_ms": 1_860_000, "participants": ["Priya"]}));
         assert!(!h.meeting_live());
@@ -1029,10 +1142,16 @@ mod tests {
         let h = hub();
         start(&h, "m1");
         for i in 0..5 {
-            h.ingest(app_events::FEED_SEGMENT, &line("m1", &format!("s-{i}"), "s1", None, i * 1000, "x"));
+            h.ingest(
+                app_events::FEED_SEGMENT,
+                &line("m1", &format!("s-{i}"), "s1", None, i * 1000, "x"),
+            );
         }
         let p = h.since(0, 2, None);
-        assert_eq!((p.events.len(), p.cursor, p.more, p.latest), (2, 2, true, 6));
+        assert_eq!(
+            (p.events.len(), p.cursor, p.more, p.latest),
+            (2, 2, true, 6)
+        );
         let p = h.since(p.cursor, 100, None);
         assert_eq!((p.events.len(), p.cursor, p.more), (4, 6, false));
         let p = h.since(6, 100, None);
@@ -1056,7 +1175,10 @@ mod tests {
         let h = hub();
         start(&h, "m1");
         let mut sub = Subscriber::new(&h, None, true);
-        h.ingest(app_events::TRANSCRIPT_PARTIAL, &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s?", "text": "hel"}));
+        h.ingest(
+            app_events::TRANSCRIPT_PARTIAL,
+            &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s?", "text": "hel"}),
+        );
         assert_eq!(h.latest(), 1, "partials take no sequence number");
         let e = futures::executor::block_on(sub.next());
         assert_eq!(e.kind, kinds::PARTIAL);
@@ -1064,7 +1186,10 @@ mod tests {
         assert_eq!(e.data["speaker_key"], Value::Null);
         h.set_options(true, false, true);
         let before = h.tx.len();
-        h.ingest(app_events::TRANSCRIPT_PARTIAL, &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s1", "text": "hel"}));
+        h.ingest(
+            app_events::TRANSCRIPT_PARTIAL,
+            &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s1", "text": "hel"}),
+        );
         assert_eq!(h.tx.len(), before);
     }
 
@@ -1075,7 +1200,10 @@ mod tests {
         let mut sub = Subscriber::new(&h, Some(0), false);
         let n = BROADCAST_CAPACITY as u64 + 500;
         for i in 0..n {
-            h.ingest(app_events::FEED_SEGMENT, &line("m1", &format!("s-{i}"), "s1", None, i, "x"));
+            h.ingest(
+                app_events::FEED_SEGMENT,
+                &line("m1", &format!("s-{i}"), "s1", None, i, "x"),
+            );
         }
         let mut expect = 1;
         while expect <= n + 1 {
@@ -1096,7 +1224,10 @@ mod tests {
         let h2 = h.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
-            h2.ingest(app_events::FEED_SEGMENT, &line("m1", "s-1", "s1", None, 0, "now"));
+            h2.ingest(
+                app_events::FEED_SEGMENT,
+                &line("m1", "s-1", "s1", None, 0, "now"),
+            );
         });
         let p = h.wait_since(1, 10, None, Duration::from_secs(5)).await;
         assert_eq!(p.events.len(), 1);
@@ -1111,30 +1242,60 @@ mod tests {
             .post_card(NewCard {
                 title: "Q3 revenue was $4.2M".into(),
                 dedupe_key: Some("q3".into()),
-                actions: vec![CardAction { id: "open".into(), label: "Open".into(), url: Some("https://example.com/q3".into()) }],
+                actions: vec![CardAction {
+                    id: "open".into(),
+                    label: "Open".into(),
+                    url: Some("https://example.com/q3".into()),
+                }],
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(c.meeting_id.as_deref(), Some("m1"));
         let c2 = h
-            .post_card(NewCard { title: "Q3 revenue was $4.3M".into(), dedupe_key: Some("q3".into()), ..Default::default() })
-            .unwrap();
-        assert_eq!(c2.id, c.id, "same key replaces in place");
-        assert_eq!(h.cards().len(), 1);
-        assert!(matches!(h.card_action(&c.id, "open"), Err(Error::NotFound)), "the replacement had no actions");
-        let c3 = h
             .post_card(NewCard {
-                title: "Doc".into(),
-                actions: vec![CardAction { id: "open".into(), label: "Open".into(), url: Some("https://example.com/d".into()) }],
+                title: "Q3 revenue was $4.3M".into(),
+                dedupe_key: Some("q3".into()),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(h.card_action(&c3.id, "open").unwrap().as_deref(), Some("https://example.com/d"));
+        assert_eq!(c2.id, c.id, "same key replaces in place");
+        assert_eq!(h.cards().len(), 1);
+        assert!(
+            matches!(h.card_action(&c.id, "open"), Err(Error::NotFound)),
+            "the replacement had no actions"
+        );
+        let c3 = h
+            .post_card(NewCard {
+                title: "Doc".into(),
+                actions: vec![CardAction {
+                    id: "open".into(),
+                    label: "Open".into(),
+                    url: Some("https://example.com/d".into()),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            h.card_action(&c3.id, "open").unwrap().as_deref(),
+            Some("https://example.com/d")
+        );
         h.dismiss_card(&c.id, "user").unwrap();
-        assert!(matches!(h.dismiss_card(&c.id, "user"), Err(Error::NotFound)));
+        assert!(matches!(
+            h.dismiss_card(&c.id, "user"),
+            Err(Error::NotFound)
+        ));
         assert_eq!(h.cards().len(), 1);
         let p = h.since(1, 20, None);
-        assert_eq!(kinds_of(&p), [kinds::CARD, kinds::CARD, kinds::CARD, kinds::CARD_ACTION, kinds::CARD_DISMISSED]);
+        assert_eq!(
+            kinds_of(&p),
+            [
+                kinds::CARD,
+                kinds::CARD,
+                kinds::CARD,
+                kinds::CARD_ACTION,
+                kinds::CARD_DISMISSED
+            ]
+        );
         assert_eq!(p.events[4].data["by"], "user");
     }
 
@@ -1142,23 +1303,48 @@ mod tests {
     fn cards_are_rate_limited_and_can_be_switched_off() {
         let h = hub();
         for i in 0..CARDS_PER_MINUTE {
-            h.post_card(NewCard { title: format!("c{i}"), ..Default::default() }).unwrap();
+            h.post_card(NewCard {
+                title: format!("c{i}"),
+                ..Default::default()
+            })
+            .unwrap();
         }
-        assert!(matches!(h.post_card(NewCard { title: "one more".into(), ..Default::default() }), Err(Error::RateLimited)));
+        assert!(matches!(
+            h.post_card(NewCard {
+                title: "one more".into(),
+                ..Default::default()
+            }),
+            Err(Error::RateLimited)
+        ));
         let h = hub();
         h.set_options(true, true, false);
-        assert!(matches!(h.post_card(NewCard { title: "x".into(), ..Default::default() }), Err(Error::Invalid(_))));
+        assert!(matches!(
+            h.post_card(NewCard {
+                title: "x".into(),
+                ..Default::default()
+            }),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]
     fn cards_expire() {
         let h = hub();
-        let c = h.post_card(NewCard { title: "brief".into(), ttl_s: Some(1), ..Default::default() }).unwrap();
+        let c = h
+            .post_card(NewCard {
+                title: "brief".into(),
+                ttl_s: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
         h.inner.lock().cards[0].expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
         assert!(h.cards().is_empty());
         h.expire_cards();
         let p = h.since(0, 10, Some(&[kinds::CARD_DISMISSED.to_owned()]));
-        assert_eq!(p.events[0].data, json!({"id": c.id, "by": "expired", "dedupe_key": null}));
+        assert_eq!(
+            p.events[0].data,
+            json!({"id": c.id, "by": "expired", "dedupe_key": null})
+        );
     }
 
     #[test]

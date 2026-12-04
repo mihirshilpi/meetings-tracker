@@ -13,14 +13,42 @@ use mt_live::{LiveFeed, Subscriber, kinds};
 use serde_json::json;
 
 const SCRIPT: &[(&str, &str, &str)] = &[
-    ("s1", "Priya Raman", "Thanks for joining. Let's start with the launch date."),
+    (
+        "s1",
+        "Priya Raman",
+        "Thanks for joining. Let's start with the launch date.",
+    ),
     ("me", "", "Sure. Are we still aiming for the fourteenth?"),
-    ("s2", "Dana Okafor", "That depends on QA. What was the pass rate on the last run?"),
-    ("s1", "Priya Raman", "I think it was ninety four percent, but can someone pull up the report?"),
-    ("me", "", "I'll find it. Dana, do you remember who owns the billing migration?"),
-    ("s2", "Dana Okafor", "Marcus does. He said he'd send the runbook by Thursday."),
-    ("s1", "Priya Raman", "Okay. Action item for me, I will confirm the date with legal tomorrow."),
-    ("s2", "Dana Okafor", "One more thing. What is our refund policy for annual plans?"),
+    (
+        "s2",
+        "Dana Okafor",
+        "That depends on QA. What was the pass rate on the last run?",
+    ),
+    (
+        "s1",
+        "Priya Raman",
+        "I think it was ninety four percent, but can someone pull up the report?",
+    ),
+    (
+        "me",
+        "",
+        "I'll find it. Dana, do you remember who owns the billing migration?",
+    ),
+    (
+        "s2",
+        "Dana Okafor",
+        "Marcus does. He said he'd send the runbook by Thursday.",
+    ),
+    (
+        "s1",
+        "Priya Raman",
+        "Okay. Action item for me, I will confirm the date with legal tomorrow.",
+    ),
+    (
+        "s2",
+        "Dana Okafor",
+        "One more thing. What is our refund policy for annual plans?",
+    ),
     ("me", "", "Good question, let me check."),
 ];
 
@@ -75,9 +103,14 @@ async fn main() -> anyhow::Result<()> {
                     "  [card from {}] {}{}",
                     e.data["source"].as_str().unwrap_or("agent"),
                     e.data["title"].as_str().unwrap_or(""),
-                    e.data["body"].as_str().map(|b| format!("\n      {b}")).unwrap_or_default()
+                    e.data["body"]
+                        .as_str()
+                        .map(|b| format!("\n      {b}"))
+                        .unwrap_or_default()
                 ),
-                kinds::CARD_DISMISSED => println!("  [card {} dismissed by {}]", e.data["id"], e.data["by"]),
+                kinds::CARD_DISMISSED => {
+                    println!("  [card {} dismissed by {}]", e.data["id"], e.data["by"])
+                }
                 _ => {}
             }
         }
@@ -90,7 +123,10 @@ async fn main() -> anyhow::Result<()> {
         round += 1;
         let id = format!("sim-{round:04}");
         let started = chrono::Utc::now();
-        hub.ingest(ev::CALL_DETECTED, &json!({"call_id": id, "title": "Launch readiness (simulated)"}));
+        hub.ingest(
+            ev::CALL_DETECTED,
+            &json!({"call_id": id, "title": "Launch readiness (simulated)"}),
+        );
         hub.ingest(
             ev::RECORDING_STARTED,
             &json!({"meeting_id": id, "started_at": started, "app": "teams", "call_id": id}),

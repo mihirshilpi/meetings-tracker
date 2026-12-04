@@ -21,10 +21,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::Error;
 use crate::cards::NewCard;
 use crate::event::render_text;
 use crate::hub::{Hub, PAGE_MAX, Subscriber};
-use crate::Error;
 
 /// Longest a long-poll is held.
 pub const WAIT_MAX_MS: u64 = 55_000;
@@ -52,9 +52,18 @@ pub fn router(state: ServerState) -> Router {
         .route("/v1/notify", axum::routing::post(post_card))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
-        .route("/healthz", get(|| async { Json(json!({"ok": true, "app": "meetings-tracker"})) }))
+        .route(
+            "/healthz",
+            get(|| async { Json(json!({"ok": true, "app": "meetings-tracker"})) }),
+        )
         .merge(protected)
-        .fallback(|| async { err(StatusCode::NOT_FOUND, "not_found", "no such endpoint; see docs/LIVE-FEED.md") })
+        .fallback(|| async {
+            err(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such endpoint; see docs/LIVE-FEED.md",
+            )
+        })
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .with_state(state)
 }
@@ -68,7 +77,11 @@ pub async fn serve(listener: tokio::net::TcpListener, state: ServerState) -> std
 }
 
 fn err(status: StatusCode, code: &str, message: &str) -> Response {
-    (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()
+    (
+        status,
+        Json(json!({"error": {"code": code, "message": message}})),
+    )
+        .into_response()
 }
 
 impl IntoResponse for Error {
@@ -111,13 +124,20 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 
 async fn auth(State(s): State<ServerState>, req: Request, next: Next) -> Response {
     if !host_is_local(req.headers()) {
-        return err(StatusCode::FORBIDDEN, "forbidden", "this server only answers on localhost");
+        return err(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "this server only answers on localhost",
+        );
     }
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+        .and_then(|h| {
+            h.strip_prefix("Bearer ")
+                .or_else(|| h.strip_prefix("bearer "))
+        })
         .map(str::trim);
     let given = bearer.or_else(|| req.uri().query().and_then(|q| query_param(q, "token")));
     match given {
@@ -190,8 +210,14 @@ async fn transcript(State(s): State<ServerState>, Query(q): Query<ReadQuery>) ->
         return (
             [
                 (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
-                (header::HeaderName::from_static("x-cursor"), page.cursor.to_string()),
-                (header::HeaderName::from_static("x-epoch"), page.epoch.clone()),
+                (
+                    header::HeaderName::from_static("x-cursor"),
+                    page.cursor.to_string(),
+                ),
+                (
+                    header::HeaderName::from_static("x-epoch"),
+                    page.epoch.clone(),
+                ),
             ],
             body,
         )
@@ -220,7 +246,9 @@ async fn events(
     let guard = s.hub.client_guard();
     let hello = s.hub.hello();
     let first = futures::stream::once(async move {
-        Ok(Event::default().event(hello.kind.clone()).data(hello.to_json()))
+        Ok(Event::default()
+            .event(hello.kind.clone())
+            .data(hello.to_json()))
     });
     let rest = futures::stream::unfold(
         (sub, s.cancel.clone(), types, guard),
@@ -230,7 +258,10 @@ async fn events(
                     e = sub.next() => e,
                     () = cancel.cancelled() => return None,
                 };
-                if types.as_ref().is_some_and(|t| !t.iter().any(|k| *k == e.kind)) {
+                if types
+                    .as_ref()
+                    .is_some_and(|t| !t.iter().any(|k| *k == e.kind))
+                {
                     continue;
                 }
                 let mut ev = Event::default().event(e.kind.clone()).data(e.to_json());
@@ -241,10 +272,18 @@ async fn events(
             }
         },
     );
-    Sse::new(first.chain(rest)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive"))
+    Sse::new(first.chain(rest)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    )
 }
 
-async fn ws(State(s): State<ServerState>, Query(q): Query<ReadQuery>, up: WebSocketUpgrade) -> Response {
+async fn ws(
+    State(s): State<ServerState>,
+    Query(q): Query<ReadQuery>,
+    up: WebSocketUpgrade,
+) -> Response {
     up.max_message_size(BODY_MAX)
         .on_upgrade(move |socket| ws_session(socket, s, q))
 }
@@ -290,7 +329,11 @@ async fn ws_session(socket: WebSocket, s: ServerState, q: ReadQuery) {
     let types = q.types();
     let mut sub = Subscriber::new(&s.hub, q.cursor(&s.hub), wants_ephemeral(&q));
     let (mut tx, mut rx) = socket.split();
-    if tx.send(Message::Text(s.hub.hello().to_json().into())).await.is_err() {
+    if tx
+        .send(Message::Text(s.hub.hello().to_json().into()))
+        .await
+        .is_err()
+    {
         return;
     }
     let mut ping = tokio::time::interval(Duration::from_secs(20));

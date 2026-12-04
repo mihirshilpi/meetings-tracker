@@ -53,7 +53,7 @@ function isEditable(target: EventTarget | null): boolean {
   return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
 }
 
-const settingsPanes: readonly string[] = ["general", "recording", "transcription", "storage", "permissions", "connect", "about"] satisfies ipc.SettingsPaneId[];
+const settingsPanes: readonly string[] = ["general", "recording", "transcription", "storage", "permissions", "connect", "live", "about"] satisfies ipc.SettingsPaneId[];
 const isSettingsPaneId = (v: string | undefined): v is ipc.SettingsPaneId => v !== undefined && settingsPanes.includes(v);
 
 function runProblemAction(problem: Problem, meetingId: string | null, rerun: (id: string) => void): void {

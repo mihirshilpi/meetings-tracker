@@ -56,7 +56,8 @@ pub const SIGNATURE_HEADER: &str = "x-meetings-tracker-signature";
 
 /// `sha256=<hex>`: HMAC-SHA256 of the body, keyed with the token.
 pub fn sign(token: &str, body: &[u8]) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC takes any key length");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC takes any key length");
     mac.update(body);
     let mut s = String::from("sha256=");
     for b in mac.finalize().into_bytes() {
@@ -129,7 +130,9 @@ pub async fn run_webhook(
                     delivered = true;
                     break;
                 }
-                Ok(r) => tracing::debug!(status = %r.status(), attempt, "live feed: webhook refused a batch"),
+                Ok(r) => {
+                    tracing::debug!(status = %r.status(), attempt, "live feed: webhook refused a batch")
+                }
                 Err(e) => tracing::debug!(error = %e, attempt, "live feed: webhook unreachable"),
             }
         }
@@ -140,7 +143,10 @@ pub async fn run_webhook(
             failing = false;
         } else {
             if !failing {
-                tracing::warn!(events = batch.len(), "live feed: webhook is not answering; dropping events until it does");
+                tracing::warn!(
+                    events = batch.len(),
+                    "live feed: webhook is not answering; dropping events until it does"
+                );
             }
             failing = true;
         }

@@ -168,7 +168,9 @@ impl MeetingsServer {
         };
         Ok(match client.status().await {
             Ok(status) => {
-                let live = status["meeting"]["state"].as_str().is_some_and(|s| s != "ended");
+                let live = status["meeting"]["state"]
+                    .as_str()
+                    .is_some_and(|s| s != "ended");
                 let value = serde_json::json!({
                     "live": live,
                     "meeting": status["meeting"],
@@ -207,9 +209,15 @@ impl MeetingsServer {
         };
         let wait_s = p.wait_s.unwrap_or(0).min(LIVE_WAIT_MAX_S);
         let read = Read {
-            since: p.since.or(if p.since_ms.is_none() { Some(0) } else { None }),
+            since: p
+                .since
+                .or(if p.since_ms.is_none() { Some(0) } else { None }),
             since_ms: p.since_ms,
-            limit: Some(p.limit.unwrap_or(LIVE_DEFAULT_LIMIT).clamp(1, LIVE_MAX_LIMIT) as usize),
+            limit: Some(
+                p.limit
+                    .unwrap_or(LIVE_DEFAULT_LIMIT)
+                    .clamp(1, LIVE_MAX_LIMIT) as usize,
+            ),
             wait_ms: (wait_s > 0).then(|| u64::from(wait_s) * 1000),
             // Text is for reading: only what renders. JSON gets every event.
             types: (!json).then(|| "segment,speakers,meeting_started,meeting_ended".to_owned()),
@@ -217,7 +225,10 @@ impl MeetingsServer {
         tracing::debug!(since = ?read.since, since_ms = ?read.since_ms, wait_s, json, "get_live_transcript");
         Ok(match client.transcript(&read).await {
             Ok(page) if json => CallToolResult::structured(page),
-            Ok(page) => CallToolResult::success(vec![ContentBlock::text(render_live_text(&page, wait_s > 0))]),
+            Ok(page) => CallToolResult::success(vec![ContentBlock::text(render_live_text(
+                &page,
+                wait_s > 0,
+            ))]),
             Err(e) => failure(e),
         })
     }
@@ -227,7 +238,10 @@ impl MeetingsServer {
         description = SHOW_CARD_DESCRIPTION,
         annotations(title = "Show a card during the meeting", read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
-    async fn show_card_tool(&self, params: Parameters<ShowCardParams>) -> Result<CallToolResult, ToolFailure> {
+    async fn show_card_tool(
+        &self,
+        params: Parameters<ShowCardParams>,
+    ) -> Result<CallToolResult, ToolFailure> {
         let p = params.0;
         let kind = match parse_kind(p.kind.as_deref()) {
             Ok(k) => k,
@@ -249,7 +263,10 @@ impl MeetingsServer {
             segment_id: p.segment_id,
         };
         Ok(match client.post_card(&card).await {
-            Ok(c) => CallToolResult::success(vec![ContentBlock::text(format!("Card shown (id {}).", c.id))]),
+            Ok(c) => CallToolResult::success(vec![ContentBlock::text(format!(
+                "Card shown (id {}).",
+                c.id
+            ))]),
             Err(e) => failure(e),
         })
     }
@@ -288,7 +305,10 @@ mod tests {
              cursor=9"
         );
         let empty = json!({"cursor": 9, "events": []});
-        assert_eq!(render_live_text(&empty, true), "(No new speech in that time.)\ncursor=9");
+        assert_eq!(
+            render_live_text(&empty, true),
+            "(No new speech in that time.)\ncursor=9"
+        );
         assert!(render_live_text(&empty, false).starts_with("(Nothing new."));
     }
 

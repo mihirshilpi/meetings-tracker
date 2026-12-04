@@ -9,7 +9,9 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{CONFIG_FILE, ENDPOINT_FILE, FEED_FILE, LiveConfig, ensure_dir, new_token, write_private};
+use crate::config::{
+    CONFIG_FILE, ENDPOINT_FILE, FEED_FILE, LiveConfig, ensure_dir, new_token, write_private,
+};
 use crate::hub::{Hub, Subscriber};
 use crate::server::{ServerState, serve};
 use crate::{Error, Result, sinks};
@@ -166,7 +168,9 @@ impl LiveFeed {
                     tracing::warn!(error = %e, "live feed: could not start");
                     st.error = Some(match &e {
                         Error::Bind { port, .. } => {
-                            format!("Port {port} is in use by another app. Choose a different port.")
+                            format!(
+                                "Port {port} is in use by another app. Choose a different port."
+                            )
                         }
                         other => other.to_string(),
                     });
@@ -177,7 +181,11 @@ impl LiveFeed {
             let _ = std::fs::remove_file(self.dir.join(FEED_FILE));
         }
         st.config = config.clone();
-        *self.snapshot.lock() = (config, st.running.as_ref().map(|r| r.port), st.error.clone());
+        *self.snapshot.lock() = (
+            config,
+            st.running.as_ref().map(|r| r.port),
+            st.error.clone(),
+        );
     }
 
     async fn launch(&self, config: &LiveConfig) -> Result<Running> {
@@ -252,7 +260,11 @@ impl LiveFeed {
             &serde_json::to_vec_pretty(&endpoint).unwrap_or_default(),
         )?;
         tracing::info!(port, "live feed: listening on 127.0.0.1");
-        Ok(Running { cancel, tasks, port })
+        Ok(Running {
+            cancel,
+            tasks,
+            port,
+        })
     }
 }
 

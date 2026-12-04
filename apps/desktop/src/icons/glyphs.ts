@@ -157,6 +157,14 @@ export const glyphs = {
     parts: [stroke(roundedRect(2.5, 5.5, 8, 8, 1.2)), stroke("M5.5 5.5V3.7a1.2 1.2 0 0 1 1.2-1.2h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2h-1.8")],
   },
   "externaldrive": { parts: [stroke(roundedRect(2, 6, 12, 5, 1.4)), stroke("M3.5 6l1.4-2.6h6.2L12.5 6"), fill(circle(11.7, 8.5, 0.8))] },
+  /* Live feed: a dot sending in both directions. */
+  "dot.radiowaves": {
+    parts: [
+      fill(circle(8, 8, 1.6)),
+      stroke("M5.4 5.4a3.7 3.7 0 0 0 0 5.2M10.6 5.4a3.7 3.7 0 0 1 0 5.2"),
+      stroke("M3.4 3.4a6.5 6.5 0 0 0 0 9.2M12.6 3.4a6.5 6.5 0 0 1 0 9.2"),
+    ],
+  },
   sparkle: { parts: [fill("M8 2.3c.3 2.9 1.5 4.4 4.7 5.7-3.2 1.3-4.4 2.8-4.7 5.7-.3-2.9-1.5-4.4-4.7-5.7C6.5 6.7 7.7 5.2 8 2.3Z")] },
 } satisfies Record<string, Glyph>;
 

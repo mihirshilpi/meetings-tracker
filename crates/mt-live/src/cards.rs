@@ -201,7 +201,12 @@ mod tests {
 
     #[test]
     fn only_web_links() {
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "msteams://x", "notaurl"] {
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "msteams://x",
+            "notaurl",
+        ] {
             let mut c = card("t");
             c.url = Some(bad.into());
             assert!(c.validated().is_err(), "{bad}");

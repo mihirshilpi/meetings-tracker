@@ -90,5 +90,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         live::open_agent_card,
         live::set_cards_panel_height,
         live::reveal_live_folder,
+        live::show_test_card,
     ]
 }

@@ -13,6 +13,7 @@ import styles from "./SettingsWindow.module.css";
 import { paneFromLocation, panelId, tabId, type SettingsPane } from "./panes";
 import { AboutPane } from "./panes/AboutPane";
 import { ConnectPane } from "./panes/ConnectPane";
+import { LiveFeedPane } from "./panes/LiveFeedPane";
 import { GeneralPane } from "./panes/GeneralPane";
 import { PermissionsPane } from "./panes/PermissionsPane";
 import { RecordingPane } from "./panes/RecordingPane";
@@ -33,6 +34,8 @@ function PaneBody({ pane, onPane }: { pane: SettingsPane; onPane: (p: SettingsPa
       return <PermissionsPane />;
     case "connect":
       return <ConnectPane />;
+    case "live":
+      return <LiveFeedPane />;
     case "about":
       return <AboutPane onPane={onPane} />;
   }

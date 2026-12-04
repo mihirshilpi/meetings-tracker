@@ -77,7 +77,10 @@ impl Client {
         if status.is_success() {
             return Ok(body);
         }
-        let message = body["error"]["message"].as_str().unwrap_or("request failed").to_owned();
+        let message = body["error"]["message"]
+            .as_str()
+            .unwrap_or("request failed")
+            .to_owned();
         Err(match status.as_u16() {
             400 => Error::Invalid(message),
             404 => Error::NotFound,

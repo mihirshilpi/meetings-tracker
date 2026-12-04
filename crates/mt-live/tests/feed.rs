@@ -55,7 +55,13 @@ fn say(f: &Fixture, n: u64, who: &str, text: &str) {
 
 impl Fixture {
     async fn get(&self, path: &str) -> (u16, Value) {
-        let r = self.http.get(format!("{}{path}", self.base)).bearer_auth(&self.token).send().await.unwrap();
+        let r = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
         let status = r.status().as_u16();
         (status, r.json().await.unwrap_or(Value::Null))
     }
@@ -64,18 +70,51 @@ impl Fixture {
 #[tokio::test]
 async fn the_token_is_required_everywhere_but_health() {
     let f = fixture(|_| {}).await;
-    let r = f.http.get(format!("{}/healthz", f.base)).send().await.unwrap();
+    let r = f
+        .http
+        .get(format!("{}/healthz", f.base))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
-    for path in ["/v1/status", "/v1/transcript", "/v1/events", "/v1/ws", "/v1/cards"] {
-        let r = f.http.get(format!("{}{path}", f.base)).send().await.unwrap();
+    for path in [
+        "/v1/status",
+        "/v1/transcript",
+        "/v1/events",
+        "/v1/ws",
+        "/v1/cards",
+    ] {
+        let r = f
+            .http
+            .get(format!("{}{path}", f.base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 401, "{path}");
-        let r = f.http.get(format!("{}{path}", f.base)).bearer_auth("mt_wrong").send().await.unwrap();
+        let r = f
+            .http
+            .get(format!("{}{path}", f.base))
+            .bearer_auth("mt_wrong")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 401, "{path}");
     }
-    let r = f.http.post(format!("{}/v1/cards", f.base)).json(&json!({"title": "x"})).send().await.unwrap();
+    let r = f
+        .http
+        .post(format!("{}/v1/cards", f.base))
+        .json(&json!({"title": "x"}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 401);
     // The token also works as a query parameter, for clients that cannot set headers.
-    let r = f.http.get(format!("{}/v1/status?token={}", f.base, f.token)).send().await.unwrap();
+    let r = f
+        .http
+        .get(format!("{}/v1/status?token={}", f.base, f.token))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
     // A request that names another host is refused even with the token (DNS rebinding).
     let r = f
@@ -106,7 +145,12 @@ async fn status_transcript_paging_and_text() {
     let (_, page) = f.get("/v1/transcript?since=0&limit=2").await;
     assert_eq!(page["events"].as_array().unwrap().len(), 2);
     assert_eq!(page["more"], true);
-    let (_, page) = f.get(&format!("/v1/transcript?since={}&types=segment", page["cursor"])).await;
+    let (_, page) = f
+        .get(&format!(
+            "/v1/transcript?since={}&types=segment",
+            page["cursor"]
+        ))
+        .await;
     assert_eq!(page["events"][0]["data"]["text"], "only if QA signs off");
     assert_eq!(page["events"][0]["data"]["speaker_label"], "Dana");
     assert_eq!(page["cursor"], 3);
@@ -123,7 +167,10 @@ async fn status_transcript_paging_and_text() {
         .unwrap();
     assert_eq!(r.headers()["x-cursor"], "3");
     let text = r.text().await.unwrap();
-    assert!(text.contains("[00:01] Priya: can we ship on Friday\n[00:02] Dana: only if QA signs off\n"), "{text}");
+    assert!(
+        text.contains("[00:01] Priya: can we ship on Friday\n[00:02] Dana: only if QA signs off\n"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -193,7 +240,10 @@ async fn sse_replays_then_streams_and_resumes_by_last_event_id() {
     let feed = f.feed.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        feed.hub().ingest(ev::TRANSCRIPT_PARTIAL, &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s1", "text": "tw"}));
+        feed.hub().ingest(
+            ev::TRANSCRIPT_PARTIAL,
+            &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s1", "text": "tw"}),
+        );
         feed.hub().ingest(
             ev::FEED_SEGMENT,
             &json!({"meeting_id": "m1", "id": "s-2", "offset_ms": 2000, "duration_ms": 1, "source": "system", "speaker_key": "s1", "text": "two"}),
@@ -201,10 +251,22 @@ async fn sse_replays_then_streams_and_resumes_by_last_event_id() {
     });
     let got = read_sse(resp, 5).await;
     let names: Vec<_> = got.iter().map(|g| g.0.as_str()).collect();
-    assert_eq!(names, [kinds::HELLO, kinds::MEETING_STARTED, kinds::SEGMENT, kinds::PARTIAL, kinds::SEGMENT]);
+    assert_eq!(
+        names,
+        [
+            kinds::HELLO,
+            kinds::MEETING_STARTED,
+            kinds::SEGMENT,
+            kinds::PARTIAL,
+            kinds::SEGMENT
+        ]
+    );
     assert_eq!(got[0].2["data"]["status"]["meeting"]["id"], "m1");
     assert_eq!(got[2].1.as_deref(), Some("2"));
-    assert_eq!(got[3].1, None, "partials carry no id, so a reconnect does not replay from them");
+    assert_eq!(
+        got[3].1, None,
+        "partials carry no id, so a reconnect does not replay from them"
+    );
     assert_eq!(got[3].2["data"]["speaker_label"], "Priya");
     assert_eq!(got[4].2["data"]["text"], "two");
 
@@ -225,12 +287,22 @@ async fn sse_replays_then_streams_and_resumes_by_last_event_id() {
 async fn websocket_streams_and_takes_cards() {
     let f = fixture(|_| {}).await;
     start(&f);
-    let url = format!("{}/v1/ws?since=0&token={}", f.base.replace("http", "ws"), f.token);
+    let url = format!(
+        "{}/v1/ws?since=0&token={}",
+        f.base.replace("http", "ws"),
+        f.token
+    );
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
 
-    async fn next(ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> Value {
+    async fn next(
+        ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+    ) -> Value {
         loop {
-            let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("ws timed out").unwrap().unwrap();
+            let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("ws timed out")
+                .unwrap()
+                .unwrap();
             if let Message::Text(t) = m {
                 return serde_json::from_str(t.as_str()).unwrap();
             }
@@ -261,11 +333,19 @@ async fn websocket_streams_and_takes_cards() {
     assert_eq!(card["data"]["kind"], "answer");
     assert_eq!(card["meeting_id"], "m1");
 
-    ws.send(Message::Text(json!({"type": "card", "title": ""}).to_string().into())).await.unwrap();
+    ws.send(Message::Text(
+        json!({"type": "card", "title": ""}).to_string().into(),
+    ))
+    .await
+    .unwrap();
     assert_eq!(next(&mut ws).await["type"], "error");
     ws.send(Message::Text("not json".into())).await.unwrap();
     assert_eq!(next(&mut ws).await["type"], "error");
-    ws.send(Message::Text(json!({"type": "ping", "ref": "a"}).to_string().into())).await.unwrap();
+    ws.send(Message::Text(
+        json!({"type": "ping", "ref": "a"}).to_string().into(),
+    ))
+    .await
+    .unwrap();
     assert_eq!(next(&mut ws).await, json!({"type": "pong", "ref": "a"}));
 
     // The user presses dismiss in the app: the agent hears about it.
@@ -286,11 +366,18 @@ async fn cards_over_http_and_the_client() {
     let post = |body: Value| {
         let (http, base, token) = (f.http.clone(), f.base.clone(), f.token.clone());
         async move {
-            let r = http.post(format!("{base}/v1/notify")).bearer_auth(token).json(&body).send().await.unwrap();
+            let r = http
+                .post(format!("{base}/v1/notify"))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
             (r.status().as_u16(), r.json::<Value>().await.unwrap())
         }
     };
-    let (code, v) = post(json!({"title": "Heads up", "body": "Dana asked for the deck", "ttl_s": 30})).await;
+    let (code, v) =
+        post(json!({"title": "Heads up", "body": "Dana asked for the deck", "ttl_s": 30})).await;
     assert_eq!(code, 201);
     let id = v["card"]["id"].as_str().unwrap().to_owned();
     assert!(v["card"]["expires_at"].is_string());
@@ -313,14 +400,35 @@ async fn cards_over_http_and_the_client() {
 
     let client = Client::discover(f.feed.dir()).unwrap();
     assert_eq!(client.status().await.unwrap()["enabled"], true);
-    let c = client.post_card(&NewCard { title: "From MCP".into(), ..Default::default() }).await.unwrap();
+    let c = client
+        .post_card(&NewCard {
+            title: "From MCP".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     client.dismiss_card(&c.id).await.unwrap();
     client.dismiss_card(&id).await.unwrap();
-    assert!(matches!(client.dismiss_card(&id).await, Err(mt_live::Error::NotFound)));
-    let page = client.transcript(&Read { since: Some(0), types: Some("card,card_dismissed".into()), ..Default::default() }).await.unwrap();
+    assert!(matches!(
+        client.dismiss_card(&id).await,
+        Err(mt_live::Error::NotFound)
+    ));
+    let page = client
+        .transcript(&Read {
+            since: Some(0),
+            types: Some("card,card_dismissed".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!(page["events"].as_array().unwrap().len(), 4);
     assert!(matches!(
-        client.post_card(&NewCard { title: " ".into(), ..Default::default() }).await,
+        client
+            .post_card(&NewCard {
+                title: " ".into(),
+                ..Default::default()
+            })
+            .await,
         Err(mt_live::Error::Invalid(_))
     ));
 }
@@ -329,7 +437,10 @@ async fn cards_over_http_and_the_client() {
 async fn jsonl_follows_the_meeting_and_files_are_private() {
     let f = fixture(|_| {}).await;
     let path = f.feed.dir().join("feed.jsonl");
-    f.feed.hub().ingest(ev::RECORDING_STARTED, &json!({"meeting_id": "m0", "started_at": "2026-12-03T09:00:00Z"}));
+    f.feed.hub().ingest(
+        ev::RECORDING_STARTED,
+        &json!({"meeting_id": "m0", "started_at": "2026-12-03T09:00:00Z"}),
+    );
     start(&f);
     say(&f, 1, "Priya", "one");
     say(&f, 2, "Priya", "two");
@@ -353,11 +464,16 @@ async fn jsonl_follows_the_meeting_and_files_are_private() {
     {
         use std::os::unix::fs::PermissionsExt;
         for name in ["feed.jsonl", "endpoint.json", "config.json"] {
-            let mode = std::fs::metadata(f.feed.dir().join(name)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(f.feed.dir().join(name))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600, "{name}");
         }
     }
-    let endpoint: Value = serde_json::from_slice(&std::fs::read(f.feed.dir().join("endpoint.json")).unwrap()).unwrap();
+    let endpoint: Value =
+        serde_json::from_slice(&std::fs::read(f.feed.dir().join("endpoint.json")).unwrap())
+            .unwrap();
     assert_eq!(endpoint["token"], f.token.as_str());
     assert_eq!(endpoint["base_url"], f.base.as_str());
 
@@ -368,8 +484,17 @@ async fn jsonl_follows_the_meeting_and_files_are_private() {
     assert!(!st.running);
     assert!(!path.exists());
     assert!(!f.feed.dir().join("endpoint.json").exists());
-    assert!(f.http.get(format!("{}/healthz", f.base)).send().await.is_err());
-    assert!(matches!(Client::discover(f.feed.dir()), Err(mt_live::Error::Unavailable)));
+    assert!(
+        f.http
+            .get(format!("{}/healthz", f.base))
+            .send()
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        Client::discover(f.feed.dir()),
+        Err(mt_live::Error::Unavailable)
+    ));
 }
 
 #[tokio::test]
@@ -395,13 +520,25 @@ async fn webhook_gets_signed_batches_in_order() {
     for i in 1..=3 {
         say(&f, i, "Priya", &format!("line {i}"));
     }
-    f.feed.hub().ingest(ev::TRANSCRIPT_PARTIAL, &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s1", "text": "par"}));
+    f.feed.hub().ingest(
+        ev::TRANSCRIPT_PARTIAL,
+        &json!({"meeting_id": "m1", "source": "system", "speaker_key": "s1", "text": "par"}),
+    );
 
     let mut seqs = Vec::new();
     while seqs.len() < 4 {
-        let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("no webhook").unwrap();
-        assert_eq!(headers["authorization"], format!("Bearer {}", f.token).as_str());
-        assert_eq!(headers[mt_live::sinks::SIGNATURE_HEADER], mt_live::sinks::sign(&f.token, &body).as_str());
+        let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("no webhook")
+            .unwrap();
+        assert_eq!(
+            headers["authorization"],
+            format!("Bearer {}", f.token).as_str()
+        );
+        assert_eq!(
+            headers[mt_live::sinks::SIGNATURE_HEADER],
+            mt_live::sinks::sign(&f.token, &body).as_str()
+        );
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["epoch"], f.feed.hub().epoch());
         for e in v["events"].as_array().unwrap() {
@@ -436,6 +573,11 @@ async fn a_busy_port_is_reported_not_fatal() {
     // A new token locks the old one out.
     let st = again.regenerate_token().await.unwrap();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let r = http.get(format!("{}/v1/status", st.base_url)).bearer_auth(&token).send().await.unwrap();
+    let r = http
+        .get(format!("{}/v1/status", st.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 401);
 }

@@ -25,7 +25,11 @@ async fn spawn(support: &Utf8Path) -> RunningService<RoleClient, ()> {
     ().serve(transport).await.expect("initialize")
 }
 
-async fn call(client: &RunningService<RoleClient, ()>, name: &'static str, args: Value) -> CallToolResult {
+async fn call(
+    client: &RunningService<RoleClient, ()>,
+    name: &'static str,
+    args: Value,
+) -> CallToolResult {
     let mut p = CallToolRequestParams::new(name);
     if let Value::Object(map) = args {
         p = p.with_arguments(map);
@@ -58,7 +62,11 @@ async fn with_the_feed_off_the_tools_say_how_to_turn_it_on() {
     ] {
         let r = call(&client, name, args).await;
         assert_eq!(r.is_error, Some(true), "{name}");
-        assert!(text(&r).contains("Settings > Live Feed"), "{name}: {}", text(&r));
+        assert!(
+            text(&r).contains("Settings > Live Feed"),
+            "{name}: {}",
+            text(&r)
+        );
     }
     client.cancel().await.expect("shutdown");
 }
@@ -86,7 +94,10 @@ async fn follows_a_meeting_and_shows_a_card() {
     assert_eq!(v["live"], false);
     assert_eq!(v["meeting"], Value::Null);
 
-    hub.ingest(ev::CALL_DETECTED, &json!({"call_id": "c", "title": "Weekly sync"}));
+    hub.ingest(
+        ev::CALL_DETECTED,
+        &json!({"call_id": "c", "title": "Weekly sync"}),
+    );
     hub.ingest(
         ev::RECORDING_STARTED,
         &json!({"meeting_id": "m1", "started_at": "2026-12-03T10:00:00Z", "app": "teams", "call_id": "c"}),
@@ -119,16 +130,31 @@ async fn follows_a_meeting_and_shows_a_card() {
         );
     });
     let t = std::time::Instant::now();
-    let r = call(&client, "get_live_transcript", json!({"since": 3, "wait_s": 20})).await;
+    let r = call(
+        &client,
+        "get_live_transcript",
+        json!({"since": 3, "wait_s": 20}),
+    )
+    .await;
     assert!(t.elapsed() < Duration::from_secs(10));
     assert_eq!(text(&r), "[00:20] Priya: What was Q3 revenue?\ncursor=4");
 
-    let r = call(&client, "get_live_transcript", json!({"since_ms": 15_000, "format": "json"})).await;
+    let r = call(
+        &client,
+        "get_live_transcript",
+        json!({"since_ms": 15_000, "format": "json"}),
+    )
+    .await;
     let page = r.structured_content.expect("structured");
     assert_eq!(page["events"].as_array().map(Vec::len), Some(2));
     assert_eq!(page["events"][0]["data"]["is_me"], true);
 
-    let r = call(&client, "get_live_transcript", json!({"since": 1, "since_ms": 1})).await;
+    let r = call(
+        &client,
+        "get_live_transcript",
+        json!({"since": 1, "since_ms": 1}),
+    )
+    .await;
     assert_eq!(r.is_error, Some(true));
     let r = call(&client, "get_live_transcript", json!({"format": "xml"})).await;
     assert_eq!(r.is_error, Some(true));
@@ -147,10 +173,20 @@ async fn follows_a_meeting_and_shows_a_card() {
     assert_eq!(cards[0].meeting_id.as_deref(), Some("m1"));
     assert!(text(&r).contains(&cards[0].id));
 
-    let r = call(&client, "show_card", json!({"title": "x", "url": "file:///etc/passwd"})).await;
+    let r = call(
+        &client,
+        "show_card",
+        json!({"title": "x", "url": "file:///etc/passwd"}),
+    )
+    .await;
     assert_eq!(r.is_error, Some(true));
     assert!(text(&r).contains("http"), "{}", text(&r));
-    let r = call(&client, "show_card", json!({"title": "x", "kind": "banner"})).await;
+    let r = call(
+        &client,
+        "show_card",
+        json!({"title": "x", "kind": "banner"}),
+    )
+    .await;
     assert_eq!(r.is_error, Some(true));
 
     client.cancel().await.expect("shutdown");

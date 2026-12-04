@@ -7,9 +7,15 @@ import { MeetingDetail } from "./screens/MeetingDetail/MeetingDetail";
 import { MeetingList } from "./screens/MeetingList/MeetingList";
 import { Onboarding } from "./screens/Onboarding/Onboarding";
 import { SettingsWindow } from "./screens/Settings/SettingsWindow";
+import { ShortcutsSheet } from "./screens/Shortcuts/ShortcutsSheet";
 import { Sidebar } from "./screens/Sidebar/Sidebar";
 import { StoreProvider, useAppActions, useAppStore, useAppStoreInstance } from "./state";
 import type { SidebarScope } from "./ipc";
+
+/** Asks the main window to show the Keyboard Shortcuts sheet. */
+export const SHORTCUTS_EVENT = "mt:show-shortcuts";
+/** Below this window width the sidebar folds away by itself so the transcript keeps a readable measure. */
+const NARROW_WINDOW_PX = 1000;
 
 function ColumnHandle({ left, onResize, onReset, label }: { left: number; onResize: (px: number) => void; onReset: () => void; label: string }) {
   const start = useRef<{ x: number; width: number } | null>(null);
@@ -92,6 +98,10 @@ function useMainShortcuts() {
         if (rec.phase !== "recording" && rec.phase !== "grace") return;
         e.preventDefault();
         void actions.stop();
+      } else if (plain && e.key === "/") {
+        // ⌘/: the Keyboard Shortcuts sheet (the sidebar's ? button sends the same event).
+        e.preventDefault();
+        window.dispatchEvent(new Event(SHORTCUTS_EVENT));
       } else if (!e.altKey && e.key === ",") {
         e.preventDefault();
         openSettingsWindow();
@@ -108,7 +118,38 @@ function MainWindow() {
   const listWidth = useAppStore((s) => s.listWidth);
   const announcement = useAppStore((s) => s.announcement);
   const actions = useAppActions();
+  const store = useAppStoreInstance();
   useMainShortcuts();
+
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  useEffect(() => {
+    const show = () => setShortcutsOpen(true);
+    window.addEventListener(SHORTCUTS_EVENT, show);
+    return () => window.removeEventListener(SHORTCUTS_EVENT, show);
+  }, []);
+
+  // A narrow window hides the sidebar; widening it brings the sidebar back unless it was hidden by hand.
+  const autoCollapsed = useRef(false);
+  useEffect(() => {
+    const onResize = () => {
+      const narrow = window.innerWidth < NARROW_WINDOW_PX;
+      const isCollapsed = store.getState().sidebarCollapsed;
+      if (narrow && !autoCollapsed.current) {
+        autoCollapsed.current = !isCollapsed;
+        if (!isCollapsed) actions.setSidebarCollapsed(true);
+      } else if (!narrow && autoCollapsed.current) {
+        autoCollapsed.current = false;
+        if (isCollapsed) actions.setSidebarCollapsed(false);
+      }
+    };
+    const t = window.setTimeout(onResize, 400); // after the saved window state has loaded
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [actions, store]);
 
   const resetSidebar = useCallback(() => actions.setSidebarWidth(200), [actions]);
   const resetList = useCallback(() => actions.setListWidth(320), [actions]);
@@ -150,6 +191,7 @@ function MainWindow() {
         className={styles.sidebarToggle}
         onClick={actions.toggleSidebar}
       />
+      <ShortcutsSheet open={shortcutsOpen} onClose={closeShortcuts} />
       <VisuallyHidden role="status" aria-live="polite">
         {announcement}
       </VisuallyHidden>

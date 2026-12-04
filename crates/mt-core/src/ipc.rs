@@ -70,7 +70,14 @@ pub struct MeetingDetail {
     /// Playable files, pin and purge mark; `None` when the meeting never kept audio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<crate::kept_audio::AudioBlock>,
+    /// An earlier transcript can be restored (a re-run backed it up).
+    #[serde(default)]
+    pub has_backup: bool,
 }
+
+/// What changing "Keep audio for" to a shorter setting would remove.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioCleanupPreview { pub meetings: u32, pub bytes: u64 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Segment {

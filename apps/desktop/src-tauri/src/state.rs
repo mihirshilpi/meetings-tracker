@@ -61,6 +61,8 @@ pub struct AppState {
     pub started_at: Instant,
     /// Post-recording processing (finalising → diarizing → indexing).
     pub processing: Arc<ProcessingRunner>,
+    /// Kept audio: retention sweep, pin, delete, run again.
+    pub audio: crate::audio_keep::AudioKeep,
     /// `get_storage` du cache.
     pub storage_cache: StorageCache,
     /// A running `copy_external_models` (`cancel_copy_external_models`).
@@ -637,6 +639,13 @@ mod desktop {
             }
 
             let args: Vec<String> = std::env::args().collect();
+            let audio = crate::audio_keep::AudioKeep {
+                paths: paths.clone(),
+                settings: settings.clone(),
+                index: index.clone(),
+                events: events.clone(),
+                processing: processing.clone(),
+            };
             Ok(Self {
                 paths,
                 settings,
@@ -656,6 +665,7 @@ mod desktop {
                 levels_subscribers: AtomicUsize::new(0),
                 downloads: Arc::new(Mutex::new(None)),
                 started_at: Instant::now(),
+                audio,
                 processing,
                 storage_cache: StorageCache::new(),
                 copy_cancel: Arc::new(Mutex::new(None)),
@@ -1073,6 +1083,18 @@ mod desktop {
             };
             state.detection.start();
             state.recording.start_ticker();
+            // Kept audio past its retention goes at launch and every few hours after.
+            let audio = state.audio.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(
+                    mt_core::kept_audio::SWEEP_INTERVAL_SECS,
+                ));
+                loop {
+                    tick.tick().await;
+                    let audio = audio.clone();
+                    let _ = tokio::task::spawn_blocking(move || audio.sweep()).await;
+                }
+            });
             let warm = {
                 let s = state.settings.read();
                 s.effective_engine() == ipc::EngineKind::Orukeet

@@ -1487,6 +1487,7 @@ impl RecordingController {
             folder_path: dir.to_string(),
             has_audio: mt_core::store::has_audio(&dir),
             audio: mt_core::kept_audio::detail_block(&dir, None),
+            has_backup: false,
         })
     }
 

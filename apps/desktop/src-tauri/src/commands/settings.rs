@@ -82,6 +82,11 @@ pub async fn set_settings(
         // Rebuilt by the controller at the next meeting.
         *state.engine.write() = None;
     }
+    if changed.contains(&"audio_retention") {
+        // The UI has already asked ("Delete audio older than…?") when the new setting removes anything.
+        let audio = state.audio.clone();
+        tauri::async_runtime::spawn_blocking(move || audio.sweep());
+    }
     // read_speaker_names / snapshots_* / diarize / keep_audio apply to the next meeting (read at start).
     events::emit_settings_changed(&app, &next);
     state.tray.refresh(&app);

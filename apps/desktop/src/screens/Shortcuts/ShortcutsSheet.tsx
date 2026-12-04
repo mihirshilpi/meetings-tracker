@@ -84,11 +84,13 @@ export function ShortcutsSheet({ open, onClose }: ShortcutsSheetProps) {
     const previous = document.activeElement as HTMLElement | null;
     const t = window.setTimeout(() => panelRef.current?.focus(), 0);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || (e.metaKey && e.key === "/")) {
+      // ⌘/ does not close: the Help menu item shares the chord and would open the sheet again.
+      if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         onClose();
       } else if (e.key !== "Tab" && e.key !== "Enter" && e.key !== " ") {
+        if (e.metaKey && e.key === "/") e.preventDefault();
         e.stopPropagation();
       }
     };

@@ -194,6 +194,15 @@ pub fn emit_ui_focus_search(sink: &dyn EventSink) {
     );
 }
 
+/// `EVENT_UI_SHOW_SHORTCUTS` (no payload): the Help menu's Keyboard Shortcuts.
+pub fn emit_ui_show_shortcuts(sink: &dyn EventSink) {
+    sink.emit_value(
+        EmitTarget::Window(WINDOW_MAIN),
+        EVENT_UI_SHOW_SHORTCUTS,
+        serde_json::Value::Null,
+    );
+}
+
 /// `EVENT_UI_TOGGLE_SIDEBAR` (no payload): the View menu's Toggle Sidebar.
 pub fn emit_ui_toggle_sidebar(sink: &dyn EventSink) {
     sink.emit_value(
@@ -228,7 +237,7 @@ pub fn emit_test_done(sink: &dyn EventSink, payload: &TestDoneEvent) {
 }
 
 /// Every event name, for the frontend-contract test.
-pub const ALL_EVENTS: [&str; 33] = [
+pub const ALL_EVENTS: [&str; 34] = [
     EVENT_CALL_DETECTED,
     EVENT_CALL_IGNORED,
     EVENT_CALL_ENDED,
@@ -259,6 +268,7 @@ pub const ALL_EVENTS: [&str; 33] = [
     EVENT_UI_OPEN_MEETING,
     EVENT_UI_FOCUS_SEARCH,
     EVENT_UI_TOGGLE_SIDEBAR,
+    EVENT_UI_SHOW_SHORTCUTS,
     EVENT_HUD_SHOW,
     EVENT_HUD_HIDE,
     EVENT_TEST_DONE,

@@ -905,7 +905,9 @@ impl ObserverForwarder {
         }
         let forward = match &ev {
             ObserverEvent::Roster { .. } | ObserverEvent::ActiveSpeaker { .. } => self.shared.names,
-            ObserverEvent::Heartbeat { .. } | ObserverEvent::Unknown => false,
+            ObserverEvent::Heartbeat { .. }
+            | ObserverEvent::CallControls(_)
+            | ObserverEvent::Unknown => false,
             _ => true,
         };
         if forward {

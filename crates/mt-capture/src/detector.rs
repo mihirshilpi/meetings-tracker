@@ -32,7 +32,7 @@ use mt_core::ids::CallId;
 use mt_core::ipc;
 
 use crate::mic_listener::ExternalMicState;
-use crate::observer::{ObservedApp, ObservedWindows, Participant};
+use crate::observer::{CallControls, ObservedApp, ObservedWindows, Participant, WindowInfo};
 
 /// Detector timings (BACKEND-SPEC 4.1) and the watched bundle prefixes.
 #[derive(Clone, Debug)]
@@ -58,6 +58,8 @@ pub struct DetectorConfig {
 
 /// Default of [`DetectorConfig::teams_gone_debounce_ms`].
 pub const TEAMS_GONE_DEBOUNCE_MS: u64 = 5_000;
+/// The signal timeline keeps at most this many undrained entries.
+const TIMELINE_CAP: usize = 512;
 
 impl Default for DetectorConfig {
     fn default() -> Self {
@@ -212,6 +214,75 @@ pub struct TeamsDetector {
     teams_gone: Option<(Instant, u32)>,
     /// The `apps` list that will be applied once Teams' absence is confirmed.
     pending_apps: Option<Vec<ObservedApp>>,
+    /// Buttons the Accessibility walk saw in the call window (None: unknown).
+    controls: Option<CallControls>,
+    /// The window that showed this episode's pre-join screen, or its call window at detection: the title comes
+    /// from this window while it exists, whatever other Teams window is larger.
+    meeting_window_id: Option<u32>,
+    /// During a live call: the pre-join screen of a *different* meeting is open.
+    pending_switch: Option<PendingSwitch>,
+    /// Cooldown: the mic came back while the pre-join screen was up; the re-join waits for the call itself.
+    cooldown_lobby: bool,
+    /// Signal changes not yet taken by [`TeamsDetector::take_timeline`].
+    timeline: Vec<TimelineEntry>,
+    last_signals: Option<Signals>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingSwitch {
+    title: String,
+    window_id: u32,
+}
+
+/// What the call window looks like to the detector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSignal {
+    /// No call window.
+    None,
+    /// The pre-join screen.
+    Lobby,
+    /// An in-call window.
+    Call,
+}
+
+/// The independent signals the state machine runs on, as one comparable value.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Signals {
+    /// State name after the input.
+    pub state: &'static str,
+    /// The app is in the observer's list.
+    pub app_running: bool,
+    /// Some other process holds a microphone.
+    pub mic_any: bool,
+    /// The app (by pid, or by the fallbacks of [`TeamsDetector::teams_has_mic`]) holds the mic.
+    pub app_mic: bool,
+    /// Pids holding the mic, when the listener can tell.
+    pub mic_pids: Vec<u32>,
+    /// Call window classification.
+    pub window: WindowSignal,
+    /// A window of the current call (by title), the compact view or the presenting toolbar is up.
+    pub presence: bool,
+    /// The user shares their screen.
+    pub presenting: bool,
+    /// Accessibility: Leave / Join now / Resume / Stop sharing seen (None: unknown).
+    pub controls: Option<[bool; 4]>,
+    /// Title the detector would use now.
+    pub title: Option<String>,
+    /// The episode's call id.
+    pub call_id: Option<String>,
+}
+
+/// One line of the per-call signal timeline: the signals right after an input changed them.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TimelineEntry {
+    /// Wall clock.
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// The input that caused the change ("mic", "apps", "windows", "tick", ...).
+    pub cause: &'static str,
+    /// The signals after it.
+    #[serde(flatten)]
+    pub signals: Signals,
 }
 
 impl TeamsDetector {
@@ -236,6 +307,12 @@ impl TeamsDetector {
             fresh_observer: false,
             teams_gone: None,
             pending_apps: None,
+            controls: None,
+            meeting_window_id: None,
+            pending_switch: None,
+            cooldown_lobby: false,
+            timeline: Vec::new(),
+            last_signals: None,
         }
     }
 
@@ -253,12 +330,29 @@ impl TeamsDetector {
         self.last_input_at = Some(now);
         self.first_input_at.get_or_insert(now);
         let mut out = Vec::new();
+        let cause = match &input {
+            DetectorInput::ExternalMic(_) => "mic",
+            DetectorInput::Apps(_) => "apps",
+            DetectorInput::Windows(_) => "windows",
+            DetectorInput::Tick(_) => "tick",
+            DetectorInput::UserIgnored(_) => "user_ignored",
+            DetectorInput::RecordingStarted { .. } => "recording_started",
+            DetectorInput::RecordingEnded => "recording_ended",
+            DetectorInput::PromptShown => "prompt_shown",
+            DetectorInput::PromptTimedOut => "prompt_timed_out",
+            DetectorInput::SleepGap => "sleep_gap",
+        };
         match input {
             DetectorInput::ExternalMic(state) => self.mic = Some(state.clone()),
             DetectorInput::Apps(apps) => self.on_apps(now, apps, &mut out),
             DetectorInput::Windows(w) => {
+                if w.call_window.is_none() {
+                    // The controls belonged to a window that is gone.
+                    self.controls = None;
+                }
                 self.windows_by_owner.insert(w.owner_pid, w.clone());
                 self.windows = Some(w.clone());
+                self.track_meeting_window();
                 self.refresh_title(&mut out);
             }
             DetectorInput::Tick(_) => {}
@@ -297,7 +391,159 @@ impl TeamsDetector {
         for o in &out {
             tracing::info!(output = ?o, state = self.state_name(), "detector");
         }
+        self.record_signals(cause);
         out
+    }
+
+    /// The Accessibility walk's view of the call window's buttons (None: no call window / unknown).
+    pub fn observe_controls(&mut self, controls: Option<CallControls>) -> Vec<DetectorOutput> {
+        self.controls = controls;
+        let now = self.last_input_at.unwrap_or_else(Instant::now);
+        let mut out = Vec::new();
+        self.evaluate(now, &mut out);
+        self.prev_has_mic = self.teams_has_mic();
+        for o in &out {
+            tracing::info!(output = ?o, state = self.state_name(), "detector");
+        }
+        self.record_signals("controls");
+        out
+    }
+
+    /// The signals as of the last input.
+    pub fn signals(&self) -> Signals {
+        let mic = self.mic.as_ref();
+        Signals {
+            state: self.state_name(),
+            app_running: self.teams_running(),
+            mic_any: mic.is_some_and(|m| m.external_active),
+            app_mic: self.teams_has_mic(),
+            mic_pids: mic.map(|m| m.pids.clone()).unwrap_or_default(),
+            window: if self.prejoin_window().is_some() && !self.call_window() {
+                WindowSignal::Lobby
+            } else if self.call_window() {
+                WindowSignal::Call
+            } else {
+                WindowSignal::None
+            },
+            presence: self.call_presence(),
+            presenting: self.windows_by_owner.values().any(|w| w.is_presenting()),
+            controls: self
+                .controls
+                .map(|c| [c.leave, c.join, c.hold, c.presenting]),
+            title: self.current_title(),
+            call_id: self.episode_call_id().map(|c| c.to_string()),
+        }
+    }
+
+    /// Signal changes since the last call, oldest first (the per-call timeline log).
+    pub fn take_timeline(&mut self) -> Vec<TimelineEntry> {
+        std::mem::take(&mut self.timeline)
+    }
+
+    fn record_signals(&mut self, cause: &'static str) {
+        let signals = self.signals();
+        if self.last_signals.as_ref() == Some(&signals) {
+            return;
+        }
+        self.last_signals = Some(signals.clone());
+        if self.timeline.len() >= TIMELINE_CAP {
+            self.timeline.remove(0);
+        }
+        self.timeline.push(TimelineEntry {
+            at: chrono::Utc::now(),
+            cause,
+            signals,
+        });
+    }
+
+    fn episode_call_id(&self) -> Option<&CallId> {
+        match &self.state {
+            DetectorState::Candidate { call_id, .. }
+            | DetectorState::Detected { call_id, .. }
+            | DetectorState::Ignored { call_id, .. }
+            | DetectorState::InCall { call_id, .. }
+            | DetectorState::Cooldown { call_id, .. } => Some(call_id),
+            DetectorState::Idle => None,
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        matches!(
+            self.state,
+            DetectorState::Detected { .. } | DetectorState::InCall { .. }
+        )
+    }
+
+    /// Every window that can be a meeting, across the watched apps.
+    fn meeting_windows(&self) -> impl Iterator<Item = &WindowInfo> {
+        self.windows_by_owner
+            .values()
+            .flat_map(|w| w.meeting_windows())
+    }
+
+    /// The pre-join screen, when one is up: by its window title, or (without titles) by a "Join now" button.
+    fn prejoin_window(&self) -> Option<&WindowInfo> {
+        self.meeting_windows().find(|w| w.is_prejoin()).or_else(|| {
+            self.controls
+                .is_some_and(|c| c.prejoin())
+                .then(|| {
+                    self.windows_by_owner
+                        .values()
+                        .find_map(|w| w.call_window.as_ref())
+                })
+                .flatten()
+        })
+    }
+
+    /// A non-lobby meeting window carries this title.
+    fn window_titled(&self, title: &str) -> bool {
+        self.meeting_windows().any(|w| {
+            !w.is_prejoin()
+                && w.meeting_title()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(title))
+        })
+    }
+
+    /// Something on screen says the current call goes on: a window with its title (when titles are readable),
+    /// else any call window; or the compact view / presenting toolbar that replace it.
+    pub fn call_presence(&self) -> bool {
+        if self.windows_by_owner.values().any(|w| w.has_call_chrome()) {
+            return true;
+        }
+        let locked = self
+            .current_call
+            .as_ref()
+            .and_then(|c| c.title.as_deref())
+            .filter(|_| self.observer_sees_windows);
+        match locked {
+            Some(title) => self.window_titled(title),
+            None => self.call_window(),
+        }
+    }
+
+    /// Remembers which window is this episode's meeting (the one that showed the pre-join screen), and notes the
+    /// pre-join screen of another meeting opened during a live call.
+    fn track_meeting_window(&mut self) {
+        let lobby = self
+            .meeting_windows()
+            .find(|w| w.is_prejoin())
+            .map(|w| (w.id, w.meeting_title()));
+        if self.is_live() {
+            let current = self.current_call.as_ref().and_then(|c| c.title.clone());
+            match (lobby, current) {
+                (Some((window_id, Some(title))), Some(current))
+                    if !title.eq_ignore_ascii_case(&current) =>
+                {
+                    if self.pending_switch.as_ref().map(|p| p.window_id) != Some(window_id) {
+                        tracing::info!(%current, next = %title, "detector: pre-join screen of another meeting during the call");
+                    }
+                    self.pending_switch = Some(PendingSwitch { title, window_id });
+                }
+                _ => {}
+            }
+        } else if let Some((window_id, _)) = lobby {
+            self.meeting_window_id = Some(window_id);
+        }
     }
 
     // Revision R2: `DetectorInput` has no roster variant (frozen API), so the roster arrives through this method.
@@ -352,6 +598,7 @@ impl TeamsDetector {
             self.windows = None;
             self.windows_by_owner.clear();
             self.observer_sees_windows = false;
+            self.controls = None;
             self.fresh_observer = false;
             self.teams_gone = None;
             self.pending_apps = None;
@@ -437,16 +684,19 @@ impl TeamsDetector {
         mic.pids.iter().any(|p| pids.contains(p)) || self.call_window()
     }
 
-    /// A Teams call window is visible (observer).
+    /// A Teams call window is visible (observer) and it is not the pre-join screen.
     pub fn call_window(&self) -> bool {
+        if self.controls.is_some_and(|c| c.prejoin()) {
+            return false;
+        }
         self.windows_by_owner
             .values()
-            .any(|w| w.call_window.is_some())
+            .any(|w| w.call_window.as_ref().is_some_and(|c| !c.is_prejoin()))
     }
 
-    /// `teams_has_mic || call_window`: keeps an episode alive.
+    /// `teams_has_mic || call_presence`: keeps an episode alive.
     pub fn episode_evidence(&self) -> bool {
-        self.teams_has_mic() || self.call_window()
+        self.teams_has_mic() || self.call_presence()
     }
 
     fn teams_apps(&self) -> impl Iterator<Item = &ObservedApp> {
@@ -512,6 +762,14 @@ impl TeamsDetector {
     }
 
     fn current_title(&self) -> Option<String> {
+        if let Some(id) = self.meeting_window_id
+            && let Some(title) = self
+                .meeting_windows()
+                .find(|w| w.id == id)
+                .and_then(|w| w.meeting_title())
+        {
+            return Some(title);
+        }
         self.windows
             .as_ref()
             .filter(|w| w.call_window.is_some())
@@ -544,7 +802,29 @@ impl TeamsDetector {
     fn evaluate_once(&mut self, now: Instant, out: &mut Vec<DetectorOutput>) -> bool {
         let has_mic = self.teams_has_mic();
         let window = self.call_window();
-        let evidence = has_mic || window;
+        let evidence = has_mic || self.call_presence();
+        let lobby = self.prejoin_window().is_some();
+        if self.is_live() {
+            if let Some(next) = self.switch_due(has_mic) {
+                self.split_to_next_call(now, next, out);
+                return true;
+            }
+        } else {
+            self.pending_switch = None;
+        }
+        if !matches!(self.state, DetectorState::Cooldown { .. }) {
+            self.cooldown_lobby = false;
+        }
+        let prejoin_id = self.prejoin_window().map(|w| w.id);
+        let confirms_calls = self.observer_confirms_calls();
+        let same_meeting_window = self
+            .last_call
+            .as_ref()
+            .and_then(|c| c.title.as_deref())
+            .is_some_and(|p| {
+                self.meeting_windows()
+                    .any(|w| w.meeting_title().is_some_and(|t| t.eq_ignore_ascii_case(p)))
+            });
         // A healthy observer that sees no call window means there is no call (device settings mic meter).
         let mic_only_allowed = !self.observer_confirms_calls();
         let confirm = self.cfg.call_end_confirm_ms;
@@ -571,6 +851,7 @@ impl TeamsDetector {
             } => {
                 // Released before the dwell: no output.
                 if !has_mic {
+                    self.meeting_window_id = None;
                     self.state = DetectorState::Idle;
                     return true;
                 }
@@ -586,6 +867,14 @@ impl TeamsDetector {
                 let call_id = call_id.clone();
                 let since = *since;
                 let title = if window { self.current_title() } else { None };
+                if self.meeting_window_id.is_none() {
+                    self.meeting_window_id = self
+                        .windows_by_owner
+                        .values()
+                        .find_map(|w| w.call_window.as_ref())
+                        .filter(|w| !w.is_prejoin())
+                        .map(|w| w.id);
+                }
                 let in_progress_at_launch = self.first_input_at.is_some_and(|first| {
                     since.saturating_duration_since(first) <= Self::ms(self.cfg.dwell_confirmed_ms)
                 });
@@ -647,6 +936,7 @@ impl TeamsDetector {
                         let call_id = call_id.clone();
                         self.current_call = None;
                         self.last_call = None;
+                        self.meeting_window_id = None;
                         self.state = DetectorState::Idle;
                         out.push(DetectorOutput::CallEnded { call_id });
                         return true;
@@ -683,17 +973,21 @@ impl TeamsDetector {
             }
             DetectorState::Cooldown { call_id, until } => {
                 // Revision R2: re-join needs a rising edge, otherwise "user stopped mid-call" would re-join at once.
-                if has_mic && !self.prev_has_mic {
+                if has_mic && (!self.prev_has_mic || self.cooldown_lobby) {
                     // Back-to-back meetings: joining the *next* meeting inside the window is a new call, not a
                     // re-join (it would otherwise be recorded into the previous meeting's folder). Only decided
-                    // when both titles are known; an untitled re-grab stays a re-join.
+                    // when both titles are known; an untitled re-grab stays a re-join. A window that still
+                    // carries the previous title means the same meeting, whatever other window is larger.
                     let previous = self.last_call.as_ref().and_then(|c| c.title.clone());
                     if let (Some(now_title), Some(previous)) = (cooldown_title, previous)
                         && !now_title.eq_ignore_ascii_case(&previous)
+                        && !same_meeting_window
                     {
                         tracing::info!(%previous, current = %now_title, "different meeting joined during cooldown; new call");
                         self.current_call = None;
                         self.last_call = None;
+                        self.cooldown_lobby = false;
+                        self.meeting_window_id = prejoin_id;
                         self.state = DetectorState::Candidate {
                             since: now,
                             confirmed_at: window.then_some(now),
@@ -701,6 +995,13 @@ impl TeamsDetector {
                         };
                         return true;
                     }
+                    if lobby && confirms_calls {
+                        // Re-joining the same meeting through its pre-join screen: the recording resumes when the
+                        // call itself is back, not while the mic preview runs.
+                        self.cooldown_lobby = true;
+                        return false;
+                    }
+                    self.cooldown_lobby = false;
                     let call_id = call_id.clone();
                     self.current_call = self.last_call.clone();
                     self.state = DetectorState::InCall {
@@ -722,13 +1023,58 @@ impl TeamsDetector {
                         };
                     } else {
                         self.last_call = None;
+                        self.meeting_window_id = None;
                         self.state = DetectorState::Idle;
                     }
                     return true;
                 }
+                if !has_mic {
+                    self.cooldown_lobby = false;
+                }
                 false
             }
         }
+    }
+
+    /// During a live call: the user joined the other meeting whose pre-join screen was seen. Returns it.
+    fn switch_due(&mut self, has_mic: bool) -> Option<PendingSwitch> {
+        let pending = self.pending_switch.clone()?;
+        let still_there = self.meeting_windows().any(|w| w.id == pending.window_id)
+            || self.meeting_windows().any(|w| {
+                w.meeting_title()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(&pending.title))
+            });
+        if !still_there {
+            // The pre-join screen was closed without joining.
+            self.pending_switch = None;
+            return None;
+        }
+        (has_mic && self.window_titled(&pending.title)).then_some(pending)
+    }
+
+    /// Back-to-back meetings without a gap: ends the live call and starts the next as its own episode, already
+    /// past the dwell (the mic never dropped, and the join was seen).
+    fn split_to_next_call(
+        &mut self,
+        now: Instant,
+        next: PendingSwitch,
+        out: &mut Vec<DetectorOutput>,
+    ) {
+        let Some(old) = self.episode_call_id().cloned() else {
+            return;
+        };
+        tracing::info!(next = %next.title, "detector: joined the next meeting; splitting");
+        out.push(DetectorOutput::CallEnded { call_id: old });
+        self.current_call = None;
+        self.last_call = None;
+        self.pending_switch = None;
+        self.meeting_window_id = Some(next.window_id);
+        let dwell = Self::ms(self.cfg.dwell_confirmed_ms);
+        self.state = DetectorState::Candidate {
+            since: now.checked_sub(dwell).unwrap_or(now),
+            confirmed_at: Some(now),
+            call_id: CallId::new(),
+        };
     }
 
     fn end_episode_to_cooldown(
@@ -768,6 +1114,8 @@ impl TeamsDetector {
         };
         self.current_call = None;
         self.last_call = None;
+        self.meeting_window_id = None;
+        self.controls = None;
         self.state = DetectorState::Idle;
         if let Some(call_id) = ended {
             // Process exit: no confirm wait.
@@ -779,17 +1127,29 @@ impl TeamsDetector {
         let Some(new_title) = self.current_title() else {
             return;
         };
+        // The episode's own window (by id) got a new title: the meeting was renamed, not another window promoted.
+        let meeting_window_retitled = self.meeting_window_id.is_some_and(|id| {
+            self.meeting_windows()
+                .any(|w| w.id == id && !w.is_prejoin() && w.meeting_title().is_some())
+        }) && self.pending_switch.is_none();
         let call_id = match &mut self.state {
+            // A call keeps the title it got: the helper calls the *largest* Teams window the call window, so a
+            // popped-out chat can take over the "title" mid-call. A missing title is filled in and a retitled
+            // meeting window is followed; a real change of meeting goes through the split (pre-join screen of
+            // another meeting, then its call window).
             DetectorState::Detected { call_id, title, .. } => {
-                if title.as_deref() == Some(new_title.as_str()) {
+                if title.as_deref() == Some(new_title.as_str())
+                    || (title.is_some() && !meeting_window_retitled)
+                {
                     return;
                 }
                 *title = Some(new_title.clone());
                 call_id.clone()
             }
             DetectorState::InCall { call_id, .. } => {
-                if self.current_call.as_ref().and_then(|c| c.title.as_deref())
-                    == Some(new_title.as_str())
+                let current = self.current_call.as_ref().and_then(|c| c.title.as_deref());
+                if current == Some(new_title.as_str())
+                    || (current.is_some() && !meeting_window_retitled)
                 {
                     return;
                 }
@@ -847,6 +1207,7 @@ impl TeamsDetector {
             } else {
                 self.current_call = None;
                 self.last_call = None;
+                self.meeting_window_id = None;
                 self.state = DetectorState::Idle;
             }
         }
@@ -1679,5 +2040,259 @@ mod tests {
         };
         assert_ne!(call.call_id, first);
         assert_eq!(call.title.as_deref(), Some("Weekly 1:1"));
+    }
+
+    // --- Regression tests for the failures found in the logs of 2026-11-20 .. 2026-12-03 (docs/DETECTION.md).
+
+    impl H {
+        /// Observer that reads window titles (Screen Recording granted), as on the owner's Mac.
+        fn titled() -> Self {
+            let mut h = Self::new();
+            h.d.set_observer_sees_windows(true);
+            h
+        }
+
+        /// One `windows` event: the helper's call window (its largest candidate) and the pop-outs.
+        fn wins(
+            &mut self,
+            ms: u64,
+            call: Option<(u32, &str)>,
+            popouts: &[(u32, &str)],
+        ) -> Vec<DetectorOutput> {
+            let win = |(id, t): (u32, &str), class: &str| {
+                serde_json::json!({"id": id, "title": format!("{t} | Microsoft Teams"), "class": class,
+                    "bounds": {"x": 0, "y": 0, "w": 800, "h": 600}})
+            };
+            let popouts: Vec<_> = popouts.iter().map(|p| win(*p, "popout")).collect();
+            let w: ObservedWindows = serde_json::from_value(serde_json::json!({
+                "owner_pid": TEAMS_PID,
+                "call_window": call.map(|c| win(c, "call")),
+                "popout_windows": popouts,
+            }))
+            .expect("windows");
+            self.d.step_at(self.at(ms), DetectorInput::Windows(&w))
+        }
+
+        fn title(&self) -> Option<String> {
+            self.d.current_call().and_then(|c| c.title.clone())
+        }
+    }
+
+    /// 3 Dec 15:59Z: the recording started on "Meeting join | Userpilot 2", 4 s after the mic preview came on.
+    #[test]
+    fn prejoin_lobby_does_not_start_a_call_until_joined() {
+        let mut h = H::titled();
+        h.wins(0, Some((9, "Meeting join | Userpilot 2")), &[]);
+        h.mic(0, &[HELPER_PID]);
+        assert!(
+            h.ticks(1000, 60_000).is_empty(),
+            "the lobby must not prompt"
+        );
+        assert_eq!(h.d.state_name(), "candidate");
+        assert_eq!(h.d.signals().window, WindowSignal::Lobby);
+        // Joins: the same window loses the prefix. The dwell is long over, so the call is detected at once.
+        let mut out = h.wins(60_500, Some((9, "Userpilot 2")), &[]);
+        out.extend(h.tick(61_000));
+        let [DetectorOutput::CallDetected(call)] = out.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert_eq!(call.title.as_deref(), Some("Userpilot 2"));
+    }
+
+    /// Leaving the lobby without joining is not a call.
+    #[test]
+    fn prejoin_lobby_closed_without_joining_is_silent() {
+        let mut h = H::titled();
+        h.wins(0, Some((9, "Meeting join | Userpilot 2")), &[]);
+        h.mic(0, &[HELPER_PID]);
+        h.ticks(1000, 20_000);
+        h.wins(20_500, None, &[]);
+        h.mic(20_500, &[]);
+        assert!(h.ticks(21_000, 40_000).is_empty());
+        assert_eq!(h.d.state_name(), "idle");
+    }
+
+    /// Without window titles the "Join now" button marks the lobby, and Leave marks the call.
+    #[test]
+    fn join_now_button_marks_the_lobby_when_titles_are_unreadable() {
+        let mut h = H::titled();
+        h.window(0, Some("Q4 planning sync"));
+        h.d.observe_controls(Some(CallControls {
+            join: true,
+            ..Default::default()
+        }));
+        h.mic(0, &[HELPER_PID]);
+        assert!(h.ticks(1000, 30_000).is_empty());
+        let mut out = h.d.observe_controls(Some(CallControls {
+            leave: true,
+            ..Default::default()
+        }));
+        out.extend(h.tick(31_000));
+        assert!(
+            matches!(out.as_slice(), [DetectorOutput::CallDetected(_)]),
+            "{out:?}"
+        );
+    }
+
+    /// 3 Dec 16:46Z: a 1:1 call ran straight into "ARR reconciliation" (lobby at 17:01:59Z, joined a second later)
+    /// and both landed in one recording. The lobby of another meeting followed by its call window is a new call.
+    #[test]
+    fn joining_the_next_meeting_during_a_call_splits_it() {
+        let mut h = H::titled();
+        let first = h.in_call();
+        assert!(
+            h.wins(
+                900_000,
+                Some((9, "Meeting join | ARR reconciliation")),
+                &[(7, "Q4 planning sync")]
+            )
+            .is_empty()
+        );
+        assert!(h.tick(901_000).is_empty());
+        assert_eq!(h.title().as_deref(), Some("Q4 planning sync"));
+        let out = h.wins(901_500, Some((9, "ARR reconciliation")), &[]);
+        let [
+            DetectorOutput::CallEnded { call_id },
+            DetectorOutput::CallDetected(call),
+        ] = out.as_slice()
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(call_id, &first);
+        assert_ne!(call.call_id, first);
+        assert_eq!(call.title.as_deref(), Some("ARR reconciliation"));
+        assert_eq!(h.d.state_name(), "detected");
+    }
+
+    /// Opening another meeting's lobby and closing it again leaves the call alone.
+    #[test]
+    fn another_meetings_lobby_closed_again_does_not_split() {
+        let mut h = H::titled();
+        h.in_call();
+        h.wins(
+            900_000,
+            Some((9, "Meeting join | ARR reconciliation")),
+            &[(7, "Q4 planning sync")],
+        );
+        assert!(
+            h.wins(905_000, Some((7, "Q4 planning sync")), &[])
+                .is_empty()
+        );
+        assert!(h.ticks(906_000, 920_000).is_empty());
+        assert_eq!(h.d.state_name(), "in_call");
+        assert_eq!(h.title().as_deref(), Some("Q4 planning sync"));
+    }
+
+    /// 2 Dec 15:02Z: the title flipped between the meeting and the chat "RS Support Bot" ten times, because the
+    /// helper calls the largest Teams window the call window. Another window never renames the call.
+    #[test]
+    fn a_larger_teams_window_does_not_rename_the_call() {
+        let mut h = H::titled();
+        h.in_call();
+        for (i, ms) in [600_000u64, 700_000, 800_000].into_iter().enumerate() {
+            let out = if i % 2 == 0 {
+                h.wins(ms, Some((20, "RS Support Bot")), &[(7, "Q4 planning sync")])
+            } else {
+                h.wins(ms, Some((7, "Q4 planning sync")), &[(20, "RS Support Bot")])
+            };
+            assert!(out.is_empty(), "{out:?}");
+            assert_eq!(h.title().as_deref(), Some("Q4 planning sync"));
+        }
+        // Even when the meeting window is off screen (another Space) and only the chat is listed.
+        assert!(
+            h.wins(900_000, Some((20, "RS Support Bot")), &[])
+                .is_empty()
+        );
+        assert_eq!(h.title().as_deref(), Some("Q4 planning sync"));
+        // Address-like titles Teams shows while loading are never titles.
+        assert!(
+            h.wins(901_000, Some((7, "teams.microsoft.com/v2/")), &[])
+                .is_empty()
+        );
+        assert_eq!(h.title().as_deref(), Some("Q4 planning sync"));
+    }
+
+    /// 2 Dec 19:40Z: Teams released the mic at 19:40:11 but the end came 46 s later, because the chat window that
+    /// took over as "call window" kept the call alive. Only a window with the call's title does.
+    #[test]
+    fn a_leftover_teams_window_does_not_delay_the_end() {
+        let mut h = H::titled();
+        let id = h.in_call();
+        // Hang-up: the meeting window closes, the chat pop-out becomes the largest window, the mic is released.
+        h.wins(600_000, Some((20, "RS Support Bot")), &[]);
+        h.mic(600_200, &[]);
+        let out = h.ticks(601_000, 606_000);
+        assert_eq!(
+            out,
+            vec![ended(&id)],
+            "ends within the confirm time, not when the chat closes"
+        );
+    }
+
+    /// Re-joining the same meeting through its lobby resumes when the call is back, not during the mic preview.
+    #[test]
+    fn rejoin_through_the_lobby_waits_for_the_call() {
+        let mut h = H::titled();
+        let id = h.in_call();
+        h.wins(600_000, None, &[]);
+        h.mic(600_000, &[]);
+        assert_eq!(h.ticks(601_000, 606_000), vec![ended(&id)]);
+        h.input(606_500, DetectorInput::RecordingEnded);
+        h.wins(610_000, Some((9, "Meeting join | Q4 planning sync")), &[]);
+        h.mic(610_000, &[HELPER_PID]);
+        assert!(h.ticks(611_000, 620_000).is_empty());
+        let mut out = h.wins(620_500, Some((9, "Q4 planning sync")), &[]);
+        out.extend(h.tick(621_000));
+        assert_eq!(out, vec![DetectorOutput::Rejoined { call_id: id }]);
+    }
+
+    /// 3 Dec 16:38Z: the next meeting joined 26 s after the previous one ended is a new call, titled without the
+    /// "Meeting join |" prefix, and it too waits for the join.
+    #[test]
+    fn next_meeting_inside_the_resume_window_is_a_new_call_after_its_lobby() {
+        let mut h = H::titled();
+        let first = h.in_call();
+        h.wins(600_000, None, &[]);
+        h.mic(600_000, &[]);
+        h.ticks(601_000, 606_000);
+        h.input(606_500, DetectorInput::RecordingEnded);
+        h.wins(626_000, Some((9, "Meeting join | Confluence Pages")), &[]);
+        h.mic(626_000, &[HELPER_PID]);
+        assert!(h.ticks(627_000, 640_000).is_empty());
+        let mut out = h.wins(640_500, Some((9, "Confluence Pages")), &[]);
+        out.extend(h.tick(641_000));
+        let [DetectorOutput::CallDetected(call)] = out.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert_ne!(call.call_id, first);
+        assert_eq!(call.title.as_deref(), Some("Confluence Pages"));
+    }
+
+    /// The timeline has one entry per signal change and nothing for ticks that change nothing.
+    #[test]
+    fn signal_timeline_records_changes_only() {
+        let mut h = H::titled();
+        h.d.take_timeline();
+        h.wins(0, Some((9, "Meeting join | Userpilot 2")), &[]);
+        h.mic(0, &[HELPER_PID]);
+        h.ticks(1000, 10_000);
+        h.wins(10_500, Some((9, "Userpilot 2")), &[]);
+        let t = h.d.take_timeline();
+        let seen: Vec<(&str, &str, WindowSignal)> = t
+            .iter()
+            .map(|e| (e.cause, e.signals.state, e.signals.window))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("windows", "idle", WindowSignal::Lobby),
+                ("mic", "candidate", WindowSignal::Lobby),
+                ("windows", "detected", WindowSignal::Call),
+            ]
+        );
+        let line = serde_json::to_value(&t[2]).expect("json");
+        assert_eq!(line["title"], "Userpilot 2");
+        assert_eq!(line["app_mic"], true);
+        assert!(h.d.take_timeline().is_empty());
     }
 }

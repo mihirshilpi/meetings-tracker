@@ -95,6 +95,9 @@ pub enum ObserverEvent {
         #[serde(default)]
         message: Option<String>,
     },
+    /// What the Accessibility walk of the call window found among its buttons (helper 0.2+; older helpers never
+    /// send it, and it is absent without the Accessibility grant).
+    CallControls(CallControls),
     /// Every 5 s.
     Heartbeat {
         /// Helper uptime.
@@ -103,6 +106,72 @@ pub enum ObserverEvent {
     /// `ready`, `ax_node` and anything newer.
     #[serde(other)]
     Unknown,
+}
+
+/// Buttons the Accessibility walk saw in the call window. Each flag is only as good as the adapter's label lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct CallControls {
+    /// A Leave / Hang up button: the user is in the call.
+    #[serde(default)]
+    pub leave: bool,
+    /// A "Join now" button: the pre-join screen.
+    #[serde(default)]
+    pub join: bool,
+    /// A "Resume" button: the call is on hold.
+    #[serde(default)]
+    pub hold: bool,
+    /// A "Stop sharing" button: the user presents (Teams then hides Leave).
+    #[serde(default)]
+    pub presenting: bool,
+}
+
+impl CallControls {
+    /// The controls say "in a call" (Leave, or the presenting bar that replaces it).
+    pub fn in_call(&self) -> bool {
+        self.leave || self.presenting || self.hold
+    }
+
+    /// The controls say "pre-join screen".
+    pub fn prejoin(&self) -> bool {
+        self.join && !self.in_call()
+    }
+}
+
+/// Window-title prefix of the Teams pre-join screen ("Meeting join | <title> | Microsoft Teams"), seen in the
+/// field on 2026-12-03.
+pub const TEAMS_PREJOIN_PREFIX: &str = "Meeting join |";
+const TEAMS_TITLE_SUFFIX: &str = "| Microsoft Teams";
+/// Window-title prefixes Teams puts before the meeting name.
+const TEAMS_TITLE_PREFIXES: [&str; 1] = [TEAMS_PREJOIN_PREFIX];
+
+/// A Teams window title is the pre-join screen's.
+pub fn is_prejoin_title(raw: &str) -> bool {
+    raw.trim_start().starts_with(TEAMS_PREJOIN_PREFIX)
+}
+
+/// The meeting name inside a Teams window title: without the ` | Microsoft Teams` suffix and the `Meeting join | `
+/// style prefixes. None for empty, generic ("Microsoft Teams") and address-like titles ("teams.microsoft.com/v2/",
+/// which Teams shows while a window loads).
+pub fn clean_meeting_title(raw: &str) -> Option<String> {
+    let mut t = raw.trim();
+    t = t.strip_suffix(TEAMS_TITLE_SUFFIX).unwrap_or(t).trim();
+    for prefix in TEAMS_TITLE_PREFIXES {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            t = rest.trim();
+            break;
+        }
+    }
+    let lower = t.to_ascii_lowercase();
+    let address_like = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("teams.microsoft.com")
+        || lower.starts_with("teams.live.com")
+        || (!t.contains(' ') && t.contains('/') && t.contains('.'));
+    if t.is_empty() || lower == "microsoft teams" || address_like {
+        None
+    } else {
+        Some(t.to_owned())
+    }
 }
 
 /// A watched Teams app.
@@ -155,17 +224,33 @@ fn sharing_unknown() -> String {
 }
 
 impl ObservedWindows {
-    /// The meeting title: `meeting_name`, else the window title without ` | Microsoft Teams`. None when unknown or
-    /// generic.
+    /// The meeting title of the call window ([`clean_meeting_title`]). None when unknown or generic.
     pub fn meeting_title(&self) -> Option<String> {
-        let w = self.call_window.as_ref()?;
-        let raw = w.meeting_name.as_deref().or(w.title.as_deref())?.trim();
-        let cleaned = raw.strip_suffix("| Microsoft Teams").unwrap_or(raw).trim();
-        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("Microsoft Teams") {
-            None
-        } else {
-            Some(cleaned.to_owned())
-        }
+        self.call_window.as_ref()?.meeting_title()
+    }
+
+    /// The call window shows the pre-join screen (by its title).
+    pub fn is_prejoin(&self) -> bool {
+        self.call_window
+            .as_ref()
+            .is_some_and(WindowInfo::is_prejoin)
+    }
+
+    /// Windows that can be a meeting: the call window and the pop-outs (never the main window, chats, stubs).
+    pub fn meeting_windows(&self) -> impl Iterator<Item = &WindowInfo> {
+        self.call_window
+            .iter()
+            .chain(self.popout_windows.iter())
+            .chain(
+                self.all
+                    .iter()
+                    .filter(|w| matches!(w.class.as_deref(), Some("call" | "popout"))),
+            )
+    }
+
+    /// A compact call view or the presenting toolbar is up: the call goes on although its window is hidden.
+    pub fn has_call_chrome(&self) -> bool {
+        self.compact_window.is_some() || self.is_presenting()
     }
 
     /// The user is sharing their own screen (toolbar visible or `sharing == "local"`).
@@ -196,6 +281,23 @@ pub struct WindowInfo {
     /// main | call | compact | popout | toolbar | stub | chat_popout | unknown
     #[serde(default)]
     pub class: Option<String>,
+}
+
+impl WindowInfo {
+    fn raw_title(&self) -> Option<&str> {
+        // `meeting_name` is the helper's own suffix-stripped title; the raw title keeps the prefix either way.
+        self.meeting_name.as_deref().or(self.title.as_deref())
+    }
+
+    /// The cleaned meeting name of this window.
+    pub fn meeting_title(&self) -> Option<String> {
+        clean_meeting_title(self.raw_title()?)
+    }
+
+    /// This window shows the pre-join screen.
+    pub fn is_prejoin(&self) -> bool {
+        self.raw_title().is_some_and(is_prejoin_title)
+    }
 }
 
 /// Window bounds in points.
@@ -366,6 +468,8 @@ pub struct ObserverSnapshot {
     pub ax_available: Option<bool>,
     /// Observer gave up (budget exhausted) or binary missing: detection falls back to mic-only dwell.
     pub unavailable: bool,
+    /// Last `call_controls` of the visible call window (None without one, or from an older helper).
+    pub controls: Option<CallControls>,
 }
 
 impl ObserverSnapshot {
@@ -387,7 +491,12 @@ impl ObserverSnapshot {
                     self.windows = None;
                 }
             }
-            ObserverEvent::Windows(w) => self.windows = Some(w.clone()),
+            ObserverEvent::Windows(w) => {
+                if w.call_window.is_none() {
+                    self.controls = None;
+                }
+                self.windows = Some(w.clone());
+            }
             ObserverEvent::Roster { participants, .. } => self.roster = participants.clone(),
             ObserverEvent::ActiveSpeaker {
                 name, available, ..
@@ -406,6 +515,7 @@ impl ObserverSnapshot {
                 self.apps.clear();
                 self.windows = None;
             }
+            ObserverEvent::CallControls(c) => self.controls = Some(*c),
             ObserverEvent::Error { .. }
             | ObserverEvent::Heartbeat { .. }
             | ObserverEvent::Unknown => {}
@@ -710,5 +820,61 @@ mod tests {
         assert_eq!(snap.ax_available, Some(false));
         assert!(client.set_ax(true).await.is_err());
         client.stop().await.expect("stop");
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn meeting_titles_lose_teams_decorations() {
+        let rows = [
+            (
+                "Weekly CS-Product Sync | Microsoft Teams",
+                Some("Weekly CS-Product Sync"),
+            ),
+            (
+                "Meeting join | Userpilot 2 | Microsoft Teams",
+                Some("Userpilot 2"),
+            ),
+            (
+                "Meeting join | ARR reconciliation",
+                Some("ARR reconciliation"),
+            ),
+            (
+                "RaaS QC Showcase [8:00am ET/ 6:30pm IST]",
+                Some("RaaS QC Showcase [8:00am ET/ 6:30pm IST]"),
+            ),
+            ("Support bot t/b", Some("Support bot t/b")),
+            ("Microsoft Teams", None),
+            (" | Microsoft Teams", None),
+            ("teams.microsoft.com/v2/", None),
+            ("https://teams.microsoft.com/v2/?x=1", None),
+            ("", None),
+        ];
+        for (raw, want) in rows {
+            assert_eq!(clean_meeting_title(raw).as_deref(), want, "{raw:?}");
+        }
+        assert!(is_prejoin_title("Meeting join | Userpilot 2"));
+        assert!(!is_prejoin_title("Userpilot 2"));
+    }
+
+    #[test]
+    fn call_controls_parse_and_classify() {
+        let ev = parse_observer_line(r#"{"type":"call_controls","leave":false,"join":true}"#)
+            .expect("event");
+        let ObserverEvent::CallControls(c) = ev else {
+            panic!("{ev:?}")
+        };
+        assert!(c.prejoin() && !c.in_call());
+        // Presenting hides Leave (dumps of 2026-12-03, layout_presenting) but is still a call.
+        let c = CallControls {
+            presenting: true,
+            join: false,
+            leave: false,
+            hold: false,
+        };
+        assert!(c.in_call() && !c.prejoin());
     }
 }

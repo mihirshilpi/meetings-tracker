@@ -453,6 +453,63 @@ impl HealthBlock {
         self.add_after_call(FindingCode::TranscribedAfterCall, at_ms, None);
     }
 
+    /// The report the meeting page shows.
+    pub fn report(&self) -> crate::ipc::HealthReport {
+        crate::ipc::HealthReport {
+            verdict: self.verdict,
+            summary: self.summary(),
+            gaps: self
+                .transcript_gaps()
+                .map(|g| crate::ipc::HealthGap {
+                    from_ms: g.from_ms,
+                    to_ms: g.to_ms,
+                    label: g.label(),
+                })
+                .collect(),
+            findings: self
+                .findings
+                .iter()
+                .map(|f| crate::ipc::HealthFinding {
+                    severity: f.severity,
+                    at_ms: f.at_ms,
+                    text: f.code.line().to_owned(),
+                    detail: f.detail.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Gaps worth a divider in the transcript: lost audio or text (not snapshots or names), in order.
+    pub fn transcript_gaps(&self) -> impl Iterator<Item = &Gap> {
+        self.gaps.iter().filter(|g| {
+            !matches!(g.stream, HealthStream::Snapshots | HealthStream::Names) && g.len_ms() > 0
+        })
+    }
+
+    /// Live transcription was lost for good: the audio must survive processing so it can be transcribed later.
+    pub fn needs_audio_kept(&self) -> bool {
+        self.has(FindingCode::RecogniserUnavailable)
+    }
+
+    /// Closes the block of a recording that ended in a crash and was recovered at launch.
+    pub fn finalise_recovered(&mut self, end_ms: u64, facts: FinishFacts) {
+        self.findings
+            .retain(|f| f.code != FindingCode::RecoveredAfterCrash);
+        self.findings.push(Finding {
+            code: FindingCode::RecoveredAfterCrash,
+            severity: Severity::Amber,
+            at_ms: end_ms,
+            cleared_at_ms: None,
+            action: None,
+            detail: None,
+        });
+        self.verdict = if facts.segments == 0 && facts.frames == 0 {
+            Verdict::Nothing
+        } else {
+            Verdict::Partial
+        };
+    }
+
     fn rederive_verdict(&mut self) {
         if matches!(self.verdict, Verdict::NotChecked | Verdict::Nothing) {
             return;
@@ -467,6 +524,7 @@ impl HealthBlock {
             .any(|g| !matches!(g.stream, HealthStream::Names) && g.len_ms() > 0);
         let lost_finding = self.findings.iter().any(|f| {
             f.code.is_loss()
+                || f.code == FindingCode::Slept
                 || (f.cleared_at_ms.is_none()
                     && matches!(
                         f.code,
@@ -508,6 +566,9 @@ impl HealthBlock {
         if slept > 0 {
             parts.push(format!("Mac asleep for {}", fmt_duration(slept)));
         }
+        if slept == 0 && self.has(C::Slept) {
+            parts.push("the Mac was asleep for part of the meeting".into());
+        }
         let system = self.gap_total(&[HealthStream::System]);
         if system > 0 {
             parts.push(format!("{} of call audio missing", fmt_duration(system)));
@@ -544,6 +605,9 @@ impl HealthBlock {
         if self.has(C::DiarizationFailed) {
             parts.push("speakers not separated".into());
         }
+        if self.has(C::RecoveredAfterCrash) {
+            parts.push("the app quit unexpectedly before the meeting ended".into());
+        }
         match self.verdict {
             Verdict::NotChecked | Verdict::Complete => None,
             Verdict::Partial => Some(format!("Partial capture: {}.", parts.join(", "))),
@@ -558,6 +622,25 @@ impl HealthBlock {
                 Some(format!("Nothing was captured. {reasons}."))
             }
         }
+    }
+}
+
+/// The text of a "recovered" notice: "Call audio is back. 40 s were not captured."
+pub fn recovered_line(code: FindingCode, lost_ms: u64) -> String {
+    use FindingCode as C;
+    let what = match code {
+        C::CallAudioStopped | C::CallAudioLost => "Call audio is back",
+        C::CallAudioSilent => "Call audio can be heard now",
+        C::MicStopped | C::MicLost | C::MicSilent => "Your microphone is back",
+        C::RecogniserStalled | C::RecogniserUnavailable => "Transcription is running again",
+        C::SnapshotsDown | C::SnapshotsOff => "Snapshots are back",
+        C::WriteFailed => "Saving works again",
+        _ => "Back to full recording",
+    };
+    if lost_ms >= 1_000 {
+        format!("{what}. {} were not captured.", fmt_duration(lost_ms))
+    } else {
+        format!("{what}.")
     }
 }
 
@@ -679,7 +762,7 @@ impl HealthMonitor {
     pub fn with_thresholds(expected: Expected, start_ms: u64, t: Thresholds) -> Self {
         let mk = |enabled: bool| SourceState {
             enabled,
-            transcribing: enabled && expected.transcription,
+            transcribing: expected.transcription,
             since_ms: start_ms,
             text_baseline_ms: start_ms,
             last_nonzero_ms: start_ms,
@@ -758,6 +841,57 @@ impl HealthMonitor {
     }
 
     // ───────────────────────── facts ─────────────────────────
+
+    /// A source started delivering for the first time (or again after it was off): expect it from now on.
+    pub fn expect(&mut self, source: AudioSource, now_ms: u64) {
+        let st = &mut self.src[source.idx()];
+        if !st.enabled {
+            st.enabled = true;
+            st.since_ms = now_ms;
+            st.last_nonzero_ms = now_ms;
+            st.text_baseline_ms = st.text_baseline_ms.max(now_ms);
+        }
+    }
+
+    /// A recogniser stream for `source` is open (`true`) or transcription is not available for it (`false`).
+    pub fn set_transcribing(&mut self, source: AudioSource, on: bool, now_ms: u64) {
+        let st = &mut self.src[source.idx()];
+        if on && !st.transcribing {
+            st.text_baseline_ms = now_ms;
+        }
+        st.transcribing = on;
+    }
+
+    /// Whether a source is expected to deliver.
+    pub fn expects(&self, source: AudioSource) -> bool {
+        self.src[source.idx()].enabled
+    }
+
+    /// Records a finding the pipeline observed itself (no speech model, ...). Idempotent while it is open.
+    pub fn note(
+        &mut self,
+        code: FindingCode,
+        severity: Severity,
+        now_ms: u64,
+        detail: Option<&str>,
+    ) {
+        self.raise(code, severity, now_ms, None, detail);
+    }
+
+    /// The Mac slept for `dur_ms` and woke at `now_ms`. The capture clock stands still during sleep, so this is a
+    /// finding with the duration, not an offset range.
+    pub fn slept(&mut self, now_ms: u64, dur_ms: u64) {
+        self.block.findings.push(Finding {
+            code: FindingCode::Slept,
+            severity: Severity::Green,
+            at_ms: now_ms,
+            cleared_at_ms: Some(now_ms),
+            action: None,
+            detail: Some(format!("asleep for {}", fmt_duration(dur_ms))),
+        });
+        self.last_tick_ms = Some(now_ms);
+        self.restart_timers(now_ms);
+    }
 
     /// A PCM chunk of `dur_ms` arrived from `source`.
     pub fn pcm(&mut self, source: AudioSource, now_ms: u64, dur_ms: u64, level: PcmLevel) {
@@ -1079,7 +1213,11 @@ impl HealthMonitor {
             action: None,
             detail: None,
         });
-        // Nothing was expected while asleep: restart every timer from the wake.
+        self.restart_timers(now_ms);
+    }
+
+    /// Nothing was expected while asleep: restart every timer from the wake.
+    fn restart_timers(&mut self, now_ms: u64) {
         for st in &mut self.src {
             if st.last_pcm_ms.is_some() {
                 st.last_pcm_ms = Some(now_ms);

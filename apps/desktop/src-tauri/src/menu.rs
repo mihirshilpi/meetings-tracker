@@ -2,7 +2,9 @@
 //! View → Toggle Sidebar ⌥⌘S, Window). Shown whenever the app is frontmost; `windows::sync_dock_presence` decides
 //! when it is a regular app at all.
 
-use tauri::menu::{AboutMetadataBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{
+    AboutMetadataBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+};
 use tauri::{AppHandle, Runtime};
 
 const APP_NAME: &str = "Meetings Tracker";
@@ -17,7 +19,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .version(Some(env!("CARGO_PKG_VERSION")))
         .build();
     let app_menu = SubmenuBuilder::new(app, APP_NAME)
-        .item(&PredefinedMenuItem::about(app, Some(&format!("About {APP_NAME}")), Some(about))?)
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some(&format!("About {APP_NAME}")),
+            Some(about),
+        )?)
         .separator()
         .item(
             &MenuItemBuilder::with_id(ITEM_SETTINGS, "Settings…")
@@ -27,11 +33,17 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&PredefinedMenuItem::services(app, None)?)
         .separator()
-        .item(&PredefinedMenuItem::hide(app, Some(&format!("Hide {APP_NAME}")))?)
+        .item(&PredefinedMenuItem::hide(
+            app,
+            Some(&format!("Hide {APP_NAME}")),
+        )?)
         .item(&PredefinedMenuItem::hide_others(app, None)?)
         .item(&PredefinedMenuItem::show_all(app, None)?)
         .separator()
-        .item(&PredefinedMenuItem::quit(app, Some(&format!("Quit {APP_NAME}")))?)
+        .item(&PredefinedMenuItem::quit(
+            app,
+            Some(&format!("Quit {APP_NAME}")),
+        )?)
         .build()?;
     let file = SubmenuBuilder::new(app, "File")
         .item(

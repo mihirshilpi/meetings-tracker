@@ -37,6 +37,50 @@ export interface MeetingDetail extends MeetingSummary {
   speakers: Speaker[];
   folder_path: string;
   has_audio: boolean;
+  /** Capture report; absent from older backends and mocks. */
+  health?: HealthReport;
+}
+
+export type HealthSeverity = "green" | "amber" | "red";
+export type HealthVerdict = "not_checked" | "complete" | "partial" | "nothing";
+
+export interface HealthGap {
+  from_ms: number;
+  to_ms: number;
+  /** "2 min 10 s not captured (call audio restarted)" */
+  label: string;
+}
+
+export interface HealthFinding {
+  severity: HealthSeverity;
+  at_ms: number;
+  text: string;
+  detail: string | null;
+}
+
+export interface HealthReport {
+  verdict: HealthVerdict;
+  /** Banner line; null when the capture was complete or never checked. */
+  summary: string | null;
+  gaps: HealthGap[];
+  findings: HealthFinding[];
+}
+
+/** The state dot of the live recording. */
+export interface HealthStatus {
+  state: HealthSeverity;
+  headline: string | null;
+}
+
+export interface HealthChangedEvent extends HealthStatus {
+  meeting_id: string;
+}
+
+export interface HealthNoticeEvent {
+  meeting_id: string;
+  severity: HealthSeverity;
+  text: string;
+  recovered: boolean;
 }
 
 export interface Segment {
@@ -168,6 +212,7 @@ export interface RecordingStateSnapshot {
   grace_ends_at?: string;
   streams: Streams;
   problem?: Problem;
+  health?: HealthStatus;
 }
 
 export interface ListMeetingsResult {

@@ -33,6 +33,8 @@ pub trait UiHooks: Send + Sync + 'static {
     fn problem_raised(&self, _ev: &ProblemRaisedEvent, _while_recording: bool) {}
     /// A problem went away ("Back to full recording" for 3 s).
     fn problem_cleared(&self, _code: ProblemCode) {}
+    /// A capture-health notice (or its recovery) to show in the panel while recording.
+    fn health_notice(&self, _ev: &mt_core::ipc::HealthNoticeEvent) {}
     /// Anything the tray derives its state from changed.
     fn state_changed(&self) {}
 }

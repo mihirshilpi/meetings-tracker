@@ -139,9 +139,178 @@ pub async fn reinstall_mcp(app: AppHandle) -> CmdResult<McpConfig> {
     Ok(mcp_config(&dest))
 }
 
+/// Claude Desktop's configuration file: `~/Library/Application Support/Claude/claude_desktop_config.json`.
+pub fn claude_desktop_config_path() -> Option<Utf8PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| {
+            Utf8PathBuf::from(h)
+                .join("Library/Application Support/Claude")
+                .join(CLAUDE_DESKTOP_CONFIG)
+        })
+}
+
+const CLAUDE_DESKTOP_CONFIG: &str = "claude_desktop_config.json";
+/// Our key under `mcpServers` (the same name the Copy snippet uses).
+const SERVER_KEY: &str = "meetings";
+
+/// True when `config` (the file's text) already points `mcpServers.meetings` at `binary`.
+pub fn desktop_config_connected(config: &str, binary: &Utf8Path) -> bool {
+    serde_json::from_str::<serde_json::Value>(config)
+        .ok()
+        .and_then(|v| {
+            v.get("mcpServers")?
+                .get(SERVER_KEY)?
+                .get("command")?
+                .as_str()
+                .map(|c| c == binary.as_str())
+        })
+        .unwrap_or(false)
+}
+
+/// `existing` with `mcpServers.meetings` set to `binary`; every other key is kept as it was. An empty or missing
+/// file becomes a new configuration. A file that is not a JSON object is refused, never overwritten.
+pub fn merge_desktop_config(existing: Option<&str>, binary: &Utf8Path) -> Result<String, String> {
+    let mut root = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        None => serde_json::json!({}),
+        Some(text) => serde_json::from_str::<serde_json::Value>(text)
+            .map_err(|e| format!("Claude Desktop's configuration isn't valid JSON ({e})"))?,
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or("Claude Desktop's configuration isn't a JSON object")?;
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}));
+    let servers = servers
+        .as_object_mut()
+        .ok_or("mcpServers in Claude Desktop's configuration isn't a JSON object")?;
+    servers.insert(
+        SERVER_KEY.into(),
+        serde_json::json!({ "command": binary.as_str(), "args": [], "env": { "RUST_LOG": "info" } }),
+    );
+    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
+fn desktop_status(path: &Utf8Path, binary: &Utf8Path) -> ClaudeDesktopStatus {
+    ClaudeDesktopStatus {
+        installed: path.parent().is_some_and(Utf8Path::is_dir),
+        connected: std::fs::read_to_string(path)
+            .map(|text| desktop_config_connected(&text, binary))
+            .unwrap_or(false),
+        config_path: path.to_string(),
+    }
+}
+
+/// Writes our server into the configuration at `path`. The previous file is kept beside it as
+/// `claude_desktop_config.json.before-meetings-tracker` the first time, and the write is atomic.
+pub fn connect_desktop_at(path: &Utf8Path, binary: &Utf8Path) -> Result<(), String> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("couldn't read {path}: {e}")),
+    };
+    let merged = merge_desktop_config(existing.as_deref(), binary)?;
+    if existing.is_some() {
+        let backup = Utf8PathBuf::from(format!("{path}.before-meetings-tracker"));
+        if !backup.exists() {
+            std::fs::copy(path, &backup).map_err(|e| format!("couldn't back up {path}: {e}"))?;
+        }
+    }
+    let tmp = Utf8PathBuf::from(format!("{path}.tmp"));
+    std::fs::write(&tmp, merged + "\n").map_err(|e| format!("couldn't write {tmp}: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("couldn't replace {path}: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_claude_desktop_status(
+    _state: State<'_, AppState>,
+) -> CmdResult<ClaudeDesktopStatus> {
+    let bin = binary_path();
+    Ok(match claude_desktop_config_path() {
+        Some(path) => super::blocking(move || Ok(desktop_status(&path, &bin))).await?,
+        None => ClaudeDesktopStatus {
+            installed: false,
+            connected: false,
+            config_path: String::new(),
+        },
+    })
+}
+
+/// Adds `meetings` to Claude Desktop's MCP servers (other servers and settings are kept). Claude Desktop reads the
+/// file when it starts, so the user restarts it afterwards.
+#[tauri::command]
+pub async fn connect_claude_desktop(_state: State<'_, AppState>) -> CmdResult<ClaudeDesktopStatus> {
+    let bin = binary_path();
+    let path = claude_desktop_config_path()
+        .filter(|p| p.parent().is_some_and(Utf8Path::is_dir))
+        .ok_or_else(|| {
+            crate::Error::Internal("Claude Desktop isn't installed on this Mac".into())
+        })?;
+    let status = super::blocking(move || {
+        connect_desktop_at(&path, &bin).map_err(crate::Error::Internal)?;
+        Ok(desktop_status(&path, &bin))
+    })
+    .await?;
+    tracing::info!(path = %status.config_path, "meetings-mcp added to Claude Desktop");
+    Ok(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_keeps_other_servers_and_settings() {
+        let bin = Utf8Path::new("/Applications/X.app/Contents/MacOS/meetings-mcp");
+        let existing = r#"{"theme":"dark","mcpServers":{"other":{"command":"/bin/other"},"meetings":{"command":"/old"}}}"#;
+        assert!(!desktop_config_connected(existing, bin));
+        let merged = merge_desktop_config(Some(existing), bin).expect("merged");
+        let v: serde_json::Value = serde_json::from_str(&merged).expect("json");
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["mcpServers"]["other"]["command"], "/bin/other");
+        assert_eq!(v["mcpServers"]["meetings"]["command"], bin.as_str());
+        assert!(desktop_config_connected(&merged, bin));
+    }
+
+    #[test]
+    fn merge_starts_a_new_file_and_refuses_a_broken_one() {
+        let bin = Utf8Path::new("/x/meetings-mcp");
+        for empty in [None, Some(""), Some("  \n")] {
+            let merged = merge_desktop_config(empty, bin).expect("merged");
+            assert!(desktop_config_connected(&merged, bin));
+        }
+        assert!(merge_desktop_config(Some("{ not json"), bin).is_err());
+        assert!(merge_desktop_config(Some("[]"), bin).is_err());
+        assert!(merge_desktop_config(Some(r#"{"mcpServers":[]}"#), bin).is_err());
+    }
+
+    #[test]
+    fn connect_backs_up_once_and_leaves_a_broken_file_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = Utf8Path::from_path(dir.path()).expect("utf8");
+        let path = dir.join(CLAUDE_DESKTOP_CONFIG);
+        let bin = Utf8Path::new("/x/meetings-mcp");
+        assert!(!desktop_status(&path, bin).connected);
+
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"other":{"command":"/bin/other"}}}"#,
+        )
+        .expect("write");
+        connect_desktop_at(&path, bin).expect("connect");
+        assert!(desktop_status(&path, bin).connected);
+        let backup = format!("{path}.before-meetings-tracker");
+        let first = std::fs::read_to_string(&backup).expect("backup");
+        assert!(first.contains("/bin/other") && !first.contains("meetings-mcp"));
+        connect_desktop_at(&path, bin).expect("again");
+        assert_eq!(std::fs::read_to_string(&backup).expect("backup"), first);
+
+        std::fs::write(&path, "{ broken").expect("write");
+        assert!(connect_desktop_at(&path, bin).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{ broken");
+    }
 
     #[test]
     fn config_quotes_the_path() {

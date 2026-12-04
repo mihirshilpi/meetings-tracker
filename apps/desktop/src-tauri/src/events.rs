@@ -27,6 +27,11 @@ fn send<T: Serialize>(sink: &dyn EventSink, target: EmitTarget, event: &'static 
     }
 }
 
+/// An event added after the frozen list (`mt_core::ipc_ext`), to every window.
+pub fn emit_ext<T: Serialize>(sink: &dyn EventSink, event: &'static str, payload: &T) {
+    send(sink, EmitTarget::All, event, payload);
+}
+
 /// `EVENT_CALL_DETECTED`.
 pub fn emit_call_detected(sink: &dyn EventSink, payload: &CallDetectedEvent) {
     send(sink, EmitTarget::All, EVENT_CALL_DETECTED, payload);

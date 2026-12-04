@@ -14,6 +14,7 @@ pub mod index;
 // ipc.rs is frozen verbatim from BACKEND-SPEC Appendix B; rustfmt must not reflow it.
 #[rustfmt::skip]
 pub mod ipc;
+pub mod ipc_ext;
 pub mod logging;
 pub mod paths;
 pub mod people;

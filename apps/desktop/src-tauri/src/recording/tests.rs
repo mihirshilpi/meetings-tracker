@@ -275,6 +275,7 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
         hooks: Arc::new(NoopHooks),
         diarizer,
         on_stage: Some(ctrl.stage_callback()),
+        extras: None,
     });
     let cap = FakeCaptures::default();
     let free = Arc::new(Mutex::new(u64::MAX));

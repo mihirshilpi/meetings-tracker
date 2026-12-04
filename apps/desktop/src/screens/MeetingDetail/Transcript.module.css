@@ -16,7 +16,7 @@
 .groupBox {
   position: relative;
   display: grid;
-  grid-template-columns: calc(var(--gutter-transcript) - var(--s-2)) minmax(0, 1fr) 24px;
+  grid-template-columns: calc(var(--gutter-transcript) - var(--s-2)) minmax(0, 1fr) 40px;
   align-items: start;
   padding: 3px 4px 4px 0;
   border-radius: var(--r-control);
@@ -83,8 +83,91 @@
   vertical-align: -2px;
   animation: mt-caret 1.06s step-end infinite;
 }
-.copy { justify-self: end; margin-top: 2px; opacity: 0; transition: opacity 80ms linear; }
-.groupBox:hover .copy, .copy:focus-visible { opacity: 1; }
+.actions { justify-self: end; display: inline-flex; gap: 2px; margin-top: 2px; opacity: 0; transition: opacity 80ms linear; }
+.groupBox:hover .actions, .actions:focus-within { opacity: 1; }
+
+/* Edited marker and the inline editor */
+.nameLine { display: flex; align-items: center; gap: 4px; height: 20px; }
+.edited { display: inline-flex; color: var(--label-tertiary); }
+.groupBox.editing, .groupBox.editing:hover { background: var(--fill-quaternary); }
+.editor { display: flex; flex-direction: column; gap: 4px; max-width: var(--measure-transcript); padding-bottom: 2px; }
+.editField {
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  margin: 0;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--bg-content);
+  box-shadow: var(--hairline);
+  font: var(--type-body-reading);
+  color: var(--label-primary);
+  outline: none;
+}
+.editField:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 50%, transparent); }
+.editHint { font: var(--type-caption); color: var(--label-tertiary); }
+
+/* Marked moment: flag + time in the gutter colour of a problem-free accent, note in place */
+.markRow { padding: 0 var(--s-4) var(--s-2) var(--s-2); }
+.markBox {
+  display: grid;
+  grid-template-columns: calc(var(--gutter-transcript) - var(--s-2)) minmax(0, 1fr) 20px;
+  align-items: center;
+  height: 22px;
+  border-radius: var(--r-control);
+}
+.markBox:hover { background: var(--fill-quaternary); }
+.markTime {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  margin-left: calc(var(--s-2) - 15px);
+  padding: 0 2px;
+  border-radius: 4px;
+  font: var(--type-caption);
+  line-height: 20px;
+  color: var(--accent-orange);
+  font-variant-numeric: tabular-nums;
+  transition: var(--t-hover);
+}
+.markTime:hover { background: var(--fill-tertiary); }
+.markNote {
+  justify-self: start;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border-radius: 4px;
+  font: var(--type-body);
+  color: var(--label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  transition: var(--t-hover);
+}
+.markNote:hover { background: var(--fill-tertiary); }
+.markNoteEmpty { color: var(--label-tertiary); }
+.markInput {
+  height: 20px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--bg-content);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 50%, transparent);
+  font: var(--type-body);
+  color: var(--label-primary);
+  outline: none;
+  max-width: var(--measure-transcript);
+}
+.markDelete { justify-self: end; opacity: 0; transition: opacity 80ms linear; }
+.markBox:hover .markDelete, .markDelete:focus-visible { opacity: 1; }
 
 .mark { background: var(--fill-highlight); color: inherit; border-radius: 2px; }
 

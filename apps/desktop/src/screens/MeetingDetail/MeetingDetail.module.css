@@ -56,3 +56,9 @@
 }
 .recDot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-red); flex: none; }
 .capsuleText { font-variant-numeric: tabular-nums; }
+
+/* Delete-lines confirmation popover */
+.confirm { display: flex; flex-direction: column; gap: var(--s-1); }
+.confirmTitle { font: var(--type-body-strong); color: var(--label-primary); }
+.confirmBody { font: var(--type-caption); color: var(--label-secondary); }
+.confirmButtons { display: flex; justify-content: flex-end; gap: var(--s-2); margin-top: var(--s-2); }

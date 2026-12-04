@@ -1,0 +1,209 @@
+/* People view: list column (2) and person page (3). Same rhythm as the meeting list and detail. */
+
+/* ───── List column ───── */
+.listColumn { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; background: var(--bg-content); }
+.listToolbar {
+  flex: none;
+  height: var(--titlebar-inset);
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-1);
+  padding: 0 var(--s-2) 10px 10px;
+}
+.listToolbar > button { margin-bottom: 2px; color: var(--label-secondary); }
+.clearToggle { padding-left: 110px; }
+.fieldWrap { flex: 1; min-width: 0; }
+.addRow { flex: none; padding: 0 10px var(--s-2); }
+.listbox { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; outline: none; padding-bottom: var(--s-2); }
+.listbox:focus-visible { box-shadow: none; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  margin: 0 var(--s-2);
+  padding: 0 10px;
+  border-radius: var(--r-control);
+  transition: var(--t-hover);
+  --row-primary: var(--label-primary);
+  --row-secondary: var(--label-secondary);
+}
+.row:hover:not(.selected) { background: var(--fill-quaternary); }
+.selected { background: var(--fill-selected-inactive); }
+.selected.key {
+  background: var(--fill-selected);
+  --row-primary: var(--accent-text);
+  --row-secondary: color-mix(in srgb, var(--accent-text) 72%, transparent);
+}
+.rowText { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rowName { font: var(--type-body-strong); color: var(--row-primary); }
+.rowMeta { font: var(--type-caption); color: var(--row-secondary); }
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  height: var(--h-section-header);
+  padding: 0 18px;
+  margin-top: var(--s-2);
+  font: var(--type-caption-strong);
+  color: var(--label-secondary);
+}
+.listEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-1);
+  padding: var(--s-10) var(--s-6);
+  font: var(--type-body);
+  color: var(--label-secondary);
+  text-align: center;
+}
+.listEmptySub { font: var(--type-caption); color: var(--label-tertiary); }
+.statusBar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--h-section-header);
+  font: var(--type-caption);
+  color: var(--label-secondary);
+}
+.statusBar::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 0.5px; background: var(--separator); }
+
+/* ───── Person page ───── */
+.page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg-content); color: var(--label-primary); }
+.strip { flex: none; height: var(--h-toolbar); display: flex; align-items: flex-end; padding: 0 var(--s-3) 6px var(--s-4); }
+.headRow { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
+.name {
+  display: inline-flex;
+  min-width: 0;
+  height: 24px;
+  align-items: center;
+  padding: 0 var(--s-1);
+  margin-left: calc(-1 * var(--s-1));
+  border-radius: var(--r-control);
+  font: var(--type-headline);
+  color: var(--label-primary);
+  transition: var(--t-hover);
+}
+button.name:hover { background: var(--fill-quaternary); }
+.nameInput { flex: 1; border: 0; background: var(--fill-quaternary); outline: none; user-select: text; -webkit-user-select: text; }
+.spacer { flex: 1; }
+.meta { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 2px var(--s-4) var(--s-3); font: var(--type-caption); color: var(--label-secondary); }
+.aliases { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.aliasLabel { color: var(--label-tertiary); }
+.alias {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--fill-tertiary);
+  font: var(--type-caption);
+  color: var(--label-primary);
+}
+.aliasRemove { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 50%; color: var(--label-secondary); transition: var(--t-hover); }
+.aliasRemove:hover { background: var(--fill-secondary, var(--fill-tertiary)); color: var(--label-primary); }
+.aliasInput {
+  height: 20px;
+  width: 140px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--bg-content);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 50%, transparent);
+  font: var(--type-caption);
+  color: var(--label-primary);
+  outline: none;
+}
+.tabs { flex: none; display: flex; align-items: center; gap: var(--s-3); padding: 0 var(--s-4) var(--s-2); min-height: 36px; }
+.lineFilter { flex: 1; min-width: 0; max-width: 320px; margin-left: auto; }
+.hairline { flex: none; height: 0.5px; background: var(--separator); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-2) var(--s-2) var(--s-6); }
+
+.meetingRow {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-control);
+  text-align: left;
+  transition: var(--t-hover);
+}
+.meetingRow:hover { background: var(--fill-quaternary); }
+.meetingMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.meetingTitle { font: var(--type-body-strong); color: var(--label-primary); }
+.meetingMeta, .meetingSide { font: var(--type-caption); color: var(--label-secondary); font-variant-numeric: tabular-nums; }
+.meetingSide { flex: none; }
+.chevron { flex: none; display: inline-flex; color: var(--label-tertiary); }
+
+.lineGroup { display: flex; flex-direction: column; padding-bottom: var(--s-3); }
+.lineGroupHead {
+  position: sticky;
+  top: calc(-1 * var(--s-2));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 28px;
+  padding: 0 var(--s-2);
+  background: var(--bg-content);
+  font: var(--type-caption-strong);
+  color: var(--label-secondary);
+  text-align: left;
+}
+.lineGroupHead:hover { color: var(--label-primary); }
+.lineGroupWhen { font: var(--type-caption); color: var(--label-tertiary); flex: none; }
+.line {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: start;
+  width: 100%;
+  padding: 3px var(--s-2);
+  border-radius: var(--r-control);
+  text-align: left;
+  transition: var(--t-hover);
+}
+.line:hover { background: var(--fill-quaternary); }
+.lineTime { font: var(--type-caption); line-height: 20px; color: var(--label-secondary); font-variant-numeric: tabular-nums; }
+.lineText { font: var(--type-body-reading); color: var(--label-primary); max-width: var(--measure-transcript); overflow-wrap: anywhere; }
+.linesFoot { display: flex; align-items: center; justify-content: center; gap: var(--s-3); padding: var(--s-2) 0; font: var(--type-caption); color: var(--label-tertiary); }
+
+.pageEmpty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+  min-height: 160px;
+  font: var(--type-body);
+  color: var(--label-secondary);
+  text-align: center;
+  padding: var(--s-8);
+}
+.pageEmptySub { font: var(--type-caption); color: var(--label-tertiary); }
+.pageEmptyGlyph { color: var(--label-quaternary, var(--label-tertiary)); margin-bottom: var(--s-2); }
+
+.popover { display: flex; flex-direction: column; gap: var(--s-1); }
+.popoverTitle { font: var(--type-body-strong); color: var(--label-primary); }
+.popoverBody { font: var(--type-caption); color: var(--label-secondary); }
+.popoverButtons { display: flex; justify-content: flex-end; gap: var(--s-2); margin-top: var(--s-2); }
+.mergeList { display: flex; flex-direction: column; gap: 1px; max-height: 220px; overflow-y: auto; margin: var(--s-1) calc(-1 * var(--s-1)) 0; }
+.mergeRow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 26px;
+  padding: 0 var(--s-1);
+  border-radius: var(--r-control);
+  font: var(--type-body);
+  color: var(--label-primary);
+  text-align: left;
+  transition: var(--t-hover);
+}
+.mergeRow:hover { background: var(--fill-quaternary); }

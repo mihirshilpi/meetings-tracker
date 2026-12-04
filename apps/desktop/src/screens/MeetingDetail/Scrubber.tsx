@@ -10,6 +10,8 @@ export interface ScrubberProps {
   playheadMs: number;
   frames: Frame[];
   findHits: number[];
+  /** Offsets of marked moments (orange ticks). */
+  marks?: number[];
   skimMs: number | null;
   /** Spring the playhead to its new position (click, snap) rather than placing it (drag, scroll). */
   animated: boolean;
@@ -23,7 +25,7 @@ export interface ScrubberProps {
  * ticks for find hits, the accent playhead and a tertiary skim ghost. Dragging
  * is direct (no spring); release snaps to 100 ms with `spring.ui`.
  */
-export function Scrubber({ durationMs, playheadMs, frames, findHits, skimMs, animated, onSeek, onSkim, onStepFrame }: ScrubberProps) {
+export function Scrubber({ durationMs, playheadMs, frames, findHits, marks, skimMs, animated, onSeek, onSkim, onStepFrame }: ScrubberProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [tip, setTip] = useState<{ x: number; ms: number } | null>(null);
@@ -129,6 +131,9 @@ export function Scrubber({ durationMs, playheadMs, frames, findHits, skimMs, ani
       ))}
       {findHits.map((ms, i) => (
         <span key={`h${i}`} className={styles.hit} style={{ left: pct(ms) }} aria-hidden />
+      ))}
+      {marks?.map((ms, i) => (
+        <span key={`m${i}`} className={styles.markTick} style={{ left: pct(ms) }} aria-hidden />
       ))}
       {skimMs !== null && !dragging ? <span className={styles.ghost} style={{ left: pct(skimMs) }} aria-hidden /> : null}
       <motion.span className={styles.playhead} initial={false} animate={{ left: pct(playheadMs) }} transition={transition} aria-hidden />

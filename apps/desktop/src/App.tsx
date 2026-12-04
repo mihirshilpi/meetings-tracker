@@ -6,6 +6,8 @@ import { openSettingsWindow, windowKindFromLocation } from "./lib/window";
 import { MeetingDetail } from "./screens/MeetingDetail/MeetingDetail";
 import { MeetingList } from "./screens/MeetingList/MeetingList";
 import { Onboarding } from "./screens/Onboarding/Onboarding";
+import { PeopleList } from "./screens/People/PeopleList";
+import { PersonPage } from "./screens/People/PersonPage";
 import { SettingsWindow } from "./screens/Settings/SettingsWindow";
 import { Sidebar } from "./screens/Sidebar/Sidebar";
 import { StoreProvider, useAppActions, useAppStore, useAppStoreInstance } from "./state";
@@ -71,6 +73,9 @@ function useMainShortcuts() {
       if (e.altKey && !e.shiftKey && e.code === "KeyS") {
         e.preventDefault();
         actions.toggleSidebar();
+      } else if (plain && e.code === "Digit4") {
+        e.preventDefault();
+        actions.setView("people");
       } else if (plain && scopes[e.code]) {
         e.preventDefault();
         actions.setScope(scopes[e.code] as SidebarScope);
@@ -107,6 +112,7 @@ function MainWindow() {
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
   const listWidth = useAppStore((s) => s.listWidth);
   const announcement = useAppStore((s) => s.announcement);
+  const people = useAppStore((s) => s.view === "people");
   const actions = useAppActions();
   useMainShortcuts();
 
@@ -136,12 +142,12 @@ function MainWindow() {
         <Sidebar />
       </aside>
       {!collapsed ? <ColumnHandle left={sidebarPx} onResize={actions.setSidebarWidth} onReset={resetSidebar} label="Resize sidebar" /> : null}
-      <section className={[styles.column, styles.list].join(" ")} aria-label="Meetings">
-        <MeetingList />
+      <section className={[styles.column, styles.list].join(" ")} aria-label={people ? "People" : "Meetings"}>
+        {people ? <PeopleList /> : <MeetingList />}
       </section>
       <ColumnHandle left={sidebarPx + listWidth} onResize={(px) => actions.setListWidth(px - sidebarPx)} onReset={resetList} label="Resize list" />
-      <main className={[styles.column, styles.detail].join(" ")} aria-label="Meeting">
-        <MeetingDetail />
+      <main className={[styles.column, styles.detail].join(" ")} aria-label={people ? "Person" : "Meeting"}>
+        {people ? <PersonPage /> : <MeetingDetail />}
       </main>
       <IconButton
         icon="sidebar.left"

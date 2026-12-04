@@ -200,7 +200,14 @@ pub fn process_new_frame(meeting_dir: &Utf8Path, jpg_abs: &Utf8Path) -> Result<(
                 ),
             )
         })?;
-    let img = image::open(jpg_abs).map_err(|e| image_err(jpg_abs, e))?;
+    let full = image::open(jpg_abs).map_err(|e| image_err(jpg_abs, e))?;
+    // One cheap box-filter pass down to twice the thumbnail size; the smooth resize and the hash then work on
+    // about 90 000 pixels instead of the frame's 2 million (three quarters of this function's time went there).
+    let img = if full.width() > THUMB_W * 2 || full.height() > THUMB_H * 2 {
+        full.thumbnail(THUMB_W * 2, THUMB_H * 2)
+    } else {
+        full
+    };
 
     let thumb = letterbox(&img, THUMB_W, THUMB_H);
     let mut jpeg = Vec::with_capacity(16 * 1024);

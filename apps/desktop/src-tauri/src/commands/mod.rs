@@ -2,6 +2,7 @@
 //! `{code, message}` (`mt_core::ipc::InvokeError`).
 
 pub mod library;
+pub mod live;
 pub mod mcp;
 pub mod misc;
 pub mod models;
@@ -80,5 +81,14 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         misc::open_onboarding,
         misc::close_onboarding,
         mcp::reinstall_mcp,
+        live::get_live_feed,
+        live::set_live_feed,
+        live::regenerate_live_token,
+        live::get_agent_cards,
+        live::dismiss_agent_card,
+        live::agent_card_action,
+        live::open_agent_card,
+        live::set_cards_panel_height,
+        live::reveal_live_folder,
     ]
 }

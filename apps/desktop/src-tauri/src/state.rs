@@ -426,7 +426,8 @@ mod desktop {
             // Clients below spawn tokio tasks; setup() runs outside the runtime.
             let rt = tauri::async_runtime::handle();
             let _guard = rt.inner().enter();
-            let events: Arc<dyn EventSink> = Arc::new(app.clone());
+            // Every event the windows get also feeds the live transcript feed (docs/LIVE-FEED.md).
+            let events: Arc<dyn EventSink> = crate::live::install(app);
             let hooks: Arc<dyn UiHooks> = Arc::new(DesktopHooks { app: app.clone() });
 
             // paths → settings

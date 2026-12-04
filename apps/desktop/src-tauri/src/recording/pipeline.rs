@@ -1604,6 +1604,7 @@ impl PipelineTask {
             }
         }
         self.segments += 1;
+        events::emit_feed_segment(self.ctx.events.as_ref(), &self.meeting_id, &line);
         events::emit_transcript_segment(
             self.ctx.events.as_ref(),
             &ipc::TranscriptSegmentEvent {

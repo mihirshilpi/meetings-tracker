@@ -8,7 +8,36 @@
 
 export type SidebarScope = "all" | "today" | "week";
 export type PermissionKind = "microphone" | "screen" | "accessibility";
-export type ProcessingStage = "finalising" | "diarizing" | "indexing";
+export type ProcessingStage = "transcribing" | "finalising" | "diarizing" | "indexing";
+export type AudioRetention = "off" | "7d" | "30d" | "90d" | "forever";
+export type AudioStream = "system" | "mic";
+
+/** One kept audio file; it lives at `<folder_path>/audio/<file>`. */
+export interface AudioFileInfo {
+  stream: AudioStream;
+  file: string;
+  duration_ms: number;
+  bytes: number;
+}
+
+export type PurgeReason = "retention" | "user";
+
+/** Kept audio of a meeting. `files` is empty once the audio has been removed. */
+export interface AudioBlock {
+  files: AudioFileInfo[];
+  codec?: string;
+  pinned: boolean;
+  purged_at?: string;
+  purge_reason?: PurgeReason;
+}
+
+/** What a shorter "Keep audio for" setting would remove right away. */
+export interface AudioCleanupPreview {
+  meetings: number;
+  bytes: number;
+}
+
+export type ReprocessMode = "speakers" | "transcript";
 
 export interface MeetingSummary {
   id: string;
@@ -37,6 +66,10 @@ export interface MeetingDetail extends MeetingSummary {
   speakers: Speaker[];
   folder_path: string;
   has_audio: boolean;
+  /** Playable files, pin and removal mark; absent when the meeting never kept audio. */
+  audio?: AudioBlock | null;
+  /** True when "Restore Previous Transcript" has something to restore. */
+  has_backup?: boolean;
 }
 
 export interface Segment {
@@ -143,7 +176,8 @@ export interface Settings {
   read_speaker_names: boolean; // true
   diarize: boolean; // true
   engine: "orukeet" | "whisper"; // "orukeet"
-  keep_audio: boolean; // false
+  keep_audio: boolean; // derived: audio_retention !== "off"
+  audio_retention: AudioRetention; // "30d"
   storage_location: string;
   onboarding_complete: boolean;
   accessibility_nudge_dismissed: boolean;
@@ -299,6 +333,16 @@ export interface Commands {
   /** `segment_ids` (integration addition) renames one transcript group in one call; `segment_id` is the single-segment form. */
   rename_speaker: { args: { id: string; speaker_key: string; name: string; segment_id?: string; segment_ids?: string[] }; result: void };
   rerun_diarization: { args: { id: string }; result: void };
+  /** Keep (or stop keeping) this meeting's audio past the retention period. */
+  set_audio_pinned: { args: { id: string; pinned: boolean }; result: MeetingDetail };
+  delete_meeting_audio: { args: { id: string }; result: MeetingDetail };
+  preview_audio_cleanup: { args: { retention: AudioRetention }; result: AudioCleanupPreview };
+  /** Asks (native sheet) before a shorter setting removes audio already on disk; true = go ahead and save it. */
+  confirm_audio_cleanup: { args: { retention: AudioRetention }; result: boolean };
+  /** Runs speaker detection, or the whole transcription, again from the kept audio. The old transcript is backed up first. */
+  reprocess_meeting: { args: { id: string; mode: ReprocessMode }; result: void };
+  /** Puts the most recent backed-up transcript back; false when there is none. */
+  restore_previous_transcript: { args: { id: string }; result: boolean };
   delete_meeting: { args: { id: string }; result: { deleted: boolean } };
   export_markdown: { args: { id: string }; result: void };
   copy_transcript: { args: { id: string; for_claude: boolean }; result: void };

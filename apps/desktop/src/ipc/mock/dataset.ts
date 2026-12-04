@@ -27,7 +27,7 @@ function startOfToday(now: Date): number {
 }
 
 export function summaryOf(detail: MeetingDetail): MeetingSummary {
-  const { speakers: _speakers, folder_path: _folder, has_audio: _audio, ...summary } = detail;
+  const { speakers: _speakers, folder_path: _folder, has_audio: _audio, audio: _block, has_backup: _backup, ...summary } = detail;
   return summary;
 }
 
@@ -196,7 +196,20 @@ export function generateDataset(options: DatasetOptions = {}): MockMeeting[] {
       processing: null,
       speakers,
       folder_path: `~/Library/Application Support/MeetingsTracker/meetings/${started.toISOString().replace(/:/g, "-").slice(0, 19)}Z-${id.slice(-4)}`,
-      has_audio: i % 4 === 0,
+      has_audio: i % 4 !== 3,
+      // Three in four meetings keep audio; the rest show the "removed after 30 days" state.
+      audio:
+        i % 4 !== 3
+          ? {
+              files: [
+                { stream: "system", file: "system.m4a", duration_ms: durationMs, bytes: Math.round((durationMs / 1000) * 3000) },
+                { stream: "mic", file: "mic.m4a", duration_ms: durationMs, bytes: Math.round((durationMs / 1000) * 3000) },
+              ],
+              codec: "aac",
+              pinned: i === 0,
+            }
+          : { files: [], pinned: false, purged_at: new Date(ended.getTime() + 30 * 86_400_000).toISOString(), purge_reason: "retention" },
+      has_backup: false,
     };
     meetings.push({ detail, segments, frames, images });
   });
@@ -207,5 +220,5 @@ export function generateDataset(options: DatasetOptions = {}): MockMeeting[] {
 
 /** Approximate on-disk size for the status bar. */
 export function bytesOf(m: MockMeeting): number {
-  return Math.round(m.frames.length * 190_000 + m.segments.length * 180 + (m.detail.has_audio ? (m.detail.duration_ms / 3_600_000) * 60_000_000 : 0));
+  return Math.round(m.frames.length * 190_000 + m.segments.length * 180 + (m.detail.has_audio ? (m.detail.duration_ms / 3_600_000) * 22_000_000 : 0));
 }

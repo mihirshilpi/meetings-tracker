@@ -3,7 +3,8 @@
  * Teams, diarization) and whether audio is kept.
  */
 import { GroupedList, PopUpButton, Row, Slider, Toggle } from "../../../components/primitives";
-import type { Settings } from "../../../ipc";
+import * as ipc from "../../../ipc";
+import type { AudioRetention, Settings } from "../../../ipc";
 import { useAppActions, useAppStore } from "../../../state";
 import { sliderClass } from "../lib";
 
@@ -13,6 +14,14 @@ const intervalOptions = [
   { value: 10, label: "10 seconds" },
   { value: 30, label: "30 seconds" },
 ] as const satisfies readonly { value: Settings["snapshot_interval_s"]; label: string }[];
+
+const retentionOptions = [
+  { value: "off", label: "Don't keep" },
+  { value: "7d", label: "7 days" },
+  { value: "30d", label: "30 days" },
+  { value: "90d", label: "90 days" },
+  { value: "forever", label: "Forever" },
+] as const satisfies readonly { value: AudioRetention; label: string }[];
 
 export function RecordingPane() {
   const settings = useAppStore((s) => s.settings);
@@ -74,8 +83,30 @@ export function RecordingPane() {
         />
       </GroupedList>
 
-      <GroupedList caption="Audio" footnote="Audio is saved as 16 kHz FLAC, about 60 MB per hour. Transcripts and snapshots are kept either way.">
-        <Row label="Keep audio recordings" control={<Toggle label="Keep audio recordings" checked={settings.keep_audio} onChange={(keep_audio) => update({ keep_audio })} />} />
+      <GroupedList
+        caption="Audio"
+        footnote={
+          settings.audio_retention === "off"
+            ? "Audio is deleted once the transcript is ready. Meetings can't be played back or transcribed again."
+            : "About 22 MB per hour. Click a line in a transcript to hear it. Transcripts and snapshots are kept either way."
+        }
+      >
+        <Row
+          label="Keep audio for"
+          control={
+            <PopUpButton
+              label="Keep audio for"
+              value={settings.audio_retention}
+              options={retentionOptions}
+              onChange={(audio_retention) => {
+                // A shorter period removes audio that is already on disk, so the app asks first.
+                void ipc.confirmAudioCleanup(audio_retention).then((ok) => {
+                  if (ok) update({ audio_retention });
+                });
+              }}
+            />
+          }
+        />
       </GroupedList>
     </>
   );

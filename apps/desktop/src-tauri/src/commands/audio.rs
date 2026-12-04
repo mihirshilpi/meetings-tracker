@@ -44,9 +44,21 @@ pub async fn set_audio_pinned(
 /// "Delete Audio" on a meeting. The transcript and snapshots stay.
 #[tauri::command]
 pub async fn delete_meeting_audio(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: MeetingId,
 ) -> CmdResult<MeetingDetail> {
+    let ok = crate::platform::alert::confirm_sheet(
+        &window,
+        "Delete this meeting\u{2019}s audio?",
+        "The transcript and snapshots stay. You won\u{2019}t be able to play the meeting or run it again.",
+        "Delete Audio",
+        true,
+    )
+    .await;
+    if !ok {
+        return Ok(detail(&state, id).await?);
+    }
     let audio = state.audio.clone();
     let live = live_id(&state);
     let id2 = id.clone();
@@ -73,6 +85,48 @@ pub async fn preview_audio_cleanup(
         meetings: u32::try_from(plan.meetings.len()).unwrap_or(u32::MAX),
         bytes: plan.bytes,
     })
+}
+
+/// Asks before a shorter "Keep audio for" setting removes audio that is already on disk. `true` when nothing would
+/// be removed or the person agreed; the caller then saves the setting.
+#[tauri::command]
+pub async fn confirm_audio_cleanup(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    retention: AudioRetention,
+) -> CmdResult<bool> {
+    let meetings_dir = state.paths.read().meetings_dir.clone();
+    let plan = blocking(move || {
+        Ok(kept_audio::preview_sweep(
+            &meetings_dir,
+            retention,
+            chrono::Utc::now(),
+        ))
+    })
+    .await?;
+    let count = plan.meetings.len();
+    if count == 0 {
+        return Ok(true);
+    }
+    let title = if count == 1 {
+        "Remove the audio of 1 meeting?".to_owned()
+    } else {
+        format!("Remove the audio of {count} meetings?")
+    };
+    let body = format!(
+        "This frees {}. Transcripts and snapshots stay. Meetings marked Keep Audio Forever are not affected.",
+        megabytes(plan.bytes)
+    );
+    Ok(crate::platform::alert::confirm_sheet(&window, &title, &body, "Remove Audio", true).await)
+}
+
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes / 1_000_000;
+    if mb >= 1000 {
+        format!("{}.{} GB", mb / 1000, (mb % 1000) / 100)
+    } else {
+        format!("{} MB", mb.max(1))
+    }
 }
 
 /// "Detect Speakers Again" (`speakers`) or "Transcribe Again" (`transcript`). Returns once the work is queued.

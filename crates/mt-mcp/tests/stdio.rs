@@ -193,9 +193,10 @@ async fn serves_tools_and_resources_over_stdio() {
     }
 
     let resources = client.list_all_resources().await.expect("resources/list");
-    assert_eq!(resources.len(), 1);
+    assert_eq!(resources.len(), 3);
+    assert_eq!(resources[0].uri, "meeting://latest/transcript.md");
     let read = client
-        .read_resource(ReadResourceRequestParams::new(resources[0].uri.clone()))
+        .read_resource(ReadResourceRequestParams::new(resources[2].uri.clone()))
         .await
         .expect("resources/read");
     assert!(
@@ -205,13 +206,86 @@ async fn serves_tools_and_resources_over_stdio() {
         .list_all_resource_templates()
         .await
         .expect("templates");
-    assert_eq!(templates.len(), 2);
+    assert_eq!(templates.len(), 4);
     let err = client
         .read_resource(ReadResourceRequestParams::new(format!(
             "meeting://{FIXTURE_ID}/frames/42.jpg"
         )))
         .await;
     assert!(err.is_err(), "out-of-range frame is a resource error");
+
+    // The newer tools, prompts and completion on the wire.
+    let r = call(
+        "find_mentions",
+        serde_json::json!({ "meeting_id": FIXTURE_ID, "kinds": ["deadline"], "speaker": "tom" }),
+    )
+    .await
+    .expect("find_mentions");
+    let mentions = r.structured_content.expect("structured");
+    assert_eq!(
+        mentions["items"][0]["text"],
+        "They promised comments by Friday."
+    );
+    let r = call(
+        "get_transcript_context",
+        serde_json::json!({ "id": FIXTURE_ID, "offset_ms": 82000, "before_s": 5, "after_s": 5 }),
+    )
+    .await
+    .expect("context");
+    assert!(
+        r.content[0]
+            .as_text()
+            .is_some_and(|t| t.text.contains("They promised comments by Friday."))
+    );
+    let r = call("get_status", serde_json::json!({}))
+        .await
+        .expect("get_status");
+    assert_eq!(r.structured_content.expect("structured")["meetings"], 1);
+    let r = call("list_speakers", serde_json::json!({ "query": "priya" }))
+        .await
+        .expect("list_speakers");
+    assert_eq!(r.structured_content.expect("structured")["total"], 1);
+    let r = call(
+        "get_recent_activity",
+        serde_json::json!({ "since": "2026-10-31" }),
+    )
+    .await
+    .expect("activity");
+    assert_eq!(
+        r.structured_content.expect("structured")["finished"][0]["id"],
+        FIXTURE_ID
+    );
+    let r = call(
+        "get_frames",
+        serde_json::json!({ "id": FIXTURE_ID, "previews": true, "limit": 2 }),
+    )
+    .await
+    .expect("previews");
+    assert_eq!(
+        r.content.iter().filter(|c| c.as_image().is_some()).count(),
+        2
+    );
+    assert!(r.structured_content.expect("structured")["next_cursor"].is_string());
+
+    let prompts = client.list_all_prompts().await.expect("prompts/list");
+    assert_eq!(prompts.len(), 5);
+    let prompt = client
+        .get_prompt(rmcp::model::GetPromptRequestParams::new("action_items"))
+        .await
+        .expect("prompts/get");
+    assert_eq!(prompt.messages.len(), 2);
+    let done = client
+        .complete(rmcp::model::CompleteRequestParams::new(
+            rmcp::model::Reference::for_prompt("prepare_for_meeting"),
+            rmcp::model::ArgumentInfo::new("person", "pri"),
+        ))
+        .await
+        .expect("completion/complete");
+    assert_eq!(done.completion.values, ["Priya Natarajan"]);
+    let caps = serde_json::to_value(client.peer_info().expect("info")).expect("json");
+    assert_eq!(caps["capabilities"]["resources"]["listChanged"], true);
+    assert!(caps["capabilities"]["prompts"].is_object());
+    assert!(caps["capabilities"]["completions"].is_object());
 
     // Still alive after the errors.
     let r = call("get_frames", serde_json::json!({ "id": FIXTURE_ID }))

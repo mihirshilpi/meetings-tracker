@@ -8,10 +8,12 @@ mod check;
 mod extra;
 mod images;
 mod paging;
+mod prompts;
 mod resources;
 mod server;
 mod text;
 mod tools;
+mod watcher;
 
 #[cfg(test)]
 mod tests_extended;

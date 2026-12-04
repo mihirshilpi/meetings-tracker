@@ -4,6 +4,7 @@
 //! BACKEND-SPEC section 1.1; `ipc` is frozen (Appendix B). Everything else is WP1's to implement.
 
 pub mod audio;
+pub mod audio_codec;
 pub mod consts;
 pub mod error;
 pub mod export;

@@ -67,6 +67,9 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub folder_path: String,
     pub has_audio: bool,
+    /// Playable files, pin and purge mark; `None` when the meeting never kept audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::kept_audio::AudioBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -189,7 +192,9 @@ pub struct Settings {
     pub read_speaker_names: bool,
     pub diarize: bool,
     pub engine: EngineKind,
-    pub keep_audio: bool,
+    pub keep_audio: bool,                         // derived: audio_retention != off
+    #[serde(default)]
+    pub audio_retention: crate::kept_audio::AudioRetention,
     pub storage_location: String,
     pub onboarding_complete: bool,
     pub accessibility_nudge_dismissed: bool,

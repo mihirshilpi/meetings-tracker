@@ -384,6 +384,252 @@ pub fn set_audio_pinned(meeting_dir: &Utf8Path, pinned: bool) -> Result<MeetingJ
     Ok(meeting)
 }
 
+/// The files a player can open right now, straight from the folder: the kept `.m4a` of each stream, or its WAV
+/// while the meeting has not been compressed yet (or the encoder failed).
+pub fn playable_files(meeting_dir: &Utf8Path) -> Vec<AudioFileInfo> {
+    let audio = meeting_dir.join(AUDIO_DIR);
+    let mut files = Vec::new();
+    for stream in AudioStream::ALL {
+        for name in [stream.m4a_name(), stream.wav_name()] {
+            let path = audio.join(name);
+            let bytes = file_len(&path);
+            // A WAV header alone is 44 bytes.
+            if bytes > 44 {
+                files.push(AudioFileInfo {
+                    stream,
+                    file: name.to_owned(),
+                    duration_ms: 0,
+                    bytes,
+                });
+                break;
+            }
+        }
+    }
+    files
+}
+
+/// The block the app shows for a meeting: what `meeting.json` says, with `files` replaced by what is on disk
+/// (durations carried over where the names match). `None` when there is neither a record nor a file.
+pub fn detail_block(meeting_dir: &Utf8Path, recorded: Option<&AudioBlock>) -> Option<AudioBlock> {
+    let mut files = playable_files(meeting_dir);
+    if recorded.is_none() && files.is_empty() {
+        return None;
+    }
+    let mut block = recorded.cloned().unwrap_or_default();
+    for f in &mut files {
+        if let Some(known) = block.files.iter().find(|k| k.file == f.file) {
+            f.duration_ms = known.duration_ms;
+        } else if f.file.ends_with(".wav") {
+            f.duration_ms =
+                crate::audio::wav_duration_ms(&meeting_dir.join(AUDIO_DIR).join(&f.file))
+                    .unwrap_or(0);
+        }
+    }
+    block.files = files;
+    Some(block)
+}
+
+/// Compresses both streams of a processed meeting and records the result in `meeting`. Returns the failures, one
+/// line per stream that stays as WAV.
+pub fn compress_meeting(
+    meeting_dir: &Utf8Path,
+    meeting: &mut MeetingJson,
+    encoder: &dyn AudioEncoder,
+) -> Result<Vec<String>> {
+    let mut failures = Vec::new();
+    let mut block = meeting.audio.take().unwrap_or_default();
+    for stream in AudioStream::ALL {
+        match compress_stream(meeting_dir, stream, encoder)? {
+            CompressOutcome::Compressed(info) | CompressOutcome::AlreadyCompressed(info) => {
+                block.record(info)
+            }
+            CompressOutcome::NoAudio => block.files.retain(|f| f.stream != stream),
+            CompressOutcome::Failed(why) => {
+                block.files.retain(|f| f.stream != stream);
+                failures.push(format!("{}: {why}", stream.wav_name()));
+            }
+        }
+    }
+    let pinned = block.pinned;
+    if block.files.is_empty() && !pinned && block.purged_at.is_none() {
+        meeting.audio = None;
+    } else {
+        meeting.audio = Some(block);
+    }
+    Ok(failures)
+}
+
+/// What one run of the retention sweep did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    pub purged: Vec<MeetingId>,
+    pub bytes: u64,
+    /// Meetings that could not be read or purged, with the reason.
+    pub errors: Vec<(String, String)>,
+}
+
+fn audio_dir_bytes(meeting_dir: &Utf8Path) -> u64 {
+    meeting_dir
+        .join(AUDIO_DIR)
+        .read_dir_utf8()
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.metadata().map(|m| m.is_file()).unwrap_or(false))
+                .map(|e| file_len(e.path()))
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Reads every meeting folder under `meetings_dir` into sweep candidates. A folder with a recording or processing
+/// journal is busy. Unreadable folders are skipped (they are never purged).
+pub fn sweep_candidates(meetings_dir: &Utf8Path) -> Vec<SweepCandidate> {
+    use crate::store::layout::{PROCESSING_JOURNAL, RECORDING_JOURNAL};
+    let Ok(rd) = meetings_dir.read_dir_utf8() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let audio_bytes = audio_dir_bytes(dir);
+        if audio_bytes == 0 {
+            continue;
+        }
+        let Ok(meeting) = MeetingJson::read(dir) else {
+            continue;
+        };
+        out.push(SweepCandidate {
+            id: meeting.id.clone(),
+            ended_at: meeting.ended_at,
+            pinned: meeting.audio.as_ref().is_some_and(|a| a.pinned),
+            busy: dir.join(RECORDING_JOURNAL).exists() || dir.join(PROCESSING_JOURNAL).exists(),
+            audio_bytes,
+        });
+    }
+    out
+}
+
+/// What a sweep with `retention` would remove right now (for the "Delete audio older than…?" question).
+pub fn preview_sweep(
+    meetings_dir: &Utf8Path,
+    retention: AudioRetention,
+    now: DateTime<Utc>,
+) -> SweepPlan {
+    plan_sweep(&sweep_candidates(meetings_dir), retention, now)
+}
+
+/// Runs the retention sweep over every meeting folder. `dir_of` maps an id to its folder.
+pub fn run_sweep(
+    meetings_dir: &Utf8Path,
+    retention: AudioRetention,
+    now: DateTime<Utc>,
+    dir_of: &dyn Fn(&MeetingId) -> Utf8PathBuf,
+) -> SweepReport {
+    let plan = preview_sweep(meetings_dir, retention, now);
+    let mut report = SweepReport::default();
+    for id in plan.meetings {
+        match purge_meeting_audio(&dir_of(&id), PurgeReason::Retention, now) {
+            Ok(freed) => {
+                report.bytes += freed;
+                report.purged.push(id);
+            }
+            Err(e) => report.errors.push((id.to_string(), e.to_string())),
+        }
+    }
+    report
+}
+
+/// Folder inside a meeting that holds earlier transcripts.
+pub const BACKUP_DIR: &str = "backup";
+/// Backups kept per meeting; the oldest go first.
+pub const MAX_BACKUPS: usize = 5;
+/// The files a re-run rewrites, and so the files a backup holds.
+pub const BACKUP_FILES: [&str; 5] = [
+    crate::store::layout::MEETING_JSON,
+    crate::store::layout::TRANSCRIPT_JSONL,
+    crate::store::layout::TRANSCRIPT_MD,
+    "transcript.echo.jsonl",
+    "transcript.after-call.jsonl",
+];
+
+fn backup_dirs(meeting_dir: &Utf8Path) -> Vec<Utf8PathBuf> {
+    let mut dirs: Vec<Utf8PathBuf> = meeting_dir
+        .join(BACKUP_DIR)
+        .read_dir_utf8()
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path().to_owned())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    // Names are UTC timestamps, so name order is time order.
+    dirs.sort();
+    dirs
+}
+
+/// Copies the transcript files to `backup/<UTC time>/` and drops all but the newest [`MAX_BACKUPS`].
+pub fn backup_transcript(meeting_dir: &Utf8Path, now: DateTime<Utc>) -> Result<Utf8PathBuf> {
+    let root = meeting_dir.join(BACKUP_DIR);
+    let stamp = now.format("%Y-%m-%dT%H-%M-%SZ").to_string();
+    let mut dest = root.join(&stamp);
+    let mut n = 1;
+    while dest.exists() {
+        n += 1;
+        dest = root.join(format!("{stamp}-{n}"));
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| io_err(&dest, e))?;
+    for name in BACKUP_FILES {
+        let src = meeting_dir.join(name);
+        if src.is_file() {
+            std::fs::copy(&src, dest.join(name)).map_err(|e| io_err(&src, e))?;
+        }
+    }
+    let dirs = backup_dirs(meeting_dir);
+    for old in dirs.iter().take(dirs.len().saturating_sub(MAX_BACKUPS)) {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(dest)
+}
+
+/// Whether the meeting has a transcript to go back to.
+pub fn has_backup(meeting_dir: &Utf8Path) -> bool {
+    !backup_dirs(meeting_dir).is_empty()
+}
+
+/// Puts the newest backup back (after backing up the current state, so a restore can itself be undone) and removes
+/// that backup. The `audio` block of the current `meeting.json` is kept: audio may have been pinned or purged
+/// since. Returns `false` when there is no backup.
+pub fn restore_latest_backup(meeting_dir: &Utf8Path, now: DateTime<Utc>) -> Result<bool> {
+    let Some(latest) = backup_dirs(meeting_dir).pop() else {
+        return Ok(false);
+    };
+    let current_audio = MeetingJson::read(meeting_dir).ok().and_then(|m| m.audio);
+    // Read the backup fully before anything is overwritten.
+    let mut restored = MeetingJson::read(&latest)?;
+    restored.audio = current_audio;
+    backup_transcript(meeting_dir, now)?;
+    for name in BACKUP_FILES {
+        if name == crate::store::layout::MEETING_JSON {
+            continue;
+        }
+        let src = latest.join(name);
+        let dst = meeting_dir.join(name);
+        if src.is_file() {
+            let bytes = std::fs::read(&src).map_err(|e| io_err(&src, e))?;
+            crate::store::atomic::atomic_write(&dst, &bytes)?;
+        } else {
+            remove_if_present(&dst)?;
+        }
+    }
+    restored.write(meeting_dir)?;
+    let _ = std::fs::remove_dir_all(&latest);
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -713,6 +959,161 @@ mod tests {
                 .audio
                 .expect("block")
                 .pinned
+        );
+    }
+    #[test]
+    fn detail_block_follows_the_folder() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = meeting_dir(&tmp);
+        assert_eq!(detail_block(&dir, None), None);
+        write_wav(&dir, AudioStream::System, 2);
+        let b = detail_block(&dir, None).expect("block");
+        assert_eq!(b.files.len(), 1);
+        assert_eq!(
+            (b.files[0].file.as_str(), b.files[0].duration_ms),
+            (SYSTEM_WAV, 2000)
+        );
+        // The kept file wins over the WAV, and its recorded length is carried over.
+        std::fs::write(dir.join(AUDIO_DIR).join(SYSTEM_M4A), vec![1u8; 500]).expect("w");
+        let mut recorded = AudioBlock::default();
+        recorded.record(AudioFileInfo {
+            stream: AudioStream::System,
+            file: SYSTEM_M4A.into(),
+            duration_ms: 1990,
+            bytes: 500,
+        });
+        let b = detail_block(&dir, Some(&recorded)).expect("block");
+        assert_eq!(
+            (b.files[0].file.as_str(), b.files[0].duration_ms),
+            (SYSTEM_M4A, 1990)
+        );
+        // Purged: the record stays, the files are gone.
+        let now = DateTime::from_timestamp(1_796_000_000, 0).expect("ts");
+        purge_meeting_audio(&dir, PurgeReason::User, now).expect("purge");
+        let m = MeetingJson::read(&dir).expect("read");
+        let b = detail_block(&dir, m.audio.as_ref()).expect("block");
+        assert!(b.files.is_empty());
+        assert_eq!(b.purge_reason, Some(PurgeReason::User));
+    }
+
+    #[test]
+    fn compress_meeting_records_both_streams_and_reports_failures() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = meeting_dir(&tmp);
+        write_wav(&dir, AudioStream::System, 3);
+        write_wav(&dir, AudioStream::Mic, 3);
+        let mut m = MeetingJson::read(&dir).expect("read");
+        let failures = compress_meeting(&dir, &mut m, &FakeEncoder::default()).expect("ok");
+        assert!(failures.is_empty());
+        let block = m.audio.clone().expect("block");
+        assert_eq!(block.files.len(), 2);
+        assert_eq!(block.duration_ms(), 3000);
+        assert_eq!(names(&dir), [MIC_M4A, SYSTEM_M4A]);
+
+        let tmp2 = tempfile::tempdir().expect("tmp");
+        let dir2 = meeting_dir(&tmp2);
+        write_wav(&dir2, AudioStream::System, 3);
+        let mut m2 = MeetingJson::read(&dir2).expect("read");
+        let enc = FakeEncoder {
+            fail: true,
+            ..Default::default()
+        };
+        let failures = compress_meeting(&dir2, &mut m2, &enc).expect("ok");
+        assert_eq!(failures.len(), 1);
+        assert_eq!(m2.audio, None);
+        assert_eq!(names(&dir2), [SYSTEM_WAV]);
+    }
+
+    #[test]
+    fn run_sweep_walks_the_folders() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+        let now = DateTime::from_timestamp(1_796_000_000, 0).expect("ts");
+        let make = |name: &str, days_ago: i64, pinned: bool, busy: bool| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(dir.join(AUDIO_DIR)).expect("mkdir");
+            let mut m = MeetingJson::new(
+                MeetingId::parse(name).expect("id"),
+                App::Teams,
+                now - Duration::days(days_ago) - Duration::hours(1),
+                None,
+                EngineKind::Orukeet,
+            );
+            m.ended_at = Some(now - Duration::days(days_ago) - Duration::minutes(5));
+            if pinned {
+                m.audio = Some(AudioBlock {
+                    pinned: true,
+                    ..Default::default()
+                });
+            }
+            m.write(&dir).expect("write");
+            std::fs::write(dir.join(AUDIO_DIR).join(SYSTEM_M4A), vec![0u8; 100]).expect("w");
+            if busy {
+                std::fs::write(dir.join(crate::store::layout::PROCESSING_JOURNAL), "{}")
+                    .expect("w");
+            }
+        };
+        make("old", 40, false, false);
+        make("pinned", 40, true, false);
+        make("busy", 40, false, true);
+        make("new", 2, false, false);
+        let dir_of = |id: &MeetingId| root.join(id.as_str());
+        assert_eq!(preview_sweep(&root, AudioRetention::Days30, now).bytes, 100);
+        let report = run_sweep(&root, AudioRetention::Days30, now, &dir_of);
+        assert_eq!(report.purged, [MeetingId::parse("old").expect("id")]);
+        assert!(report.errors.is_empty());
+        assert!(!root.join("old/audio/system.m4a").exists());
+        for kept in ["pinned", "busy", "new"] {
+            assert!(root.join(kept).join("audio/system.m4a").exists(), "{kept}");
+        }
+        assert!(
+            run_sweep(&root, AudioRetention::Days30, now, &dir_of)
+                .purged
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn backups_are_capped_and_restore_brings_the_old_transcript_back() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = meeting_dir(&tmp);
+        let t = |n: i64| DateTime::from_timestamp(1_796_000_000 + n, 0).expect("ts");
+        assert!(!has_backup(&dir));
+        assert!(!restore_latest_backup(&dir, t(0)).expect("none"));
+        for n in 0..7 {
+            std::fs::write(dir.join("transcript.jsonl"), format!("v{n}\n")).expect("w");
+            backup_transcript(&dir, t(n)).expect("backup");
+        }
+        assert_eq!(backup_dirs(&dir).len(), MAX_BACKUPS);
+        // Same second twice does not overwrite.
+        backup_transcript(&dir, t(6)).expect("backup");
+        assert_eq!(backup_dirs(&dir).len(), MAX_BACKUPS);
+
+        std::fs::write(dir.join("transcript.jsonl"), "rerun\n").expect("w");
+        std::fs::write(dir.join("transcript.echo.jsonl"), "new side file\n").expect("w");
+        set_audio_pinned(&dir, true).expect("pin");
+        assert!(restore_latest_backup(&dir, t(100)).expect("restore"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("transcript.jsonl")).expect("r"),
+            "v6\n"
+        );
+        assert!(
+            !dir.join("transcript.echo.jsonl").exists(),
+            "a file the backup did not have is removed"
+        );
+        assert!(
+            MeetingJson::read(&dir)
+                .expect("m")
+                .audio
+                .expect("block")
+                .pinned,
+            "the pin survives"
+        );
+        // The state before the restore is itself the newest backup now.
+        let newest = backup_dirs(&dir).pop().expect("backup");
+        assert_eq!(
+            std::fs::read_to_string(newest.join("transcript.jsonl")).expect("r"),
+            "rerun\n"
         );
     }
 }

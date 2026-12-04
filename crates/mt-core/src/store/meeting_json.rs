@@ -74,6 +74,12 @@ pub struct MeetingJson {
     /// Free-form provenance lines ("recovered at launch 2026-…", "diarization failed: …").
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The group this meeting is in (`groups.json` id), if any.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// Whether a rule or the user put it there; rules never undo a user's choice.
+    #[serde(default)]
+    pub group_source: crate::groups::GroupSource,
 }
 
 /// Where the title came from; once `user`, observer titles are ignored.
@@ -150,6 +156,8 @@ impl MeetingJson {
             diarization: DiarizationInfo::default(),
             resumed_count: 0,
             notes: Vec::new(),
+            group_id: None,
+            group_source: crate::groups::GroupSource::None,
         }
     }
 
@@ -182,6 +190,7 @@ impl MeetingJson {
             recovered: self.recovered,
             unreadable: false,
             processing,
+            group_id: self.group_id.clone(),
         }
     }
 

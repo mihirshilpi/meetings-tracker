@@ -147,6 +147,28 @@ impl MeetingStore {
         Ok(loaded.meeting)
     }
 
+    /// Puts the meeting in `group_id` (or in no group) and rewrites meeting.json. Nothing else in the folder
+    /// depends on the group. Returns the record and whether it changed.
+    pub fn set_group(
+        &self,
+        id: &MeetingId,
+        group_id: Option<String>,
+        source: crate::groups::GroupSource,
+    ) -> Result<(MeetingJson, bool)> {
+        let dir = self.meeting_dir(id);
+        if !dir.is_dir() {
+            return Err(crate::Error::MeetingNotFound(id.clone()));
+        }
+        let mut meeting = MeetingJson::read(&dir)?;
+        if meeting.group_id == group_id && meeting.group_source == source {
+            return Ok((meeting, false));
+        }
+        meeting.group_id = group_id;
+        meeting.group_source = source;
+        meeting.write(&dir)?;
+        Ok((meeting, true))
+    }
+
     /// `segment_id = Some`: only that line gets a new/user key; else `SpeakerTable::rename` + rewrite lines.
     /// Re-renders transcript.md. Returns the updated table and the relabels for `meeting://speakers_updated`.
     pub fn rename_speaker(

@@ -1,6 +1,6 @@
 //! SQL text per schema version (BACKEND-SPEC 5.6).
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Connection pragmas for the read-write connection (the read-only one skips `journal_mode`).
 pub const PRAGMAS_RW: &str = "
@@ -93,8 +93,26 @@ CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
 );
 "#;
 
+/// Version 2: meeting groups. `meetings.group_id` / `group_source` mirror `meeting.json`; `groups` mirrors
+/// `groups.json` (refreshed by the app at start and on every edit) so read-only clients can list and join by name.
+/// `group_id` is deliberately not a foreign key: the folders are the truth and may name a group that is gone.
+pub const SCHEMA_V2: &str = r#"
+ALTER TABLE meetings ADD COLUMN group_id TEXT;
+ALTER TABLE meetings ADD COLUMN group_source TEXT NOT NULL DEFAULT 'none';
+CREATE INDEX IF NOT EXISTS meetings_group ON meetings(group_id, started_at_unix DESC);
+
+CREATE TABLE IF NOT EXISTS groups (
+  id           TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  colour_index INTEGER NOT NULL DEFAULT 0,
+  icon         TEXT,
+  position     INTEGER NOT NULL,
+  rules_json   TEXT NOT NULL DEFAULT '{}'
+);
+"#;
+
 /// Statement that reads the stored schema version (`PRAGMA user_version`).
 pub const READ_VERSION: &str = "PRAGMA user_version";
 
 /// Migration steps: `MIGRATIONS[i]` takes the database from version `i` to `i + 1`.
-pub const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [SCHEMA_V1];
+pub const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [SCHEMA_V1, SCHEMA_V2];

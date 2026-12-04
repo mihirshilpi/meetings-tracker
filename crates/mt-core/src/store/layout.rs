@@ -20,6 +20,7 @@ pub const PROCESSING_JOURNAL: &str = ".processing.json";
 
 pub const SETTINGS_JSON: &str = "settings.json";
 pub const UI_STATE_JSON: &str = "ui-state.json";
+pub const AUTOMATION_JSON: &str = "automation.json";
 pub const VOCABULARY_JSON: &str = "vocabulary.json";
 pub const PEOPLE_JSON: &str = "people.json";
 pub const CORRECTIONS_JSON: &str = "corrections.json";

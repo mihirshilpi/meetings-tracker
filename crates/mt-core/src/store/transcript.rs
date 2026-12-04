@@ -45,16 +45,20 @@ pub struct Word {
 }
 
 impl TranscriptLine {
-    /// The IPC view (drops speaker name, words, engine and truncation).
+    /// The IPC view (drops speaker name, words, engine and truncation; keeps the recogniser's wording of an
+    /// edited line).
     pub fn to_ipc(&self) -> ipc::Segment {
-        ipc::Segment::new(
-            self.id.clone(),
-            self.offset_ms,
-            self.duration_ms,
-            self.source,
-            self.speaker_key.clone(),
-            self.text.clone(),
-        )
+        ipc::Segment {
+            asr_text: self.asr_text.clone(),
+            ..ipc::Segment::new(
+                self.id.clone(),
+                self.offset_ms,
+                self.duration_ms,
+                self.source,
+                self.speaker_key.clone(),
+                self.text.clone(),
+            )
+        }
     }
 
     /// Replaces `text`, remembering the recogniser's wording the first time. Setting the text back to the

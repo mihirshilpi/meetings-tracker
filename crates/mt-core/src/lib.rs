@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod autoexport;
+pub mod automation;
 pub mod consts;
 pub mod error;
 pub mod export;

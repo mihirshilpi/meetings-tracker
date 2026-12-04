@@ -522,6 +522,9 @@ mod desktop {
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());
             let recording = Arc::new(RecordingController::new(events.clone()));
+            let frame_text: Arc<dyn crate::recording::snapshots::FrameTextBackend> = Arc::new(
+                crate::recording::snapshots::VisionText::new(sidecars.clone()),
+            );
             processing.configure(ProcessingDeps {
                 paths: paths.clone(),
                 settings: settings.clone(),
@@ -530,6 +533,7 @@ mod desktop {
                 events: events.clone(),
                 hooks: hooks.clone(),
                 diarizer: diarizer.clone(),
+                frame_text: frame_text.clone(),
                 on_stage: Some(recording.stage_callback()),
             });
             let engine_factory: crate::recording::EngineFactory = {

@@ -179,6 +179,8 @@ pub enum EngineKind { Orukeet, Whisper }
 #[serde(try_from = "u32", into = "u32")]
 pub enum SnapshotInterval { S2 = 2, S5 = 5, S10 = 10, S30 = 30 }
 
+fn default_true() -> bool { true }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Settings {
     pub on_call: OnCall,
@@ -188,6 +190,9 @@ pub struct Settings {
     pub snapshots_enabled: bool,
     pub snapshot_interval_s: SnapshotInterval,
     pub snapshot_sensitivity: u8,                 // 1..=5, validated
+    /// After a meeting, delete snapshots that show the same thing as the one before them.
+    #[serde(default = "default_true")]
+    pub snapshot_drop_repeats: bool,
     pub read_speaker_names: bool,
     pub diarize: bool,
     pub engine: EngineKind,

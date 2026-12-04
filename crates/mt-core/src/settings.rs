@@ -26,7 +26,7 @@ impl SettingsFile {
 }
 
 /// Every field name of `Settings`, in UI-SPEC 10.4 order; `merge_partial` reports changes with these.
-pub const FIELD_NAMES: [&str; 14] = [
+pub const FIELD_NAMES: [&str; 15] = [
     "on_call",
     "record_shortcut",
     "show_menu_bar_timer",
@@ -34,6 +34,7 @@ pub const FIELD_NAMES: [&str; 14] = [
     "snapshots_enabled",
     "snapshot_interval_s",
     "snapshot_sensitivity",
+    "snapshot_drop_repeats",
     "read_speaker_names",
     "diarize",
     "engine",
@@ -140,6 +141,7 @@ impl Settings {
             snapshots_enabled: true,
             snapshot_interval_s: SnapshotInterval::S5,
             snapshot_sensitivity: 3,
+            snapshot_drop_repeats: true,
             read_speaker_names: true,
             diarize: true,
             engine: EngineKind::Orukeet,
@@ -340,6 +342,7 @@ mod tests {
                 "snapshots_enabled": true,
                 "snapshot_interval_s": 5,
                 "snapshot_sensitivity": 3,
+                "snapshot_drop_repeats": true,
                 "read_speaker_names": true,
                 "diarize": true,
                 "engine": "orukeet",

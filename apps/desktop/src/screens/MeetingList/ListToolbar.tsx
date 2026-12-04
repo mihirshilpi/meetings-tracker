@@ -1,5 +1,5 @@
 import { forwardRef, type KeyboardEvent } from "react";
-import { SegmentedControl, TextField } from "../../components/primitives";
+import { IconButton, SegmentedControl, TextField } from "../../components/primitives";
 import styles from "./ListToolbar.module.css";
 
 export type SearchScope = "selection" | "all";
@@ -18,6 +18,8 @@ export interface ListToolbarProps {
   onSubmit?: () => void;
   /** ↓ from the field moves focus into the list. */
   onArrowDown?: () => void;
+  /** Record Now button beside the field; omitted while a recording is running (the live row and pill take over). */
+  record?: { label: string; disabled: boolean; onClick: () => void };
 }
 
 const scopeOptions = [
@@ -31,7 +33,7 @@ const scopeOptions = [
  * is text (and the sidebar selection is not already All Meetings).
  */
 export const ListToolbar = forwardRef<HTMLInputElement, ListToolbarProps>(function ListToolbar(
-  { query, onQuery, onClear, searchScope, onSearchScope, scopable, sidebarCollapsed, onSubmit, onArrowDown },
+  { query, onQuery, onClear, searchScope, onSearchScope, scopable, sidebarCollapsed, onSubmit, onArrowDown, record },
   ref,
 ) {
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -55,6 +57,7 @@ export const ListToolbar = forwardRef<HTMLInputElement, ListToolbarProps>(functi
         <div className={styles.fieldWrap}>
           <TextField ref={ref} variant="search" value={query} onChange={onQuery} onClear={onClear} placeholder="Search" label="Search" onKeyDown={onKeyDown} />
         </div>
+        {record ? <IconButton icon="record.circle" label={record.label} className={styles.record} disabled={record.disabled} onClick={record.onClick} /> : null}
       </div>
       {query && scopable ? (
         <div className={styles.scope}>

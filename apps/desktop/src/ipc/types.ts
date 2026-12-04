@@ -226,6 +226,12 @@ export interface McpConfig {
   binary_present: boolean;
 }
 
+export interface ClaudeDesktopStatus {
+  installed: boolean;
+  connected: boolean;
+  config_path: string;
+}
+
 export interface McpCheck {
   ok: boolean;
   version?: string;
@@ -331,6 +337,8 @@ export interface Commands {
   // Integration additions (see docs/integration/frontend-gaps.md › Backend needs)
   /** Copies meetings-mcp back from the bundle resources; returns the refreshed config. */
   reinstall_mcp: { args: void; result: McpConfig };
+  get_claude_desktop_status: { args: void; result: ClaudeDesktopStatus };
+  connect_claude_desktop: { args: void; result: ClaudeDesktopStatus };
   get_app_info: { args: void; result: AppInfo };
   /** Shows (or focuses) the Settings window, optionally on a pane. Replaces the old `mt:open-settings` DOM event. */
   open_settings: { args: { pane?: SettingsPaneId }; result: void };
@@ -467,6 +475,7 @@ export interface Events {
   "ui://open_meeting": OpenMeetingEvent;
   "ui://focus_search": void;
   "ui://toggle_sidebar": void;
+  "ui://show_shortcuts": void;
   "hud://show": HudShowEvent;
   "hud://hide": void;
   "test://done": { segments: Segment[] };

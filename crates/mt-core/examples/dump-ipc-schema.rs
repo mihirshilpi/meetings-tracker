@@ -66,6 +66,7 @@ fn main() -> anyhow::Result<()> {
         Storage,
         McpConfig,
         McpCheck,
+        ClaudeDesktopStatus,
         UiState,
         // 10.2 / 10.3 command arguments
         ListMeetingsArgs,

@@ -80,5 +80,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         misc::open_onboarding,
         misc::close_onboarding,
         mcp::reinstall_mcp,
+        mcp::get_claude_desktop_status,
+        mcp::connect_claude_desktop,
     ]
 }

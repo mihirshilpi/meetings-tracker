@@ -261,6 +261,10 @@ pub struct Storage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct McpConfig { pub desktop_json: String, pub code_command: String, pub binary_path: String, pub binary_present: bool }
 
+/// Whether Claude Desktop is set up on this Mac and already lists our server (Settings › Connect to Claude).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClaudeDesktopStatus { pub installed: bool, pub connected: bool, pub config_path: String }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct McpCheck {
     pub ok: bool,
@@ -350,6 +354,7 @@ pub const EVENT_SYSTEM_APPEARANCE: &str = "system://appearance";
 pub const EVENT_UI_OPEN_MEETING: &str = "ui://open_meeting";
 pub const EVENT_UI_FOCUS_SEARCH: &str = "ui://focus_search";
 pub const EVENT_UI_TOGGLE_SIDEBAR: &str = "ui://toggle_sidebar";
+pub const EVENT_UI_SHOW_SHORTCUTS: &str = "ui://show_shortcuts";
 pub const EVENT_HUD_SHOW: &str = "hud://show";
 pub const EVENT_HUD_HIDE: &str = "hud://hide";
 pub const EVENT_TEST_DONE: &str = "test://done";

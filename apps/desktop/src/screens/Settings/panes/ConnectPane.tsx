@@ -5,7 +5,7 @@
  */
 import { useState } from "react";
 import { Button, GroupedList, Row, Spinner } from "../../../components/primitives";
-import { checkMcp, getMcpConfig, reinstallMcp, type McpCheck, type McpConfig } from "../../../ipc";
+import { checkMcp, connectClaudeDesktop, getClaudeDesktopStatus, getMcpConfig, reinstallMcp, type ClaudeDesktopStatus, type McpCheck, type McpConfig } from "../../../ipc";
 import { CodeBlock, CopyButton, Intro, OkValue, Value } from "../controls";
 import { useAsync } from "../lib";
 
@@ -40,7 +40,11 @@ function ServerValue({ cfg, test }: { cfg: McpConfig; test: TestState }) {
 
 export function ConnectPane() {
   const cfg = useAsync<McpConfig>(getMcpConfig);
+  const desktop = useAsync<ClaudeDesktopStatus>(getClaudeDesktopStatus);
   const [test, setTest] = useState<TestState>({ kind: "idle" });
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [justConnected, setJustConnected] = useState(false);
   if (!cfg.data) return null;
   const c = cfg.data;
 
@@ -54,12 +58,54 @@ export function ConnectPane() {
     }
   };
 
+  const connect = async () => {
+    if (connecting) return;
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      desktop.set(await connectClaudeDesktop());
+      setJustConnected(true);
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : typeof err === "object" && err && "message" in err ? String((err as { message: unknown }).message) : String(err));
+    } finally {
+      setConnecting(false);
+    }
+  };
+  const d = desktop.data;
+  const desktopFootnote = connectError
+    ? `Couldn't add it: ${connectError}. Your Claude configuration was left as it was.`
+    : justConnected
+      ? "Added. Quit and reopen Claude Desktop to start using it. Your other Claude settings were kept."
+      : d && !d.installed
+        ? "Claude Desktop wasn't found on this Mac. You can still copy the configuration below."
+        : undefined;
+
   return (
     <>
       <Intro>Claude can read your meetings through MCP. Nothing leaves this Mac until Claude asks for a specific meeting.</Intro>
 
+      {d ? (
+        <GroupedList footnote={desktopFootnote}>
+          <Row
+            label="Claude Desktop"
+            control={
+              d.connected ? (
+                <OkValue>Connected</OkValue>
+              ) : (
+                <>
+                  {connecting ? <Spinner size={16} label="Adding" /> : null}
+                  <Button kind="default" onClick={() => void connect()} disabled={connecting || !d.installed || !c.binary_present}>
+                    Add to Claude Desktop
+                  </Button>
+                </>
+              )
+            }
+          />
+        </GroupedList>
+      ) : null}
+
       <GroupedList>
-        <Row label="Claude Desktop" control={<CopyButton text={c.desktop_json} label="Copy Claude Desktop configuration" />} stacked>
+        <Row label="Manual setup: Claude Desktop" control={<CopyButton text={c.desktop_json} label="Copy Claude Desktop configuration" />} stacked>
           <CodeBlock code={c.desktop_json} label="Claude Desktop configuration" />
         </Row>
         <Row label="Claude Code" control={<CopyButton text={c.code_command} label="Copy Claude Code command" />} stacked>

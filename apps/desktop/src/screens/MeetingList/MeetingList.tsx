@@ -309,6 +309,15 @@ export function MeetingList() {
           sidebarCollapsed={sidebarCollapsed}
           onSubmit={onFieldSubmit}
           onArrowDown={onFieldArrowDown}
+          record={
+            recording.phase === "idle" || recording.phase === "detected"
+              ? {
+                  label: !recording.canRecord ? "Recording needs Screen Recording permission" : showDetected ? "Record This Call (⌘N)" : "Record Now (⌘N)",
+                  disabled: !recording.canRecord,
+                  onClick: () => void actions.record(showDetected ? recording.call?.call_id : undefined).catch(() => actions.announce("Couldn't start recording")),
+                }
+              : undefined
+          }
         />
 
         {resultsMode && search.result ? (

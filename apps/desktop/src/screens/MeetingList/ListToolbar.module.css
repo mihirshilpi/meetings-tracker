@@ -12,3 +12,7 @@
 .fieldWrap { flex: 1; min-width: 0; -webkit-app-region: no-drag; }
 .scope { display: flex; padding: 0 10px var(--s-2); }
 .segmented { width: 100%; }
+/* Record Now: the one coloured control in the strip, as the red button is in Voice Memos. */
+.record { flex: none; margin-left: 6px; width: 28px; height: 28px; color: var(--accent-red); -webkit-app-region: no-drag; }
+.record:not(:disabled):hover { color: var(--accent-red); }
+.record:disabled { color: var(--label-tertiary); }

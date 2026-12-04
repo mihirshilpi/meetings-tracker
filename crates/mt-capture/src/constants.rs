@@ -144,3 +144,11 @@ pub const LEVELS_BARS: usize = 24;
 pub const CAPTURE_EVENT_CHANNEL_CAPACITY: usize = 1_024;
 /// Mic chunk channel between the mic source and the session (6.4 s of 100 ms chunks).
 pub const MIC_CHANNEL_CAPACITY: usize = 64;
+
+// echo stage (docs/ECHO-CANCELLATION.md)
+/// Echo stage input channel (≈ 12 s of both PCM sources).
+pub const ECHO_STAGE_CHANNEL_CAPACITY: usize = 256;
+/// The echo stage wakes this often to release chunks whose reference never arrived.
+pub const ECHO_STAGE_TICK_MS: u64 = 100;
+/// The echo stage re-reads the output device this often (speakers or headphones).
+pub const ECHO_ROUTE_POLL_MS: u64 = 2_000;

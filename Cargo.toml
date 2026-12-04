@@ -13,7 +13,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.90"
+rust-version = "1.91"
 
 [workspace.dependencies]
 # shared
@@ -49,6 +49,8 @@ hound = "3.5"
 nix = { version = "0.30", features = ["signal", "process"] }
 cpal = { version = "0.18", default-features = false }
 rubato = "0.16"
+# WebRTC AEC3 in pure Rust (BSD-3-Clause): echo cancellation for the mic stream.
+sonora = "0.3"
 # transcription
 tokio-tungstenite = "0.30"
 # mcp

@@ -233,6 +233,50 @@ pub async fn tidy_frames(
     stats
 }
 
+/// One library-wide pass at a time (the launch backfill and the Storage pane's clean-up).
+static LIBRARY_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Writes a meeting's new frame count to `meeting.json` and refreshes its index rows from the folder.
+fn refresh_meeting(
+    paths: &mt_core::paths::AppPaths,
+    index: &parking_lot::Mutex<mt_core::index::Index>,
+    dir: &Utf8Path,
+    frames: &FrameIndex,
+) -> crate::Result<()> {
+    let id = frames.meeting_id.clone();
+    let store = mt_core::store::MeetingStore::new(paths.clone());
+    let mut loaded = store.open(&id)?;
+    let count = u32::try_from(loaded.frames.len()).unwrap_or(u32::MAX);
+    if loaded.meeting.frame_count != count {
+        loaded.meeting.frame_count = count;
+        let stats = loaded.stats();
+        store.save_meeting_json(dir, &mut loaded.meeting, &loaded.speakers, &stats)?;
+    }
+    index.lock().index_folder(dir)?;
+    Ok(())
+}
+
+/// The library-wide pass the app runs: text for every snapshot that has none, and with `drop_repeats` the
+/// clean-up. Index rows and `meeting.json` follow each meeting that changed. Waits for a pass already running.
+pub async fn library_pass(
+    paths: mt_core::paths::AppPaths,
+    index: std::sync::Arc<parking_lot::Mutex<mt_core::index::Index>>,
+    backend: std::sync::Arc<dyn FrameTextBackend>,
+    opts: PassOptions,
+    cancel: CancellationToken,
+) -> (PassStats, u32) {
+    let _one = LIBRARY_PASS.lock().await;
+    let root = paths.storage_root.clone();
+    let result = tidy_all(&root, backend.as_ref(), opts, &cancel, |dir, frames| {
+        if let Err(e) = refresh_meeting(&paths, &index, dir, frames) {
+            tracing::warn!(%dir, error = %e, "snapshot pass: index not refreshed");
+        }
+    })
+    .await;
+    tracing::info!(stats = ?result.0, meetings = result.1, ?opts, "library snapshot pass");
+    result
+}
+
 /// Meeting folders under `storage_root/meetings` that are neither being recorded nor being processed.
 pub fn idle_meeting_dirs(meetings_dir: &Utf8Path) -> Vec<Utf8PathBuf> {
     let Ok(entries) = meetings_dir.read_dir_utf8() else {

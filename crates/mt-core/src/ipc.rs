@@ -310,6 +310,19 @@ pub enum SearchScope { All, Today, Week }      // UI-SPEC: SidebarScope | "all" 
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct RenameSpeakerArgs { pub id: MeetingId, pub speaker_key: SpeakerKey, pub name: String, pub segment_id: Option<SegmentId>, #[serde(default)] pub segment_ids: Option<Vec<SegmentId>> }   // segment_ids: revision R1
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CopyTranscriptArgs { pub id: MeetingId, pub for_claude: bool }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CopyTextArgs { pub text: String }
+#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CleanSnapshotsArgs { pub dry_run: bool }
+/// What `clean_snapshots` removed (or, for a dry run, would remove) across the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotCleanup {
+    /// Meetings with at least one repeated snapshot.
+    pub meetings: u32,
+    /// Repeated snapshots.
+    pub frames: u32,
+    /// Bytes of their images and thumbnails.
+    pub bytes: u64,
+    /// Snapshots whose text could not be read, so they were left alone.
+    pub unread: u32,
+}
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SaveFrameArgs { pub id: MeetingId, pub index: u32 }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct RequestPermissionArgs { pub kind: PermissionKind }   // only Microphone accepted
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct OpenPrivacyPaneArgs { pub kind: PermissionKind }

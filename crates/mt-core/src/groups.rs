@@ -471,7 +471,7 @@ pub fn starter_groups() -> Vec<(&'static str, &'static str, GroupRules)> {
     vec![
         (
             "1:1s",
-            "person.2",
+            "person.fill",
             any(vec![
                 title("1:1"),
                 title("1-1"),
@@ -484,7 +484,7 @@ pub fn starter_groups() -> Vec<(&'static str, &'static str, GroupRules)> {
         ),
         (
             "Standups",
-            "arrow.triangle.2.circlepath",
+            "clock",
             any(vec![
                 title("standup"),
                 title("stand-up"),
@@ -494,12 +494,12 @@ pub fn starter_groups() -> Vec<(&'static str, &'static str, GroupRules)> {
         ),
         (
             "Client calls",
-            "briefcase",
+            "star.fill",
             any(vec![title("client"), title("customer")]),
         ),
         (
             "Interviews",
-            "person.crop.rectangle",
+            "person",
             any(vec![title("interview")]),
         ),
     ]

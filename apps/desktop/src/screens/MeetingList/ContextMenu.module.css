@@ -22,3 +22,6 @@
 .active { background: var(--accent); color: var(--accent-text); }
 .disabled { color: var(--label-tertiary); }
 .separator { height: 0.5px; margin: 5px var(--s-2); background: var(--separator); }
+.menu { max-width: 280px; }
+.header { padding: 3px var(--s-2) 2px var(--s-3); font: var(--type-caption-strong); color: var(--label-tertiary); }
+.check { display: inline-flex; flex: none; width: 14px; margin-left: -4px; margin-right: 2px; align-items: center; justify-content: center; }

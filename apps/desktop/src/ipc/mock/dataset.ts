@@ -194,6 +194,7 @@ export function generateDataset(options: DatasetOptions = {}): MockMeeting[] {
       recovered: i === 5,
       unreadable: false,
       processing: null,
+      group_id: null,
       speakers,
       folder_path: `~/Library/Application Support/MeetingsTracker/meetings/${started.toISOString().replace(/:/g, "-").slice(0, 19)}Z-${id.slice(-4)}`,
       has_audio: i % 4 === 0,

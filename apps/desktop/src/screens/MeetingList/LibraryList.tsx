@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { forwardRef, useContext, useLayoutEffect, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { MeetingSummary, SidebarScope } from "../../ipc";
 import { variants } from "../../motion";
+import { useAppStore } from "../../state";
 import { EmptyState } from "./EmptyState";
 import { RowMotionContext } from "./rowMotion";
 import { ListSectionHeader } from "./ListSectionHeader";
@@ -51,7 +52,8 @@ export const LibraryList = forwardRef<HTMLDivElement, LibraryListProps>(function
   }, [ref, getSavedScroll]);
 
   const empty = loaded && sections.length === 0;
-  const emptyText = scope === "today" ? "Nothing today" : scope === "week" ? "Nothing this week" : null;
+  const inGroup = useAppStore((s) => s.groupId !== null);
+  const emptyText = inGroup ? "No meetings in this group yet" : scope === "today" ? "Nothing today" : scope === "week" ? "Nothing this week" : null;
 
   return (
     <div

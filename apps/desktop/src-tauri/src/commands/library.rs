@@ -42,11 +42,16 @@ fn ensure_not_processing(state: &AppState, id: &MeetingId) -> crate::Result<()> 
 pub async fn list_meetings(
     state: State<'_, AppState>,
     scope: SidebarScope,
+    group_id: Option<String>,
 ) -> CmdResult<MeetingList> {
     let index = state.index.clone();
     blocking(move || {
         let idx = index.lock();
-        let rows = idx.list_meetings_in(scope, chrono::Utc::now(), &chrono::Local)?;
+        let mut rows = idx.list_meetings_in(scope, chrono::Utc::now(), &chrono::Local)?;
+        // Groups revision: the sidebar's group rows list one group's meetings (`count`/`bytes` stay library-wide).
+        if let Some(g) = group_id {
+            rows.retain(|r| r.group_id.as_deref() == Some(g.as_str()));
+        }
         let (count, bytes) = idx.count_and_bytes()?;
         Ok(MeetingList { rows, count, bytes })
     })

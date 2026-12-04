@@ -37,10 +37,7 @@ pub fn decode_range(
     to_ms: Option<u64>,
     mut sink: impl FnMut(&[i16]) -> Result<()>,
 ) -> Result<u64> {
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
-    {
+    if is_wav(path) {
         return decode_wav_range(path, from_ms, to_ms, sink);
     }
     let file = std::fs::File::open(path).map_err(|e| io_err(path, e))?;
@@ -145,6 +142,15 @@ pub fn decode_range(
         }
     }
     Ok(delivered)
+}
+
+/// A RIFF/WAVE file, by its first bytes (the name is not trusted: a meeting's audio may still be the working WAV).
+fn is_wav(path: &Utf8Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 12];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| &head[..4] == b"RIFF" && &head[8..] == b"WAVE")
 }
 
 fn decode_wav_range(

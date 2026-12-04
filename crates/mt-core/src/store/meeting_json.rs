@@ -203,8 +203,9 @@ impl MeetingJson {
     pub fn add_roster_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) -> bool {
         let mut changed = false;
         for name in names {
-            let name = name.trim();
-            if name.is_empty() {
+            let name = super::speakers::clean_person_name(name);
+            let name = name.as_str();
+            if super::speakers::is_non_person_name(name) {
                 continue;
             }
             let norm = super::speakers::normalise_name(name);

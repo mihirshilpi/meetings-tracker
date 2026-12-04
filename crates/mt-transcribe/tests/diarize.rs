@@ -137,7 +137,7 @@ async fn run_parses_stdout_reports_progress_and_passes_argv() {
     assert!(argv.contains("--segmentation.pyannote-model="));
     assert!(argv.contains("--embedding.model="));
     assert!(argv.contains("--clustering.num-clusters=-1"));
-    assert!(argv.contains("--clustering.cluster-threshold=0.55"));
+    assert!(argv.contains("--clustering.cluster-threshold=0.8"));
     assert!(argv.contains("--min-duration-on=0.2"));
     assert!(argv.contains("--min-duration-off=0.5"));
     assert!(argv.trim_end().ends_with(wav.as_str()));

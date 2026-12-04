@@ -96,6 +96,34 @@ fn speaking_class_resolves_the_name_in_a_real_teams_tree() {
     assert_eq!(v["unnamed_markers"], 0);
 }
 
+/// With the other person's camera on, their tile reads "Name, video is on, Has control of …, Context menu is
+/// available". Until 2026-12-04 that whole label was rejected as chrome (it contains "video" and is over 80
+/// characters), the search went on to the stage landmark and the speaker became "Shared content view": 596 lines
+/// in one real meeting. The fixture is the tree saved during a real call on 2026-12-03 (names replaced).
+#[test]
+fn a_tile_with_the_camera_on_names_the_person_not_the_stage() {
+    let Some(bin) = helper("macos-meeting-observer") else {
+        return;
+    };
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ax-dump-teams-26-camera-on.ndjson");
+    let out = Command::new(bin)
+        .arg("--replay-ax")
+        .arg(fixture)
+        .output()
+        .expect("run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON line");
+    assert_eq!(v["speakers"], serde_json::json!(["Jon Doe"]));
+    assert_eq!(v["self_speaking"], false);
+    assert_eq!(v["markers"], 1);
+    assert_eq!(v["unnamed_markers"], 0);
+}
+
 /// The speaker rules, run by the real helper on a recorded tree. Teams marks the talking participant's tile with
 /// a CSS class (exposed as `AXDOMClassList`), not with label text, which is why the label-only rules found nobody
 /// in any real meeting. The fixture is synthetic (see its header line) until a real dump replaces it.

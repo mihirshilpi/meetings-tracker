@@ -53,6 +53,9 @@ struct Adapter {
     var rosterMarkers = ["Attendees", "In this meeting"]
     // "Myself video, <name>, …" is the real label of the own tile (Teams 26289); "(You)" was a guess, kept.
     var selfMarkers = ["Myself video", "(You)"]
+    // Labels that sit above the tiles and are not people. Teams wraps the stage in a landmark labelled "Shared
+    // content view" whether or not anyone shares; the search for a speaker's name stops there.
+    var nonPersonLabels = ["Shared content view", "Shared content", "Meeting stage", "Meeting content"]
     // Teams (web client inside the desktop app) draws the ring around whoever is talking by adding this CSS
     // class to an element of that participant's tile. Chromium exposes class lists as AXDOMClassList.
     var speakingClasses = ["vdi-frame-occlusion"]
@@ -81,6 +84,7 @@ struct Adapter {
             "gallery_markers": galleryMarkers,
             "roster_markers": rosterMarkers,
             "self_markers": selfMarkers,
+            "non_person_labels": nonPersonLabels,
             "speaking_classes": speakingClasses,
             "dump_on_first_speaker": dumpOnFirstSpeaker,
             "control_labels": ["leave": leaveLabels, "mute": muteLabels],
@@ -145,6 +149,7 @@ struct Adapter {
         try strings("gallery_markers", &adapter.galleryMarkers)
         try strings("roster_markers", &adapter.rosterMarkers)
         try strings("self_markers", &adapter.selfMarkers)
+        try strings("non_person_labels", &adapter.nonPersonLabels)
         try strings("speaking_classes", &adapter.speakingClasses)
         if let raw = root["dump_on_first_speaker"] {
             guard let value = raw as? Bool else { throw LoadError.badField("dump_on_first_speaker") }
@@ -855,6 +860,12 @@ final class LabelParser {
         adapter.selfMarkers.contains { !$0.isEmpty && label.contains($0) }
     }
 
+    /// A label of the meeting window that stands where a name is looked for but is not a participant.
+    func isNonPerson(_ label: String) -> Bool {
+        let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return adapter.nonPersonLabels.contains { $0.lowercased() == lower }
+    }
+
     /// Labels that are UI chrome, never a person.
     func isChrome(_ label: String) -> Bool {
         let lower = label.lowercased()
@@ -914,15 +925,20 @@ func solveSpeakers(records: [TreeRecord], parser: LabelParser) -> SolvedSpeakers
         guard let dot = path.lastIndex(of: ".") else { return nil }
         return String(path[..<dot])
     }
-    enum Candidate { case person(String), me, none }
+    enum Candidate { case person(String), me, none, stage }
     func candidate(_ text: String?) -> Candidate {
         guard let text else { return .none }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed.contains(" | ") { return .none }   // window titles
         if parser.isSelf(trimmed) { return .me }
-        if parser.isChrome(trimmed) { return .none }
+        if parser.isNonPerson(trimmed) { return .stage }
+        // Judge the name, not the whole label. A tile reads "Name, video is on, Has control of …, Context menu
+        // is available": with the camera on that contains the gallery word "video" and runs past 80 characters,
+        // so the whole label used to be thrown out as chrome and the search went on up to the stage landmark,
+        // whose label then became the speaker ("Shared content view", real meetings 2026-11-19 to 2026-12-04).
         let head = trimmed.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
         let name = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        if parser.isNonPerson(name) { return .stage }
         // A person, not a sentence or a control: letters present, short, at most five words.
         guard name.count >= 2, name.count <= 60, name.split(separator: " ").count <= 5,
               name.rangeOfCharacter(from: .letters) != nil
@@ -941,8 +957,11 @@ func solveSpeakers(records: [TreeRecord], parser: LabelParser) -> SolvedSpeakers
         while let path = cursor, chain.count < 10, let index = byPath[path] {
             let node = records[index]
             if node.role == "AXWebArea" || node.role == "AXWindow" { break }
+            let here = candidate(node.label)
+            // The stage landmark encloses every tile: nothing above it names the speaker.
+            if case .stage = here { break }
             chain.append(path)
-            if case .none = found { found = candidate(node.label) }
+            if case .none = found { found = here }
             cursor = parent(path)
         }
         // (2) text inside the nearest enclosing ancestors (the tile), smallest enclosure first
@@ -951,6 +970,7 @@ func solveSpeakers(records: [TreeRecord], parser: LabelParser) -> SolvedSpeakers
                 let prefix = ancestor + "."
                 for node in records where node.path.hasPrefix(prefix) && node.role == "AXStaticText" {
                     found = candidate(node.value ?? node.label)
+                    if case .stage = found { found = .none }
                     if case .none = found { continue }
                     break
                 }
@@ -963,7 +983,7 @@ func solveSpeakers(records: [TreeRecord], parser: LabelParser) -> SolvedSpeakers
             if seen.insert(name.lowercased()).inserted { solved.names.append(name) }
         case .me:
             solved.selfSpeaking = true
-        case .none:
+        case .none, .stage:
             solved.unnamedMarkers += 1
         }
     }

@@ -31,6 +31,7 @@ import type {
 } from "../types";
 import { EventBus } from "./bus";
 import { bytesOf, generateDataset, summaryOf, type MockMeeting } from "./dataset";
+import { createExtras, NOT_HANDLED } from "./extras";
 import { LiveSimulator } from "./live";
 import { problemCatalog } from "./problems";
 import { Rng } from "./random";
@@ -62,6 +63,8 @@ export interface MockControls {
   recoverMeeting(): void;
   /** The in-memory dataset, for inspection. */
   meetings(): MockMeeting[];
+  /** What the global mark shortcut does: marks the current moment of the live recording. */
+  markNow(): void;
 }
 
 declare global {
@@ -190,6 +193,13 @@ export function createMockBackend(): Backend {
   });
 
   const findMeeting = (id: string): MockMeeting | undefined => meetings.find((m) => m.detail.id === id);
+
+  const extras = createExtras({
+    bus,
+    meetings: () => meetings,
+    livePosition: () => (live ? { id: live.meetingId, offsetMs: Date.now() - live.startedAt.getTime() } : null),
+    reject: (code, message) => new IpcRejection(code, message),
+  });
 
   const streams = (): Streams => ({
     mic: permissions.microphone && !problems.get("mic_revoked"),
@@ -641,6 +651,8 @@ export function createMockBackend(): Backend {
         return undefined;
       }
     }
+    const extra = extras.dispatch(command, args);
+    if (extra !== NOT_HANDLED) return extra;
     throw new IpcRejection("unknown", `Unknown command ${String(command)}`);
   }
 
@@ -748,6 +760,9 @@ export function createMockBackend(): Backend {
       if (!m) return;
       m.detail.recovered = true;
       bus.emit("meeting://recovered", summaryOf(m.detail));
+    },
+    markNow() {
+      if (live) void dispatch("add_mark", { id: live.meetingId });
     },
     meetings: () => meetings,
   };

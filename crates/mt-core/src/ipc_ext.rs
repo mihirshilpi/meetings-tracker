@@ -73,7 +73,8 @@ pub struct VocabularyApplied {
 pub struct PersonDetail {
     #[serde(flatten)]
     pub summary: PersonSummary,
-    pub meetings: Vec<PersonMeeting>,
+    /// Every meeting the person spoke in, newest first. (`meetings` is the count, from the summary.)
+    pub history: Vec<PersonMeeting>,
 }
 
 /// Result of "export all past meetings".

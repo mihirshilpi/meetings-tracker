@@ -398,7 +398,10 @@ fn person_detail(state: &AppState, id: &str) -> crate::Result<PersonDetail> {
         .find(|p| p.person.id == id)
         .ok_or_else(|| mt_core::Error::InvalidId(id.to_owned()))?;
     let meetings = mt_core::people::person_meetings(&idx, &summary.person)?;
-    Ok(PersonDetail { summary, meetings })
+    Ok(PersonDetail {
+        summary,
+        history: meetings,
+    })
 }
 
 #[tauri::command]

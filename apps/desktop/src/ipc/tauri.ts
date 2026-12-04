@@ -11,7 +11,7 @@ import type {
 } from "./types";
 
 /** Commands whose Rust handler takes the whole object as one `patch: serde_json::Value` parameter. */
-const patchCommands: ReadonlySet<CommandName> = new Set<CommandName>(["set_settings", "set_ui_state"]);
+const patchCommands: ReadonlySet<CommandName> = new Set<CommandName>(["set_settings", "set_ui_state", "set_automation"]);
 
 const camel = (key: string): string => key.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 

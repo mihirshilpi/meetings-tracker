@@ -1419,3 +1419,16 @@ async fn a_call_end_stops_the_recording_at_once() {
     let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
     assert!(m.ended_at.is_some());
 }
+
+#[tokio::test]
+async fn prewarm_fills_the_engine_slot_a_recording_then_uses() {
+    let h = harness();
+    let deps = h.ctrl.deps().expect("deps");
+    assert!(deps.engine_slot.read().is_none());
+    h.ctrl.prewarm_engine().await.expect("prewarm");
+    let warmed = deps.engine_slot.read().clone().expect("slot filled");
+    // A second call (or a recording) keeps the same engine instead of building another server.
+    h.ctrl.prewarm_engine().await.expect("prewarm again");
+    let again = deps.engine_slot.read().clone().expect("slot still filled");
+    assert!(Arc::ptr_eq(&warmed, &again));
+}

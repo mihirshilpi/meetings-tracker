@@ -135,16 +135,47 @@ pub async fn search(
     query: String,
     scope: SearchScope,
     limit: Option<u32>,
+    filters: Option<SearchFilters>,
+    semantic: Option<bool>,
 ) -> CmdResult<SearchResult> {
     let index = state.index.clone();
+    let models_dir = state.paths.read().models_dir.clone();
     blocking(move || {
-        Ok(index.lock().search_in(
-            &query,
-            sidebar_scope(scope),
-            limit.unwrap_or(0),
-            chrono::Utc::now(),
-            &chrono::Local,
-        )?)
+        // Loading the model can take a moment the first time; do it before taking the index lock.
+        let embedder = semantic
+            .unwrap_or(true)
+            .then(|| crate::search::embedder(&models_dir))
+            .flatten();
+        let req = mt_core::index::advanced::SearchRequest {
+            query: &query,
+            scope: Some(sidebar_scope(scope)),
+            filters: filters.unwrap_or_default(),
+            limit: limit.unwrap_or(0),
+            order: mt_core::index::advanced::SearchOrder::Relevance,
+            embedder: embedder.as_deref(),
+        };
+        Ok(index
+            .lock()
+            .search_query(&req, chrono::Utc::now(), &chrono::Local)?)
+    })
+    .await
+    .map_err(Into::into)
+}
+
+/// Values for search filter autocomplete, and whether search by meaning is ready.
+#[tauri::command]
+pub async fn search_facets(state: State<'_, AppState>) -> CmdResult<SearchFacets> {
+    let index = state.index.clone();
+    let models_dir = state.paths.read().models_dir.clone();
+    blocking(move || {
+        let embedder = crate::search::embedder(&models_dir);
+        let idx = index.lock();
+        let mut facets = idx.search_facets()?;
+        if let Some(e) = &embedder {
+            facets.semantic_ready = true;
+            facets.semantic_pending = idx.embed_pending_count(e.id())?;
+        }
+        Ok(facets)
     })
     .await
     .map_err(Into::into)

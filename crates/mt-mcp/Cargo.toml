@@ -10,7 +10,7 @@ name = "meetings-mcp"
 path = "src/main.rs"
 
 [dependencies]
-mt-core.workspace = true
+mt-core = { workspace = true, features = ["semantic"] }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

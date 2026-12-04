@@ -447,6 +447,7 @@ impl OfflineTask {
             words,
             engine: self.engine_name.to_owned(),
             truncated: false,
+            asr_text: None,
         };
         self.next_seq = self.next_seq.saturating_add(1);
         self.count = self.count.saturating_add(1);

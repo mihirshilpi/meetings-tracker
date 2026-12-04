@@ -139,6 +139,7 @@ impl StreamHandle for FakeStream {
             words: vec![],
             engine: "fake".into(),
             truncated: false,
+            asr_text: None,
         };
         self.seq += 1;
         if let Some(tx) = &self.tx {

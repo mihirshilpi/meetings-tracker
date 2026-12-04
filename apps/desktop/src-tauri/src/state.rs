@@ -522,16 +522,6 @@ mod desktop {
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());
             let recording = Arc::new(RecordingController::new(events.clone()));
-            processing.configure(ProcessingDeps {
-                paths: paths.clone(),
-                settings: settings.clone(),
-                index: index.clone(),
-                problems: problems.clone(),
-                events: events.clone(),
-                hooks: hooks.clone(),
-                diarizer: diarizer.clone(),
-                on_stage: Some(recording.stage_callback()),
-            });
             let engine_factory: crate::recording::EngineFactory = {
                 let sherpa = sherpa.clone();
                 let models = models.clone();
@@ -563,6 +553,33 @@ mod desktop {
                     }
                 })
             };
+            processing.configure(ProcessingDeps {
+                paths: paths.clone(),
+                settings: settings.clone(),
+                index: index.clone(),
+                problems: problems.clone(),
+                events: events.clone(),
+                hooks: hooks.clone(),
+                diarizer: diarizer.clone(),
+                on_stage: Some(recording.stage_callback()),
+                encoder: mt_core::audio_codec::SystemEncoder::detect().map(|e| {
+                    tracing::info!(encoder = e.name(), "kept audio encoder");
+                    Arc::new(e) as Arc<dyn mt_core::kept_audio::AudioEncoder>
+                }),
+                engine: Some({
+                    let slot = engine.clone();
+                    let factory = engine_factory.clone();
+                    let settings = settings.clone();
+                    Arc::new(move || {
+                        if let Some(e) = slot.read().clone() {
+                            return Some(e);
+                        }
+                        let built = factory(&settings.read())?;
+                        *slot.write() = Some(built.clone());
+                        Some(built)
+                    })
+                }),
+            });
             recording.configure(
                 ControllerConfig::default(),
                 ControllerDeps {

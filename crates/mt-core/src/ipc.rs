@@ -21,7 +21,7 @@ pub enum PermissionKind { Microphone, Screen, Accessibility }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ProcessingStage { Finalising, Diarizing, Indexing }
+pub enum ProcessingStage { Transcribing, Finalising, Diarizing, Indexing }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -181,7 +181,7 @@ impl AudioBlock {
 
 /// Turns a 16 kHz mono WAV into the kept format. The app's implementation runs the macOS encoder; tests use a
 /// stand-in.
-pub trait AudioEncoder {
+pub trait AudioEncoder: Send + Sync {
     /// Writes `dst` from `wav`. `dst` does not exist yet; a failed run may leave a partial file behind.
     fn encode(&self, wav: &Utf8Path, dst: &Utf8Path) -> std::io::Result<()>;
 
@@ -459,6 +459,24 @@ pub fn compress_meeting(
     Ok(failures)
 }
 
+/// Makes sure the working WAV of `stream` exists, decoding the kept file when it does not. Returns `false` when
+/// the meeting has no audio for that stream.
+pub fn ensure_working_wav(meeting_dir: &Utf8Path, stream: AudioStream) -> Result<bool> {
+    let audio = meeting_dir.join(AUDIO_DIR);
+    let wav = audio.join(stream.wav_name());
+    if crate::audio::wav_duration_ms(&wav).is_some_and(|ms| ms > 0) {
+        return Ok(true);
+    }
+    let m4a = audio.join(stream.m4a_name());
+    if !m4a.is_file() {
+        return Ok(false);
+    }
+    let tmp = audio.join(format!("{TMP_FILE_PREFIX}{}", stream.wav_name()));
+    crate::audio_codec::decode_to_wav(&m4a, &tmp)?;
+    std::fs::rename(&tmp, &wav).map_err(|e| io_err(&wav, e))?;
+    Ok(true)
+}
+
 /// What one run of the retention sweep did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SweepReport {
@@ -632,7 +650,7 @@ pub fn restore_latest_backup(meeting_dir: &Utf8Path, now: DateTime<Utc>) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use crate::audio::WavWriter16k;
@@ -644,12 +662,12 @@ mod tests {
         fail: bool,
         skew_ms: i64,
         unreadable: bool,
-        runs: Cell<u32>,
+        runs: AtomicU32,
     }
 
     impl AudioEncoder for FakeEncoder {
         fn encode(&self, wav: &Utf8Path, dst: &Utf8Path) -> std::io::Result<()> {
-            self.runs.set(self.runs.get() + 1);
+            self.runs.fetch_add(1, Ordering::Relaxed);
             if self.fail {
                 std::fs::write(dst, b"partial")?;
                 return Err(std::io::Error::other("boom"));
@@ -811,7 +829,7 @@ mod tests {
             matches!(out, CompressOutcome::AlreadyCompressed(_)),
             "{out:?}"
         );
-        assert_eq!(enc.runs.get(), 0);
+        assert_eq!(enc.runs.load(Ordering::Relaxed), 0);
         assert_eq!(names(&dir), [SYSTEM_M4A]);
     }
 

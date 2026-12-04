@@ -15,6 +15,7 @@ use futures::future::BoxFuture;
 use mt_core::ids::MeetingId;
 use mt_core::index::Index;
 use mt_core::ipc::{self, ProblemCode, ProcessingStage};
+use mt_core::kept_audio::{AudioEncoder, AudioStream};
 use mt_core::paths::AppPaths;
 use mt_core::problem::ProblemSet;
 use mt_core::settings::Settings;
@@ -24,6 +25,7 @@ use mt_core::store::meeting_json::DiarizationStatus;
 use mt_core::store::transcript::{rewrite_transcript, sort_lines};
 use mt_core::store::{LoadedMeeting, MeetingStore};
 use mt_transcribe::diarize::{DiarizeOutcome, Diarizer};
+use mt_transcribe::engine::Engine;
 use mt_transcribe::merge::{
     MergeOptions, attribute_to_sole_named_speaker, cap_speaker_clusters, merge_clusters,
     mic_echo_lines, prune_unused_speakers, reconcile_ax_names,
@@ -121,7 +123,14 @@ pub struct ProcessingDeps {
     pub diarizer: Arc<dyn DiarizeBackend>,
     /// Stage changes (the controller mirrors them into `ControllerState::Processing`).
     pub on_stage: Option<StageCallback>,
+    /// Compresses kept audio when processing ends; `None` leaves it as WAV.
+    pub encoder: Option<Arc<dyn AudioEncoder>>,
+    /// The transcription engine for "Transcribe Again"; `None` when re-transcription is not wired.
+    pub engine: Option<EngineProvider>,
 }
+
+/// Hands out the transcription engine (`None`: model not installed).
+pub type EngineProvider = Arc<dyn Fn() -> Option<Arc<dyn Engine>> + Send + Sync>;
 
 pub struct ProcessingRunner {
     inner: Arc<RunnerInner>,
@@ -363,6 +372,7 @@ impl RunnerInner {
             match stage_decision(attempt) {
                 StageDecision::Skip => ctx.skip(stage, attempt)?,
                 StageDecision::Run => match stage {
+                    ProcessingStage::Transcribing => ctx.transcribe().await?,
                     ProcessingStage::Finalising => ctx.finalise()?,
                     ProcessingStage::Diarizing => ctx.diarize().await?,
                     ProcessingStage::Indexing => {
@@ -547,7 +557,7 @@ impl<'a> StageCtx<'a> {
         loaded.meeting.frame_count = u32::try_from(loaded.frames.len()).unwrap_or(u32::MAX);
         self.save(&mut loaded)?;
         self.store.render_markdown(&loaded)?;
-        if !self.deps.settings.read().keep_audio {
+        if !self.keeps_audio(&loaded) {
             remove_file_logged(&loaded.dir.join(AUDIO_DIR).join("mic.wav"));
         }
         let mut index = self.deps.index.lock();
@@ -561,6 +571,10 @@ impl<'a> StageCtx<'a> {
     async fn diarize(&self) -> crate::Result<()> {
         let mut loaded = self.open()?;
         let wav = loaded.dir.join(AUDIO_DIR).join("system.wav");
+        // A re-run on an older meeting starts from the kept file.
+        if let Err(e) = mt_core::kept_audio::ensure_working_wav(&loaded.dir, AudioStream::System) {
+            tracing::warn!(meeting_id = %self.id, error = %e, "kept system audio could not be decoded");
+        }
         let enabled = self.force || self.deps.settings.read().diarize;
         let wav_ms = mt_core::audio::wav_duration_ms(&wav).unwrap_or(0);
         let skip_reason = if !enabled {
@@ -686,6 +700,120 @@ impl<'a> StageCtx<'a> {
         Ok(())
     }
 
+    /// Whether this meeting's audio outlives processing: the retention setting says so, or the meeting already
+    /// has kept audio (a re-run must not delete what the user kept).
+    fn keeps_audio(&self, loaded: &LoadedMeeting) -> bool {
+        let block = loaded.meeting.audio.as_ref();
+        self.deps.settings.read().audio_retention.keeps_audio()
+            || block.is_some_and(|a| a.pinned || !a.files.is_empty())
+    }
+
+    /// End of processing: compress the WAVs to the kept format, or delete them when audio is not kept.
+    fn keep_or_remove_audio(&self, loaded: &mut LoadedMeeting) -> crate::Result<()> {
+        if !self.keeps_audio(loaded) {
+            for f in ["system.wav", "mic.wav"] {
+                remove_file_logged(&loaded.dir.join(AUDIO_DIR).join(f));
+            }
+            return Ok(());
+        }
+        let Some(encoder) = &self.deps.encoder else {
+            tracing::info!(meeting_id = %self.id, "no audio encoder; audio stays as WAV");
+            return Ok(());
+        };
+        let failures = mt_core::kept_audio::compress_meeting(
+            &loaded.dir,
+            &mut loaded.meeting,
+            encoder.as_ref(),
+        )?;
+        for f in &failures {
+            tracing::warn!(meeting_id = %self.id, failure = %f, "audio left as WAV");
+        }
+        loaded.meeting.notes.retain(|n| !n.starts_with("audio:"));
+        if !failures.is_empty() {
+            loaded.meeting.notes.push(format!(
+                "audio: not compressed, kept as WAV ({})",
+                failures.join("; ")
+            ));
+        }
+        self.save(loaded)
+    }
+
+    /// "Transcribe Again": runs the kept audio of both sides through the engine and replaces the transcript.
+    /// Names from the call and renames are carried over; speaker detection (the next stages) labels the rest.
+    async fn transcribe(&self) -> crate::Result<()> {
+        let mut loaded = self.open()?;
+        let engine = self
+            .deps
+            .engine
+            .as_ref()
+            .and_then(|provide| provide())
+            .ok_or_else(|| crate::Error::Internal("the speech model is not installed".into()))?;
+        let mut sources = Vec::new();
+        for (stream, source) in [
+            (AudioStream::System, ipc::Source::System),
+            (AudioStream::Mic, ipc::Source::Mic),
+        ] {
+            if mt_core::kept_audio::ensure_working_wav(&loaded.dir, stream)? {
+                sources.push((source, loaded.dir.join(AUDIO_DIR).join(stream.wav_name())));
+            }
+        }
+        if sources.is_empty() {
+            return Err(crate::Error::Internal(
+                "this meeting has no audio to transcribe".into(),
+            ));
+        }
+        let mut lines = Vec::new();
+        let n = sources.len() as f32;
+        for (i, (source, wav)) in sources.iter().enumerate() {
+            let events = self.deps.events.clone();
+            let id = self.id.clone();
+            let last = Mutex::new(None::<std::time::Instant>);
+            let progress = move |p: f32| {
+                let mut last = last.lock();
+                if last.is_some_and(|t| t.elapsed() < PROGRESS_MIN_INTERVAL) {
+                    return;
+                }
+                *last = Some(std::time::Instant::now());
+                events::emit_meeting_processing(
+                    events.as_ref(),
+                    &ipc::MeetingProcessingEvent {
+                        meeting_id: id.clone(),
+                        stage: ProcessingStage::Transcribing,
+                        progress: Some(((i as f32 + p) / n).clamp(0.0, 1.0)),
+                    },
+                );
+            };
+            let mut got = super::retranscribe::transcribe_wav(
+                engine.as_ref(),
+                *source,
+                wav,
+                &self.cancel,
+                &progress,
+            )
+            .await?;
+            lines.append(&mut got);
+        }
+        if lines.is_empty() && !loaded.lines.is_empty() {
+            return Err(crate::Error::Internal(
+                "the new pass produced no text; the transcript was left as it was".into(),
+            ));
+        }
+        sort_lines(&mut lines);
+        super::retranscribe::carry_over_labels(&loaded.lines, &mut lines, &mut loaded.speakers);
+        rewrite_transcript(&loaded.dir, &lines)?;
+        loaded.lines = lines;
+        // The side files belong to the old wording; finalising writes them again from the new lines.
+        for f in [MIC_ECHO_JSONL, AFTER_CALL_JSONL] {
+            remove_file_logged(&loaded.dir.join(f));
+        }
+        loaded.meeting.notes.retain(|n| !n.starts_with("mic echo:"));
+        loaded.meeting.notes.push(format!(
+            "transcribed again {}",
+            Utc::now().format("%Y-%m-%d %H:%M UTC")
+        ));
+        self.save(&mut loaded)
+    }
+
     fn diarization_failed(&self, mut loaded: LoadedMeeting, why: &str) -> crate::Result<()> {
         loaded.meeting.diarization.status = DiarizationStatus::Failed;
         loaded
@@ -707,13 +835,9 @@ impl<'a> StageCtx<'a> {
 
     /// transcript.md, index rows, audio cleanup, journal removal, `meeting://ready`.
     fn index(&self, disk_full: bool) -> crate::Result<()> {
-        let loaded = self.open()?;
+        let mut loaded = self.open()?;
         self.store.render_markdown(&loaded)?;
-        if !self.deps.settings.read().keep_audio {
-            for f in ["system.wav", "mic.wav"] {
-                remove_file_logged(&loaded.dir.join(AUDIO_DIR).join(f));
-            }
-        }
+        self.keep_or_remove_audio(&mut loaded)?;
         ProcessingJournal::remove(&loaded.dir)?;
         {
             let mut index = self.deps.index.lock();
@@ -759,6 +883,7 @@ pub fn stage_decision(attempt: u32) -> StageDecision {
 
 pub fn next_stage(stage: ProcessingStage) -> Option<ProcessingStage> {
     match stage {
+        ProcessingStage::Transcribing => Some(ProcessingStage::Finalising),
         ProcessingStage::Finalising => Some(ProcessingStage::Diarizing),
         ProcessingStage::Diarizing => Some(ProcessingStage::Indexing),
         ProcessingStage::Indexing => None,

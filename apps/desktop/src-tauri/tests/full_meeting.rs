@@ -259,6 +259,8 @@ fn world_with(root: &camino::Utf8Path, sidecars: &SidecarPaths, opts: WorldOpts)
             sidecars.clone(),
         ))),
         on_stage: Some(ctrl.stage_callback()),
+        encoder: None,
+        engine: None,
     });
     let server = Arc::new(SherpaServer::new(SherpaServerConfig {
         kind: ServerKind::Online,

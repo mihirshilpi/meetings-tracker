@@ -66,11 +66,15 @@ pub fn decode_range(
         .make(&params, &DecoderOptions::default())
         .map_err(|e| codec_err(path, e))?;
 
-    // Positions below are in source frames.
-    let from_frame = from_ms * src_rate / 1000;
-    let to_frame = to_ms.map(|t| t * src_rate / 1000);
+    // Positions below are in source frames. An AAC encoder puts "priming" frames in front of the audio (2112 from
+    // afconvert, 1024 from ffmpeg) and says so in the file's edit list; players skip them, and so does this, or
+    // every offset would be late by that much.
+    let priming = priming_frames(path, src_rate);
+    let from_frame = from_ms * src_rate / 1000 + priming;
+    let to_frame = to_ms.map(|t| t * src_rate / 1000 + priming);
     if from_ms > 0 {
-        let time = Time::new(from_ms / 1000, (from_ms % 1000) as f64 / 1000.0);
+        let seek_ms = from_frame * 1000 / src_rate;
+        let time = Time::new(seek_ms / 1000, (seek_ms % 1000) as f64 / 1000.0);
         // A failed seek (short file) falls through to reading from wherever the reader is.
         let _ = format.seek(
             SeekMode::Accurate,
@@ -247,6 +251,102 @@ impl LinearResampler {
         self.pos -= n;
         self.last = input.last().copied();
     }
+}
+
+/// Frames (at `src_rate`) the file's edit list says to skip before the audio starts; 0 when it has none or cannot
+/// be read. Reads `moov › trak › edts › elst` and the track's `mdhd` timescale of an MP4/M4A file.
+fn priming_frames(path: &Utf8Path, src_rate: u64) -> u64 {
+    fn read_moov(path: &Utf8Path) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path).ok()?;
+        let len = f.metadata().ok()?.len();
+        let mut pos = 0u64;
+        while pos + 8 <= len {
+            f.seek(SeekFrom::Start(pos)).ok()?;
+            let mut head = [0u8; 16];
+            f.read_exact(&mut head[..8]).ok()?;
+            let mut size = u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]]));
+            let mut header = 8u64;
+            if size == 1 {
+                f.read_exact(&mut head[8..16]).ok()?;
+                size = u64::from_be_bytes(head[8..16].try_into().ok()?);
+                header = 16;
+            } else if size == 0 {
+                size = len - pos;
+            }
+            if size < header || pos + size > len {
+                return None;
+            }
+            if &head[4..8] == b"moov" {
+                // The index of an hours-long file is a few hundred KB; anything huge is not worth trusting.
+                if size - header > 64 * 1024 * 1024 {
+                    return None;
+                }
+                let mut body = vec![0u8; (size - header) as usize];
+                f.read_exact(&mut body).ok()?;
+                return Some(body);
+            }
+            pos += size;
+        }
+        None
+    }
+    /// Body of the first box called `name` directly inside `data`.
+    fn child<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+        let mut pos = 0usize;
+        while pos + 8 <= data.len() {
+            let size = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
+            if size < 8 || pos + size > data.len() {
+                return None;
+            }
+            if &data[pos + 4..pos + 8] == name {
+                return Some(&data[pos + 8..pos + size]);
+            }
+            pos += size;
+        }
+        None
+    }
+    fn be32(d: &[u8], at: usize) -> Option<u64> {
+        Some(u64::from(u32::from_be_bytes(
+            d.get(at..at + 4)?.try_into().ok()?,
+        )))
+    }
+    let find = || -> Option<u64> {
+        let moov = read_moov(path)?;
+        let trak = child(&moov, b"trak")?;
+        let elst = child(child(trak, b"edts")?, b"elst")?;
+        let mdhd = child(child(trak, b"mdia")?, b"mdhd")?;
+        let timescale = if *mdhd.first()? == 1 {
+            be32(mdhd, 20)?
+        } else {
+            be32(mdhd, 12)?
+        };
+        let version = *elst.first()?;
+        let count = be32(elst, 4)? as usize;
+        let entry = if version == 1 { 20 } else { 12 };
+        for i in 0..count.min(8) {
+            let at = 8 + i * entry;
+            // An entry with media time -1 is an empty edit (a gap), not the start of the audio.
+            let media_time = if version == 1 {
+                i64::from_be_bytes(elst.get(at + 8..at + 16)?.try_into().ok()?)
+            } else {
+                i64::from(i32::from_be_bytes(
+                    elst.get(at + 4..at + 8)?.try_into().ok()?,
+                ))
+            };
+            if media_time >= 0 {
+                if timescale == 0 {
+                    return None;
+                }
+                return Some(media_time as u64 * src_rate / timescale);
+            }
+        }
+        None
+    };
+    if is_wav(path) {
+        return 0;
+    }
+    // More than a second of priming is not an encoder delay; leave such a file alone.
+    find().filter(|f| *f <= src_rate).unwrap_or(0)
 }
 
 /// Every sample of `[from_ms, to_ms)` as mono 16 kHz.
@@ -488,7 +588,7 @@ mod tests {
             .expect("tone found")
             * 10;
         assert!(
-            (1900..=2100).contains(&onset),
+            (1970..=2030).contains(&onset),
             "tone starts at {onset} ms, expected 2000"
         );
 

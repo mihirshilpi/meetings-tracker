@@ -1640,7 +1640,7 @@ async fn processing_compresses_audio_and_reruns_start_from_the_kept_files() {
         "pinned audio is not swept"
     );
     h.keep.set_pinned(&h.id, false).expect("unpin");
-    assert_eq!(h.keep.sweep().purged, [h.id.clone()]);
+    assert_eq!(h.keep.sweep().purged, std::slice::from_ref(&h.id));
     assert!(audio_names(&dir).is_empty());
     assert!(dir.join("transcript.jsonl").is_file());
     assert!(matches!(

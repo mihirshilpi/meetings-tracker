@@ -1,6 +1,7 @@
 //! Command registration (BACKEND-SPEC 1.5.2: every invoke of UI-SPEC 10.2 / 10.3). Errors serialise as
 //! `{code, message}` (`mt_core::ipc::InvokeError`).
 
+pub mod groups;
 pub mod library;
 pub mod mcp;
 pub mod misc;
@@ -80,5 +81,13 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         misc::open_onboarding,
         misc::close_onboarding,
         mcp::reinstall_mcp,
+        groups::list_groups,
+        groups::create_group,
+        groups::update_group,
+        groups::delete_group,
+        groups::reorder_groups,
+        groups::set_meeting_group,
+        groups::apply_group_rules,
+        groups::add_starter_groups,
     ]
 }

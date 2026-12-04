@@ -7,6 +7,7 @@ pub mod consts;
 pub mod deeplink;
 pub mod detection;
 pub mod events;
+pub mod groups;
 pub mod hooks;
 pub mod hud;
 pub mod logging;

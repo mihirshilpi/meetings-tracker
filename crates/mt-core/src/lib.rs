@@ -14,6 +14,7 @@ pub mod index;
 pub mod ipc;
 pub mod logging;
 pub mod paths;
+pub mod people;
 pub mod problem;
 pub mod settings;
 pub mod store;

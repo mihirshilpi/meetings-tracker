@@ -988,6 +988,12 @@ mod desktop {
         if let Err(e) = crate::shortcuts::register(app, &settings.record_shortcut) {
             tracing::warn!(error = %e, "record shortcut unavailable");
         }
+        let mark_shortcut = state.extras.automation().mark_shortcut;
+        if mark_shortcut == settings.record_shortcut {
+            tracing::warn!("mark shortcut equals the record shortcut; not registered");
+        } else if let Err(e) = crate::shortcuts::register_mark(app, &mark_shortcut) {
+            tracing::warn!(error = %e, "mark shortcut unavailable");
+        }
         sync_autostart(app, settings.launch_at_login);
         if let Some(main) = app.get_webview_window(crate::windows::MAIN) {
             crate::windows::install_close_to_hide(&main);

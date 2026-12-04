@@ -29,6 +29,59 @@ fn on_record(app: &AppHandle, _s: &Shortcut, ev: ShortcutEvent) {
     });
 }
 
+fn on_mark(app: &AppHandle, _s: &Shortcut, ev: ShortcutEvent) {
+    if ev.state() != ShortcutState::Pressed {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        match crate::commands::extras::mark_now(&app, &state).await {
+            Ok(Some(_)) => {}
+            Ok(None) => tracing::debug!("mark shortcut: nothing is being recorded"),
+            Err(e) => tracing::warn!(error = %e, "mark shortcut failed"),
+        }
+    });
+}
+
+/// Registers the mark shortcut. Failure (taken by another app) is logged and returned.
+pub fn register_mark(app: &AppHandle, shortcut: &str) -> crate::Result<()> {
+    app.global_shortcut()
+        .on_shortcut(shortcut, on_mark)
+        .map_err(|e| {
+            tracing::warn!(shortcut, error = %e, "mark shortcut not registered");
+            plugin_err(e)
+        })
+}
+
+/// Moves the mark shortcut from `old` to `new`; on failure the old binding is restored.
+pub fn rebind_mark(app: &AppHandle, old: &str, new: &str) -> crate::Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    let gs = app.global_shortcut();
+    if gs.is_registered(old)
+        && let Err(e) = gs.unregister(old)
+    {
+        tracing::debug!(shortcut = old, error = %e, "unregister failed");
+    }
+    match gs.on_shortcut(new, on_mark) {
+        Ok(()) => {
+            tracing::info!(old, new, "mark shortcut rebound");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(shortcut = new, error = %e, "new mark shortcut rejected; restoring the old one");
+            if let Err(e2) = gs.on_shortcut(old, on_mark) {
+                tracing::warn!(shortcut = old, error = %e2, "old mark shortcut could not be restored");
+            }
+            Err(plugin_err(e))
+        }
+    }
+}
+
 fn on_focus_search(app: &AppHandle, _s: &Shortcut, ev: ShortcutEvent) {
     if ev.state() != ShortcutState::Pressed {
         return;

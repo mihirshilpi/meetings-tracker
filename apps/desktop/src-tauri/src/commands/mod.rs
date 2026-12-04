@@ -1,6 +1,7 @@
 //! Command registration (BACKEND-SPEC 1.5.2: every invoke of UI-SPEC 10.2 / 10.3). Errors serialise as
 //! `{code, message}` (`mt_core::ipc::InvokeError`).
 
+pub mod extras;
 pub mod library;
 pub mod mcp;
 pub mod misc;
@@ -80,5 +81,29 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         misc::open_onboarding,
         misc::close_onboarding,
         mcp::reinstall_mcp,
+        extras::edit_segment_text,
+        extras::revert_segment_text,
+        extras::delete_segments,
+        extras::list_marks,
+        extras::add_mark,
+        extras::set_mark_note,
+        extras::delete_mark,
+        extras::get_vocabulary,
+        extras::set_vocabulary,
+        extras::dismiss_vocabulary_suggestion,
+        extras::apply_vocabulary_to_past,
+        extras::list_people,
+        extras::get_person,
+        extras::get_person_lines,
+        extras::add_person,
+        extras::update_person,
+        extras::merge_people,
+        extras::remove_person,
+        extras::get_automation,
+        extras::set_automation,
+        extras::choose_export_folder,
+        extras::export_now,
+        extras::export_all,
+        extras::test_meeting_hook,
     ]
 }

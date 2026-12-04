@@ -555,7 +555,7 @@ export function MeetingDetail() {
                 onOpenLightbox={(i) => setLightbox(i)}
                 onSkim={(i) => setSkimMs(i === null ? null : (frames[i] as Frame).offset_ms)}
               />
-              {frames.length > 0 ? <FrameCaption frame={activeFrameObj} playheadMs={playheadMs} skimFrame={skimFrame} snapshotsPaused={snapshotsPaused} /> : null}
+              {frames.length > 0 ? <FrameCaption frame={activeFrameObj} playheadMs={playheadMs} skimFrame={skimFrame} snapshotsPaused={snapshotsPaused} live={isLive} firstFrame={frames[0] ?? null} /> : null}
               <Scrubber
                 durationMs={durationMs}
                 playheadMs={playheadMs}

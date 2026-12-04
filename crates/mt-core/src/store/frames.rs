@@ -4,7 +4,9 @@ use camino::Utf8Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::atomic::{atomic_write, atomic_write_json, io_err, read_json_opt};
+use super::atomic::{
+    Durability, atomic_write_json, atomic_write_json_with, atomic_write_with, io_err, read_json_opt,
+};
 use super::layout::{FRAMES_DIR, FRAMES_JSON, THUMB_H, THUMB_JPEG_QUALITY, THUMB_W, THUMBS_DIR};
 use crate::Result;
 use crate::ids::MeetingId;
@@ -108,6 +110,15 @@ impl FrameIndex {
         atomic_write_json(&dir.join(FRAMES_JSON), self)
     }
 
+    /// [`FrameIndex::save`] for the save after every kept frame of a live recording: atomic, at
+    /// [`Durability::Barrier`]. The full sync of `meeting.json` when the recording stops makes the last one durable
+    /// too (a full sync empties the drive's whole cache).
+    pub fn save_live(&self, meeting_dir: &Utf8Path) -> Result<()> {
+        let dir = meeting_dir.join(FRAMES_DIR);
+        std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        atomic_write_json_with(&dir.join(FRAMES_JSON), self, Durability::Barrier)
+    }
+
     /// Insert or replace by offset_ms, keep sorted. Returns the index of the entry.
     pub fn upsert(&mut self, entry: FrameEntry) -> usize {
         match self
@@ -199,7 +210,8 @@ pub fn process_new_frame(meeting_dir: &Utf8Path, jpg_abs: &Utf8Path) -> Result<(
         .map_err(|e| image_err(jpg_abs, e))?;
     let thumbs_dir = meeting_dir.join(FRAMES_DIR).join(THUMBS_DIR);
     std::fs::create_dir_all(&thumbs_dir).map_err(|e| io_err(&thumbs_dir, e))?;
-    atomic_write(&thumbs_dir.join(basename), &jpeg)?;
+    // A thumbnail can be rebuilt from its frame, and frames.json (written after it) orders behind it.
+    atomic_write_with(&thumbs_dir.join(basename), &jpeg, Durability::Barrier)?;
 
     let hasher = image_hasher::HasherConfig::new()
         .hash_size(8, 8)

@@ -1800,7 +1800,7 @@ impl RecordingController {
             j.app = i.app;
             j.call_id = i.call_id;
         }
-        if let Err(e) = j.write(dir) {
+        if let Err(e) = j.write_heartbeat(dir) {
             tracing::warn!(error = %e, "journal heartbeat failed");
         }
     }

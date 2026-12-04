@@ -33,6 +33,9 @@ image_hasher.workspace = true
 hound.workspace = true
 tempfile = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true   # F_BARRIERFSYNC (store::atomic::sync_file)
+
 [dev-dependencies]
 tempfile.workspace = true
 pretty_assertions = "1"

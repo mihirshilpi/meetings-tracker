@@ -36,6 +36,7 @@ bytes = "1"
 bytemuck = "1"
 tempfile = "3"
 fs2 = "0.4"
+libc = "0.2"
 regex = "1"
 base64 = "0.22"
 # `chrono04` is required so `DateTime<Utc>` fields in ipc.rs derive `JsonSchema` (Appendix A listed plain "1").

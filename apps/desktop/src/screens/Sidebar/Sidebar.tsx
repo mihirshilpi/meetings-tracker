@@ -16,6 +16,8 @@ import { libraryRows } from "./scopes";
 
 export function Sidebar() {
   const scope = useAppStore((s) => s.scope);
+  const view = useAppStore((s) => s.view);
+  const library = view === "library";
   const windowKey = useAppStore((s) => s.windowKey);
   const actions = useAppActions();
   const listRef = useRef<HTMLDivElement>(null);
@@ -24,6 +26,21 @@ export function Sidebar() {
     (e: KeyboardEvent<HTMLDivElement>) => {
       const index = libraryRows.findIndex((r) => r.scope === scope);
       let next: SidebarScope | null = null;
+      // People is the row after the last scope.
+      if (!library) {
+        if (e.key === "ArrowUp") next = libraryRows[libraryRows.length - 1]?.scope ?? null;
+        else if (e.key === "Home") next = libraryRows[0]?.scope ?? null;
+        if (next) {
+          e.preventDefault();
+          actions.setScope(next);
+        }
+        return;
+      }
+      if ((e.key === "ArrowDown" && index === libraryRows.length - 1) || e.key === "End") {
+        e.preventDefault();
+        actions.setView("people");
+        return;
+      }
       if (e.key === "ArrowDown") next = libraryRows[Math.min(libraryRows.length - 1, index + 1)]?.scope ?? null;
       else if (e.key === "ArrowUp") next = libraryRows[Math.max(0, index - 1)]?.scope ?? null;
       else if (e.key === "Home") next = libraryRows[0]?.scope ?? null;
@@ -32,7 +49,7 @@ export function Sidebar() {
       e.preventDefault();
       actions.setScope(next);
     },
-    [scope, actions],
+    [scope, actions, library],
   );
 
   return (
@@ -47,7 +64,7 @@ export function Sidebar() {
           ref={listRef}
           role="listbox"
           aria-labelledby="mt-sidebar-library"
-          aria-activedescendant={`mt-scope-${scope}`}
+          aria-activedescendant={library ? `mt-scope-${scope}` : "mt-view-people"}
           tabIndex={0}
           className={styles.list}
           onKeyDown={onKeyDown}
@@ -59,11 +76,12 @@ export function Sidebar() {
               icon={row.icon}
               tint={row.tint}
               label={row.label}
-              selected={row.scope === scope}
+              selected={library && row.scope === scope}
               windowKey={windowKey}
               onSelect={() => actions.setScope(row.scope)}
             />
           ))}
+          <SidebarRow id="mt-view-people" icon="person.2" tint="purple" label="People" selected={!library} windowKey={windowKey} onSelect={() => actions.setView("people")} />
         </div>
       </div>
 

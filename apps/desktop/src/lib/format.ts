@@ -87,6 +87,14 @@ export function relativeDay(iso: string, now: Date = new Date()): string {
   return label === "Today" ? formatTime(iso) : label === "Last week" ? dateFmt.format(new Date(iso)) : label;
 }
 
+/** When someone was last seen, for "last …": "today", "yesterday", a weekday, or a date. */
+export function lastSeenDay(iso: string, now: Date = new Date()): string {
+  const label = sectionLabelFor(iso, now);
+  if (label === "Today") return "today";
+  if (label === "Yesterday") return "yesterday";
+  return label === "Last week" || /\d{4}$/.test(label) ? dateFmt.format(new Date(iso)) : label;
+}
+
 /** "Priya, Daniel, Me" truncated to `max` names with "+N"; "Me" stays last. */
 export function participantsLine(participants: string[], max = 3): string {
   const others = participants.filter((p) => p !== "Me");

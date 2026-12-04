@@ -351,6 +351,12 @@ const MAP = {
   UiOpenMeetingEvent: EVENT("ui://open_meeting"),
   HudShowEvent: EVENT("hud://show"),
   TestDoneEvent: EVENT("test://done"),
+  TermSource: 'Term["source"]',
+  ExportFormat: 'Automation["auto_export_format"]',
+  TranscriptEditedEvent: EVENT("meeting://transcript_edited"),
+  MarksChangedEvent: EVENT("meeting://marks_changed"),
+  MarkAddedEvent: EVENT("meeting://mark_added"),
+  AutomationProblemEvent: EVENT("automation://problem"),
   // On-disk formats (BACKEND-SPEC 5.1–5.3): Rust-only.
   MeetingJson: null,
   TranscriptLine: null,

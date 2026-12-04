@@ -4,6 +4,8 @@
 //! BACKEND-SPEC section 1.1; `ipc` is frozen (Appendix B). Everything else is WP1's to implement.
 
 pub mod audio;
+pub mod autoexport;
+pub mod automation;
 pub mod consts;
 pub mod error;
 pub mod export;
@@ -12,13 +14,16 @@ pub mod index;
 // ipc.rs is frozen verbatim from BACKEND-SPEC Appendix B; rustfmt must not reflow it.
 #[rustfmt::skip]
 pub mod ipc;
+pub mod ipc_ext;
 pub mod logging;
 pub mod paths;
+pub mod people;
 pub mod problem;
 pub mod settings;
 pub mod store;
 pub mod time;
 pub mod ui_state;
+pub mod vocabulary;
 
 /// Deterministic fixture storage root (feature `test-util`; always compiled for this crate's own tests).
 #[cfg(any(test, feature = "test-util"))]

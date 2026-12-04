@@ -13,11 +13,13 @@ import styles from "./SettingsWindow.module.css";
 import { paneFromLocation, panelId, tabId, type SettingsPane } from "./panes";
 import { AboutPane } from "./panes/AboutPane";
 import { ConnectPane } from "./panes/ConnectPane";
+import { ExportPane } from "./panes/ExportPane";
 import { GeneralPane } from "./panes/GeneralPane";
 import { PermissionsPane } from "./panes/PermissionsPane";
 import { RecordingPane } from "./panes/RecordingPane";
 import { StoragePane } from "./panes/StoragePane";
 import { TranscriptionPane } from "./panes/TranscriptionPane";
+import { VocabularyPane } from "./panes/VocabularyPane";
 
 function PaneBody({ pane, onPane }: { pane: SettingsPane; onPane: (p: SettingsPane) => void }) {
   switch (pane) {
@@ -27,6 +29,10 @@ function PaneBody({ pane, onPane }: { pane: SettingsPane; onPane: (p: SettingsPa
       return <RecordingPane />;
     case "transcription":
       return <TranscriptionPane />;
+    case "vocabulary":
+      return <VocabularyPane />;
+    case "export":
+      return <ExportPane />;
     case "storage":
       return <StoragePane />;
     case "permissions":

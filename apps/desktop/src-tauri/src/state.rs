@@ -70,6 +70,8 @@ pub struct AppState {
     /// The app is quitting (the exit handler must not ask twice).
     pub quitting: AtomicBool,
     recent_cache: Mutex<Option<(Instant, Vec<RecentMeeting>)>>,
+    /// Vocabulary, people, marks, auto-export and the meeting-ended hook.
+    pub extras: Arc<crate::extras::Extras>,
 }
 
 /// `(id, title, when)` of a tray "recent meetings" row.
@@ -522,7 +524,9 @@ mod desktop {
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());
             let recording = Arc::new(RecordingController::new(events.clone()));
+            let extras = crate::extras::Extras::new(paths.clone(), index.clone(), events.clone());
             processing.configure(ProcessingDeps {
+                extras: Some(extras.clone()),
                 paths: paths.clone(),
                 settings: settings.clone(),
                 index: index.clone(),
@@ -621,6 +625,7 @@ mod desktop {
 
             let args: Vec<String> = std::env::args().collect();
             Ok(Self {
+                extras,
                 paths,
                 settings,
                 ui_state: Arc::new(RwLock::new(ui_state)),
@@ -982,6 +987,12 @@ mod desktop {
         }
         if let Err(e) = crate::shortcuts::register(app, &settings.record_shortcut) {
             tracing::warn!(error = %e, "record shortcut unavailable");
+        }
+        let mark_shortcut = state.extras.automation().mark_shortcut;
+        if mark_shortcut == settings.record_shortcut {
+            tracing::warn!("mark shortcut equals the record shortcut; not registered");
+        } else if let Err(e) = crate::shortcuts::register_mark(app, &mark_shortcut) {
+            tracing::warn!(error = %e, "mark shortcut unavailable");
         }
         sync_autostart(app, settings.launch_at_login);
         if let Some(main) = app.get_webview_window(crate::windows::MAIN) {

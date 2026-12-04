@@ -1,11 +1,11 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { IconButton, Material } from "../../components/primitives";
 import { Icon } from "../../icons";
-import { assetUrl, type Frame, type MeetingDetail, type Speaker } from "../../ipc";
+import { assetUrl, type Frame, type Mark, type MeetingDetail, type Segment, type Speaker } from "../../ipc";
 import { formatOffset, speakerLabel } from "../../lib/format";
 import { fade, fadeSlow, spring, useMotionTransition, useReducedMotion, variants } from "../../motion";
-import { estimateRowHeight, firstRowAtOrAfter, groupLine, matchRanges, type SegmentGroup, type TranscriptRow } from "./model";
+import { estimateRowHeight, firstRowAtOrAfter, groupEdited, groupLine, groupOriginalText, matchRanges, type SegmentGroup, type TranscriptRow } from "./model";
 import { useVirtualRows } from "./useVirtualRows";
 import styles from "./Transcript.module.css";
 
@@ -44,6 +44,24 @@ export interface TranscriptProps {
   /** Lines for ⌘C, from the given groups (in transcript order). */
   onCopyLines: (groups: SegmentGroup[]) => void;
   emptyMessage: { title: string; sub: string | null } | null;
+  /** Lines can be edited (false while the meeting is live or still processing). */
+  editable: boolean;
+  /** The group whose text is being edited, by group id. */
+  editingId: string | null;
+  onBeginEdit: (group: SegmentGroup) => void;
+  /** Only the lines whose text changed. An empty list means nothing changed. */
+  onCommitEdit: (group: SegmentGroup, changes: LineChange[]) => void;
+  onCancelEdit: () => void;
+  /** The ⋯ button of a group. */
+  onGroupMenu: (group: SegmentGroup, anchorEl: HTMLElement) => void;
+  onMarkClick: (mark: Mark) => void;
+  onMarkNote: (mark: Mark, note: string | null) => void;
+  onMarkDelete: (mark: Mark) => void;
+}
+
+export interface LineChange {
+  segmentId: string;
+  text: string;
 }
 
 const TOP_PAD = 8;
@@ -66,6 +84,123 @@ function highlight(text: string, terms: string[]): ReactNode {
   }
   if (i < text.length) out.push(text.slice(i));
   return out;
+}
+
+function AutoTextArea({ value, onChange, label, autoFocus }: { value: string; onChange: (v: string) => void; label: string; autoFocus: boolean }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  useEffect(() => {
+    if (!autoFocus) return;
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [autoFocus]);
+  return <textarea ref={ref} className={styles.editField} value={value} rows={1} aria-label={label} spellCheck onChange={(e) => onChange(e.target.value.replace(/\n/g, " "))} />;
+}
+
+/**
+ * Inline editor for one speaker group: one field per recognised line, so each
+ * line keeps its own timing. Return saves, Esc cancels, clicking away saves.
+ */
+function GroupEditor({ segments, onCommit, onCancel }: { segments: Segment[]; onCommit: (changes: LineChange[]) => void; onCancel: () => void }) {
+  const [drafts, setDrafts] = useState<string[]>(() => segments.map((seg) => seg.text));
+  const done = useRef(false);
+  const commit = () => {
+    if (done.current) return;
+    done.current = true;
+    const changes: LineChange[] = [];
+    segments.forEach((seg, i) => {
+      const text = (drafts[i] ?? seg.text).replace(/\s+/g, " ").trim();
+      if (text && text !== seg.text) changes.push({ segmentId: seg.id, text });
+    });
+    onCommit(changes);
+  };
+  const cancel = () => {
+    if (done.current) return;
+    done.current = true;
+    onCancel();
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      commit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+  };
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    commit();
+  };
+  return (
+    <div className={styles.editor} onKeyDown={onKeyDown} onBlur={onBlur} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+      {segments.map((seg, i) => (
+        <AutoTextArea
+          key={seg.id}
+          value={drafts[i] ?? ""}
+          autoFocus={i === 0}
+          label={segments.length === 1 ? "Line text" : `Line ${i + 1} of ${segments.length}`}
+          onChange={(v) => setDrafts((prev) => prev.map((d, j) => (j === i ? v : d)))}
+        />
+      ))}
+      <span className={styles.editHint}>Return to save · Esc to cancel</span>
+    </div>
+  );
+}
+
+/** A marked moment: flag, time, and a note that is edited in place. */
+function MarkRow({ mark, onClick, onNote, onDelete }: { mark: Mark; onClick: () => void; onNote: (note: string | null) => void; onDelete: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = () => {
+    if (draft === null) return;
+    const next = draft.trim();
+    setDraft(null);
+    if (next !== (mark.note ?? "")) onNote(next ? next : null);
+  };
+  return (
+    <div className={styles.markBox}>
+      <button type="button" className={styles.markTime} onClick={onClick} aria-label={`Marked at ${formatOffset(mark.offset_ms)}. Go there`} title={`Go to ${formatOffset(mark.offset_ms)}`}>
+        <Icon name="flag.fill" size={12} />
+        <span>{formatOffset(mark.offset_ms)}</span>
+      </button>
+      {draft === null ? (
+        <button type="button" className={[styles.markNote, mark.note ? "" : styles.markNoteEmpty].join(" ")} onClick={() => setDraft(mark.note ?? "")} title="Edit note">
+          {mark.note ?? "Add a note"}
+        </button>
+      ) : (
+        <input
+          className={styles.markInput}
+          value={draft}
+          autoFocus
+          maxLength={280}
+          aria-label="Note for this mark"
+          placeholder="Note"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setDraft(null);
+            }
+          }}
+        />
+      )}
+      <IconButton icon="xmark" label="Remove mark" small iconSize={12} className={styles.markDelete} onClick={onDelete} />
+    </div>
+  );
 }
 
 /** Speaker name in the speaker colour; crossfades in place when the name changes (UI-SPEC §5). */
@@ -124,6 +259,15 @@ export function Transcript({
   onCopyGroup,
   onCopyLines,
   emptyMessage,
+  editable,
+  editingId,
+  onBeginEdit,
+  onCommitEdit,
+  onCancelEdit,
+  onGroupMenu,
+  onMarkClick,
+  onMarkNote,
+  onMarkDelete,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
@@ -334,6 +478,14 @@ export function Transcript({
         </div>
       );
     }
+    if (row.kind === "mark") {
+      const { mark } = row;
+      return (
+        <div key={row.key} className={[styles.row, styles.markRow].join(" ")} style={{ top }} ref={virtual.measure(i)}>
+          <MarkRow mark={mark} onClick={() => onMarkClick(mark)} onNote={(note) => onMarkNote(mark, note)} onDelete={() => onMarkDelete(mark)} />
+        </div>
+      );
+    }
     if (row.kind === "partial") {
       const { partial, continues } = row;
       const sp = speakerFor({ speakerKey: partial.speaker_key } as SegmentGroup);
@@ -367,13 +519,20 @@ export function Transcript({
     const current = group.id === currentGroupId;
     const isSelected = selected.has(group.id);
     const flashing = flash && flash.id === group.id;
+    const editing = editable && editingId === group.id;
+    const edited = groupEdited(group);
     return (
       <div key={row.key} className={[styles.row, styles.groupRow].join(" ")} style={{ top }} ref={virtual.measure(i)} data-group-id={group.id}>
         <div
           key={flashing ? `flash-${flash.nonce}` : "still"}
-          className={[styles.groupBox, isSelected ? styles.selected : "", flashing ? styles.flash : ""].join(" ")}
+          className={[styles.groupBox, isSelected ? styles.selected : "", flashing ? styles.flash : "", editing ? styles.editing : ""].join(" ")}
           aria-current={current ? "true" : undefined}
-          onClick={(e) => onGroupClick(group, e)}
+          onClick={(e) => (editing ? undefined : onGroupClick(group, e))}
+          onDoubleClick={(e) => {
+            if (!editable || editing || (e.target as HTMLElement).closest("button")) return;
+            window.getSelection()?.removeAllRanges();
+            onBeginEdit(group);
+          }}
         >
           {current ? <motion.div className={styles.bar} layoutId={reduced ? undefined : "current-bar"} transition={barTransition} aria-hidden /> : null}
           <button
@@ -386,10 +545,24 @@ export function Transcript({
             {formatOffset(group.offsetMs)}
           </button>
           <div className={styles.content}>
-            <SpeakerLabel speaker={sp} onClick={(el) => onSpeakerClick(sp, group, el)} />
-            <p className={[styles.body, "mt-selectable"].join(" ")}>{highlight(group.text, terms)}</p>
+            <span className={styles.nameLine}>
+              <SpeakerLabel speaker={sp} onClick={(el) => onSpeakerClick(sp, group, el)} />
+              {edited && !editing ? (
+                <span className={styles.edited} title={`Edited. Originally: ${groupOriginalText(group)}`} aria-label="Edited">
+                  <Icon name="pencil" size={12} />
+                </span>
+              ) : null}
+            </span>
+            {editing ? (
+              <GroupEditor segments={group.segments} onCommit={(changes) => onCommitEdit(group, changes)} onCancel={onCancelEdit} />
+            ) : (
+              <p className={[styles.body, "mt-selectable"].join(" ")}>{highlight(group.text, terms)}</p>
+            )}
           </div>
-          <IconButton icon="doc.on.doc" label="Copy" small iconSize={12} className={styles.copy} onClick={() => onCopyGroup(group)} />
+          <span className={styles.actions}>
+            <IconButton icon="doc.on.doc" label="Copy" small iconSize={12} onClick={() => onCopyGroup(group)} />
+            <IconButton icon="ellipsis" label="More" small iconSize={12} onClick={(e) => onGroupMenu(group, e.currentTarget)} />
+          </span>
         </div>
       </div>
     );

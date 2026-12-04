@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, HairlineDivider, Material, PopoverSurface, ProgressBar } from "../../components/primitives";
 import { Icon } from "../../icons";
 import * as ipc from "../../ipc";
-import type { ExportKind, Frame, OpenMeetingEvent, Problem, Speaker } from "../../ipc";
+import type { ExportKind, Frame, Mark, OpenMeetingEvent, Problem, Speaker } from "../../ipc";
 import { formatDuration, formatTimer } from "../../lib/format";
 import { openSettingsWindow } from "../../lib/window";
 import { allowPermission } from "../../lib/permissions";
@@ -24,6 +24,7 @@ import {
   activeFrameIndex,
   buildRows,
   deepLink,
+  groupEdited,
   groupLine,
   groupSegments,
   hitsForMeeting,
@@ -35,13 +36,15 @@ import {
 } from "./model";
 import { Scrubber } from "./Scrubber";
 import { SpeakerRenamePopover } from "./SpeakerRenamePopover";
-import { LatestButton, Transcript, type SeekRequest } from "./Transcript";
+import { MenuPopover, type MenuItem } from "./MenuPopover";
+import { LatestButton, Transcript, type LineChange, type SeekRequest } from "./Transcript";
 import styles from "./MeetingDetail.module.css";
 
 const noSegments: ipc.Segment[] = [];
 const noFrames: Frame[] = [];
 const noNew: number[] = [];
 const noTerms: string[] = [];
+const noMarks: Mark[] = [];
 
 type SeekSource = "click" | "drag" | "scroll" | "restore";
 type SeekOptions = { behavior?: ScrollBehavior; flash?: boolean; source?: SeekSource; toEnd?: boolean };
@@ -53,7 +56,7 @@ function isEditable(target: EventTarget | null): boolean {
   return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
 }
 
-const settingsPanes: readonly string[] = ["general", "recording", "transcription", "storage", "permissions", "connect", "about"] satisfies ipc.SettingsPaneId[];
+const settingsPanes: readonly string[] = ["general", "recording", "transcription", "vocabulary", "export", "storage", "permissions", "connect", "about"] satisfies ipc.SettingsPaneId[];
 const isSettingsPaneId = (v: string | undefined): v is ipc.SettingsPaneId => v !== undefined && settingsPanes.includes(v);
 
 function runProblemAction(problem: Problem, meetingId: string | null, rerun: (id: string) => void): void {
@@ -102,20 +105,24 @@ export function MeetingDetail() {
   const partial = data?.partial ?? null;
   const newFrames = data?.newFrames ?? noNew;
   const generation = data?.generation ?? 0;
+  const revision = data?.revision ?? 0;
+  const shape = data?.shape ?? 0;
+  const marks = data?.marks ?? noMarks;
   const loaded = data?.loaded ?? false;
 
   /* ───────── Derived model ───────── */
 
   // Groups are memoised on the segment count: a live relabel changes speaker keys in place and never regroups (§4).
   const segmentCount = segments.length;
-  const groups = useMemo(() => groupSegments(segments), [id, generation, segmentCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => groupSegments(segments), [id, generation, segmentCount, revision]); // eslint-disable-line react-hooks/exhaustive-deps
   const speakerKeyById = useMemo(() => {
     const m = new Map<string, string>();
     for (const s of segments) m.set(s.id, s.speaker_key);
     return m;
   }, [segments]);
   const speakerKeyOf = useCallback((g: SegmentGroup) => speakerKeyById.get(g.id) ?? g.speakerKey, [speakerKeyById]);
-  const rows = useMemo(() => buildRows(groups, frames, partial), [groups, frames, partial]);
+  const rows = useMemo(() => buildRows(groups, frames, partial, marks), [groups, frames, partial, marks]);
+  const markOffsets = useMemo(() => marks.map((m) => m.offset_ms), [marks]);
   const activeFrame = useMemo(() => activeFrameIndex(frames, playheadMs), [frames, playheadMs]);
   const elapsed = useElapsedMs(isLive ? recording.startedAt : null);
   const lastEnd = groups.length ? (groups[groups.length - 1] as SegmentGroup).endMs : 0;
@@ -230,6 +237,9 @@ export function MeetingDetail() {
   const [preview, setPreview] = useState<{ frame: Frame; anchor: HTMLElement } | null>(null);
   const [lightbox, setLightbox] = useState<number | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<string | null>(null);
+  const [lineMenu, setLineMenu] = useState<{ group: SegmentGroup; anchor: HTMLElement } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ groups: SegmentGroup[]; anchor: HTMLElement } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   // The first meeting shown appears without a fade; later selections crossfade.
   const [firstShownId, setFirstShownId] = useState<string | null>(id);
@@ -244,6 +254,9 @@ export function MeetingDetail() {
     setPreview(null);
     setLightbox(null);
     setEditingTitle(false);
+    setEditingGroup(null);
+    setLineMenu(null);
+    setConfirmDelete(null);
     setSkimMs(null);
   }
 
@@ -279,6 +292,51 @@ export function MeetingDetail() {
       appActions.announce(picked.length === 1 ? "Line copied" : `${picked.length} lines copied`);
     },
     [detail, appActions],
+  );
+
+  /* ───────── Editing lines and marks ───────── */
+
+  const commitEdit = useCallback(
+    (_group: SegmentGroup, changes: LineChange[]) => {
+      setEditingGroup(null);
+      if (!id || changes.length === 0) return;
+      void Promise.all(changes.map((c) => ipc.editSegmentText(id, c.segmentId, c.text)))
+        .then(() => appActions.announce(changes.length === 1 ? "Line updated" : `${changes.length} lines updated`))
+        .catch(() => appActions.announce("Couldn't save the change"));
+    },
+    [id, appActions],
+  );
+
+  const revertGroup = useCallback(
+    (group: SegmentGroup) => {
+      if (!id) return;
+      const edited = group.segments.filter((seg) => seg.asr_text !== undefined);
+      void Promise.all(edited.map((seg) => ipc.revertSegmentText(id, seg.id)))
+        .then(() => appActions.announce("Original wording restored"))
+        .catch(() => appActions.announce("Couldn't restore the original wording"));
+    },
+    [id, appActions],
+  );
+
+  const deleteGroups = useCallback(
+    (picked: SegmentGroup[]) => {
+      if (!id || picked.length === 0) return;
+      const ids = picked.flatMap((g) => g.segments.map((seg) => seg.id));
+      setSelected(new Set());
+      void ipc
+        .deleteSegments(id, ids)
+        .then(() => appActions.announce(picked.length === 1 ? "Line deleted" : `${picked.length} lines deleted`))
+        .catch(() => appActions.announce("Couldn't delete"));
+    },
+    [id, appActions],
+  );
+
+  const addMarkAt = useCallback(
+    (ms?: number) => {
+      if (!id) return;
+      void ipc.addMark(id, ms).catch(() => appActions.announce("Couldn't add the mark"));
+    },
+    [id, appActions],
   );
 
   const stepFrame = useCallback(
@@ -334,6 +392,7 @@ export function MeetingDetail() {
 
   const unnamedOnly = Boolean(detail && detail.speakers.filter((s) => s.key !== "mic").length > 0 && detail.speakers.filter((s) => s.key !== "mic").every((s) => !s.name));
   const processing = Boolean(detail?.processing) || (recording.phase === "processing" && recording.meetingId === id);
+  const editable = loaded && !isLive && !processing;
   const banner = useMemo<BannerSpec | null>(() => {
     if (recording.newCall) {
       return {
@@ -435,7 +494,17 @@ export function MeetingDetail() {
         }
         return;
       }
-      if (e.key === "[" || e.key === "]") {
+      if (e.key === "Enter" && editable && selected.size === 1 && !lineMenu && !confirmDelete) {
+        const only = groups.find((g) => selected.has(g.id));
+        if (only) {
+          e.preventDefault();
+          setEditingGroup(only.id);
+        }
+      } else if ((e.key === "m" || e.key === "M") && !e.shiftKey && loaded && !processing) {
+        // M: mark this moment (the live position while recording, otherwise the playhead).
+        e.preventDefault();
+        addMarkAt(isLive ? undefined : playheadMs);
+      } else if (e.key === "[" || e.key === "]") {
         e.preventDefault();
         stepFrame(e.key === "[" ? -1 : 1);
       } else if (e.key === "Home") {
@@ -452,7 +521,7 @@ export function MeetingDetail() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [id, lightbox, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs]);
+  }, [id, lightbox, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs, editable, lineMenu, confirmDelete, loaded, processing, addMarkAt, playheadMs]);
 
   /* ───────── Render ───────── */
 
@@ -561,6 +630,7 @@ export function MeetingDetail() {
                 playheadMs={playheadMs}
                 frames={frames}
                 findHits={hits.map((h) => h.offset_ms)}
+                marks={markOffsets}
                 skimMs={skimMs}
                 animated={source === "click"}
                 onSeek={(ms, { dragging }) => {
@@ -574,7 +644,7 @@ export function MeetingDetail() {
             <HairlineDivider />
             <Transcript
               meetingId={id}
-              resetKey={`${id}:${generation}`}
+              resetKey={`${id}:${generation}:${shape}`}
               rows={rows}
               groups={groups}
               detail={detail}
@@ -608,6 +678,15 @@ export function MeetingDetail() {
               onCopyGroup={(group) => copyGroups([group])}
               onCopyLines={() => appActions.announce("Lines copied")}
               emptyMessage={emptyMessage}
+              editable={editable}
+              editingId={editingGroup}
+              onBeginEdit={(group) => setEditingGroup(group.id)}
+              onCommitEdit={commitEdit}
+              onCancelEdit={() => setEditingGroup(null)}
+              onGroupMenu={(group, anchor) => setLineMenu({ group, anchor })}
+              onMarkClick={(mark) => doSeek(mark.offset_ms, { flash: true, source: "click" })}
+              onMarkNote={(mark, note) => void ipc.setMarkNote(id, mark.id, note).catch(() => appActions.announce("Couldn't save the note"))}
+              onMarkDelete={(mark) => void ipc.deleteMark(id, mark.id).catch(() => appActions.announce("Couldn't remove the mark"))}
             />
             {isLive ? (
               <LatestButton
@@ -642,6 +721,50 @@ export function MeetingDetail() {
         />
       ) : null}
 
+      <MenuPopover
+        anchorEl={lineMenu?.anchor ?? null}
+        open={lineMenu !== null}
+        onClose={() => setLineMenu(null)}
+        label="Line"
+        items={lineMenuItems(lineMenu?.group ?? null, selected, editable, isLive)}
+        onPick={(action) => {
+          if (!lineMenu) return;
+          const { group, anchor } = lineMenu;
+          const many = selected.has(group.id) && selected.size > 1 ? groups.filter((g) => selected.has(g.id)) : [group];
+          if (action === "edit") setEditingGroup(group.id);
+          else if (action === "revert") revertGroup(group);
+          else if (action === "mark") addMarkAt(group.offsetMs);
+          else if (action === "speaker") {
+            const speaker = detail?.speakers.find((s) => s.key === speakerKeyOf(group));
+            if (speaker && speaker.key !== "mic") setRename({ speaker, group, anchor });
+          } else if (action === "delete") setConfirmDelete({ groups: many, anchor });
+        }}
+      />
+
+      <PopoverSurface anchorEl={confirmDelete?.anchor ?? null} open={confirmDelete !== null} onClose={() => setConfirmDelete(null)} width={260} placement="bottom" label="Delete lines">
+        {confirmDelete ? (
+          <div className={styles.confirm}>
+            <span className={styles.confirmTitle}>{confirmDelete.groups.length === 1 ? "Delete this line?" : `Delete ${confirmDelete.groups.length} lines?`}</span>
+            <span className={styles.confirmBody}>The words are removed from the transcript, search and exports. This can't be undone.</span>
+            <div className={styles.confirmButtons}>
+              <Button kind="standard" onClick={() => setConfirmDelete(null)}>
+                Cancel
+              </Button>
+              <Button
+                kind="destructive"
+                onClick={() => {
+                  const picked = confirmDelete.groups;
+                  setConfirmDelete(null);
+                  deleteGroups(picked);
+                }}
+              >
+                Delete
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </PopoverSurface>
+
       <PopoverSurface anchorEl={preview?.anchor ?? null} open={preview !== null} onClose={() => setPreview(null)} width={240} placement="top" fadeOnly passive bare label="Snapshot preview">
         {preview ? <img className="mt-frame-preview" src={ipc.assetUrl(preview.frame.thumb_path)} alt={preview.frame.window_title ?? ""} width={240} height={150} style={{ display: "block", width: 240, height: 150, objectFit: "cover", borderRadius: "var(--r-group)" }} /> : null}
       </PopoverSurface>
@@ -663,6 +786,20 @@ export function MeetingDetail() {
       />
     </div>
   );
+}
+
+/** The ⋯ menu of a transcript group. */
+function lineMenuItems(group: SegmentGroup | null, selected: ReadonlySet<string>, editable: boolean, live: boolean): MenuItem[] {
+  if (!group) return [];
+  const many = selected.has(group.id) && selected.size > 1;
+  const reason = live ? " (after the recording)" : "";
+  return [
+    { id: "edit", label: `Edit Text${editable ? "" : reason}`, shortcut: "↩", disabled: !editable },
+    { id: "revert", label: "Restore Original Wording", disabled: !editable || !groupEdited(group) },
+    { id: "speaker", label: "Change Speaker…", disabled: group.speakerKey === "mic" },
+    { id: "mark", label: "Mark This Moment", separatorBefore: true },
+    { id: "delete", label: many ? `Delete ${selected.size} Lines…` : "Delete Line…", destructive: true, disabled: !editable, separatorBefore: true },
+  ];
 }
 
 /** "● Recording · 12:41 · Show" (UI-SPEC §2.2): shown bottom-centre while a recording runs and another meeting is selected. */

@@ -20,6 +20,8 @@ export const panes: readonly PaneDef[] = [
   { id: "general", label: "General", icon: "gearshape", tint: "grey" },
   { id: "recording", label: "Recording", icon: "record.circle", tint: "red" },
   { id: "transcription", label: "Transcription", icon: "waveform", tint: "purple" },
+  { id: "vocabulary", label: "Vocabulary", icon: "textformat", tint: "indigo" },
+  { id: "export", label: "Export", icon: "square.and.arrow.up", tint: "green" },
   { id: "storage", label: "Storage", icon: "externaldrive", tint: "teal" },
   { id: "permissions", label: "Permissions", icon: "hand.raised", tint: "blue" },
   { id: "connect", label: "Connect to Claude", icon: "sparkle", tint: "orange" },

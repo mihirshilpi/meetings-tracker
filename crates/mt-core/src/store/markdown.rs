@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use camino::Utf8Path;
 
 use super::frames::{FrameEntry, FrameIndex};
+use super::marks::Mark;
 use super::meeting_json::{DiarizationStatus, MeetingJson};
 use super::speakers::SpeakerTable;
 use super::transcript::TranscriptLine;
@@ -19,6 +20,8 @@ pub struct MarkdownOptions {
     pub frames_rel_dir: &'static str,
     /// 15_000
     pub group_same_speaker_within_ms: u64,
+    /// Flagged moments, ordered by time; each is rendered after the speech it falls in.
+    pub marks: Vec<Mark>,
 }
 
 impl Default for MarkdownOptions {
@@ -27,6 +30,7 @@ impl Default for MarkdownOptions {
             inline_frames: true,
             frames_rel_dir: "frames",
             group_same_speaker_within_ms: 15_000,
+            marks: Vec::new(),
         }
     }
 }
@@ -115,6 +119,8 @@ pub const TRUNCATED_MARKER: &str = " _(partial — transcription cut off)_";
 /// Heading for frames captured after the last spoken group.
 pub const LATER_SNAPSHOTS_HEADING: &str = "## Later snapshots";
 /// Body of `## Transcript` when nothing was transcribed.
+/// Label of a flagged moment in the transcript.
+pub const MARK_LABEL: &str = "Marked";
 pub const EMPTY_TRANSCRIPT: &str = "_No speech was transcribed._";
 
 fn finish(mut out: String) -> String {
@@ -259,7 +265,11 @@ fn render_body(
         out.push_str("\n\n");
     }
     let mut last_frame: Option<usize> = None;
+    let mut marks = opts.marks.iter().peekable();
     for g in &groups {
+        while let Some(m) = marks.next_if(|m| m.offset_ms < g.first.offset_ms) {
+            push_mark(out, m);
+        }
         if opts.inline_frames
             && let Some((i, f)) = frames.frame_at(g.first.offset_ms)
             && last_frame != Some(i)
@@ -280,6 +290,9 @@ fn render_body(
         }
         out.push_str("\n\n");
     }
+    for m in marks {
+        push_mark(out, m);
+    }
     if opts.inline_frames {
         let last_group_offset = groups.last().map(|g| g.first.offset_ms);
         let later: Vec<(usize, &FrameEntry)> = frames
@@ -298,6 +311,15 @@ fn render_body(
             }
         }
     }
+}
+
+/// `> **[12:34] Marked** — note` (a block quote, so a mark stands apart from speech).
+fn push_mark(out: &mut String, m: &Mark) {
+    let _ = write!(out, "> **[{}] {MARK_LABEL}**", format_offset(m.offset_ms));
+    if let Some(note) = m.note.as_deref() {
+        let _ = write!(out, " — {}", escape_text(&single_line(note)));
+    }
+    out.push_str("\n\n");
 }
 
 fn push_frame(out: &mut String, opts: &MarkdownOptions, f: &FrameEntry) {
@@ -394,6 +416,7 @@ mod tests {
             words: vec![],
             engine: "orukeet/online_ws".into(),
             truncated,
+            asr_text: None,
         }
     }
 
@@ -476,5 +499,34 @@ mod tests {
             context_line(&m),
             "Meeting \"Q4 planning sync\" (2026-10-31, 10 min 1 s) — transcript follows."
         );
+    }
+
+    #[test]
+    fn marks_follow_the_speech_they_fall_in() {
+        let meeting = bare_meeting();
+        let speakers = SpeakerTable::new();
+        let lines = vec![line(0, 0, "first", false), line(1, 60_000, "second", false)];
+        let at = |offset_ms: u64, note: Option<&str>| Mark {
+            id: format!("m{offset_ms}"),
+            offset_ms,
+            note: note.map(str::to_owned),
+            created_at: meeting.started_at,
+        };
+        let opts = MarkdownOptions {
+            marks: vec![at(2_000, Some("decide this")), at(300_000, None)],
+            ..MarkdownOptions::default()
+        };
+        let md = render_transcript_md(
+            &meeting,
+            &speakers,
+            &lines,
+            &FrameIndex::new(MeetingId::parse("m1").expect("id"), 0),
+            &opts,
+        );
+        let first = md.find("first").unwrap();
+        let mark = md.find("> **[00:02] Marked** — decide this").unwrap();
+        let second = md.find("second").unwrap();
+        assert!(first < mark && mark < second, "{md}");
+        assert!(md.trim_end().ends_with("> **[05:00] Marked**"), "{md}");
     }
 }

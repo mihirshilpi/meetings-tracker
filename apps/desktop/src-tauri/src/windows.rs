@@ -13,10 +13,12 @@ pub const SETTINGS: &str = "settings";
 pub const ONBOARDING: &str = "onboarding";
 
 /// Settings panes the page understands (frontend-gaps `open_settings{pane}`).
-pub const SETTINGS_PANES: [&str; 7] = [
+pub const SETTINGS_PANES: [&str; 9] = [
     "general",
     "recording",
     "transcription",
+    "vocabulary",
+    "export",
     "storage",
     "permissions",
     "connect",

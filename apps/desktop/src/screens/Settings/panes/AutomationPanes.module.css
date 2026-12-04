@@ -1,0 +1,6 @@
+/* Vocabulary and Export panes. Tokens only. */
+.muted { color: var(--label-tertiary); }
+.termLabel { display: inline-flex; align-items: center; gap: var(--s-2); }
+.editGrid { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.6fr); gap: var(--s-2); width: 100%; }
+.wide { width: 280px; }
+.mono input { font: var(--type-mono); }

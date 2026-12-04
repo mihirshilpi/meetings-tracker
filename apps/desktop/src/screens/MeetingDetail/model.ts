@@ -3,7 +3,7 @@
  * playhead mapping (§4), copy formats (§2.1) and the transcript row model the
  * virtualiser renders (groups interleaved with screen-change markers).
  */
-import type { Frame, MeetingDetail, Partial as PartialText, SearchHit, Segment, Speaker } from "../../ipc";
+import type { Frame, Mark, MeetingDetail, Partial as PartialText, SearchHit, Segment, Speaker } from "../../ipc";
 import { colourIndexForKey, formatOffset, speakerLabel } from "../../lib/format";
 
 /** Consecutive segments with the same speaker and < 4 s gap (UI-SPEC §2.1). */
@@ -46,13 +46,23 @@ export function groupSegments(segments: Segment[]): SegmentGroup[] {
 export type TranscriptRow =
   | { kind: "group"; key: string; group: SegmentGroup; offsetMs: number }
   | { kind: "marker"; key: string; frame: Frame; offsetMs: number }
+  | { kind: "mark"; key: string; mark: Mark; offsetMs: number }
   | { kind: "partial"; key: string; partial: PartialText; offsetMs: number; continues: boolean };
 
-export function buildRows(groups: SegmentGroup[], frames: Frame[], partial: PartialText | null): TranscriptRow[] {
+const noMarks: readonly Mark[] = [];
+
+export function buildRows(groups: SegmentGroup[], frames: Frame[], partial: PartialText | null, marks: readonly Mark[] = noMarks): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   let f = 0;
+  let k = 0;
+  const markRow = (mark: Mark): TranscriptRow => ({ kind: "mark", key: `m${mark.id}`, mark, offsetMs: mark.offset_ms });
   // Markers sit where `![mm:ss](frames/…)` lines sit in transcript.md: before the first group at or after the frame.
+  // A mark sits after the group that was being said when it was made: before the first group that starts later.
   for (const group of groups) {
+    while (k < marks.length && (marks[k] as Mark).offset_ms < group.offsetMs) {
+      rows.push(markRow(marks[k] as Mark));
+      k += 1;
+    }
     while (f < frames.length && (frames[f] as Frame).offset_ms <= group.offsetMs) {
       const frame = frames[f] as Frame;
       rows.push({ kind: "marker", key: `f${frame.index}`, frame, offsetMs: frame.offset_ms });
@@ -60,10 +70,16 @@ export function buildRows(groups: SegmentGroup[], frames: Frame[], partial: Part
     }
     rows.push({ kind: "group", key: group.id, group, offsetMs: group.offsetMs });
   }
-  while (f < frames.length) {
-    const frame = frames[f] as Frame;
-    rows.push({ kind: "marker", key: `f${frame.index}`, frame, offsetMs: frame.offset_ms });
-    f += 1;
+  while (f < frames.length || k < marks.length) {
+    const frame = frames[f];
+    const mark = marks[k];
+    if (mark && (!frame || mark.offset_ms < frame.offset_ms)) {
+      rows.push(markRow(mark));
+      k += 1;
+    } else if (frame) {
+      rows.push({ kind: "marker", key: `f${frame.index}`, frame, offsetMs: frame.offset_ms });
+      f += 1;
+    }
   }
   if (partial && partial.text) {
     const last = groups[groups.length - 1];
@@ -71,6 +87,16 @@ export function buildRows(groups: SegmentGroup[], frames: Frame[], partial: Part
     rows.push({ kind: "partial", key: "partial", partial, offsetMs: last ? last.endMs : 0, continues });
   }
   return rows;
+}
+
+/** True when any line of the group was corrected (by hand or by the vocabulary). */
+export function groupEdited(group: SegmentGroup): boolean {
+  return group.segments.some((seg) => seg.asr_text !== undefined);
+}
+
+/** What the recogniser originally wrote for the group, for the "Edited" tooltip. */
+export function groupOriginalText(group: SegmentGroup): string {
+  return group.segments.map((seg) => seg.asr_text ?? seg.text).join(" ");
 }
 
 /** Active frame for `t`: the frame with the greatest offset ≤ t; null before the first frame. */
@@ -171,6 +197,7 @@ export function formatSpeech(ms: number): string {
 /** Rough row height before measurement: header + wrapped body lines + 16 px group gap. */
 export function estimateRowHeight(row: TranscriptRow, charsPerLine: number): number {
   if (row.kind === "marker") return 32;
+  if (row.kind === "mark") return 30;
   const text = row.kind === "group" ? row.group.text : row.partial.text;
   const lines = Math.max(1, Math.ceil(text.length / Math.max(20, charsPerLine)));
   const header = row.kind === "partial" && row.continues ? 0 : 18;

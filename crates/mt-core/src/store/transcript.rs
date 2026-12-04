@@ -30,6 +30,10 @@ pub struct TranscriptLine {
     pub engine: String,
     /// This segment was emitted by the idle-timeout path.
     pub truncated: bool,
+    /// The recogniser's wording, kept the first time `text` is changed (by the vocabulary pass or by hand).
+    /// Absent while `text` is still what the recogniser produced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_text: Option<String>,
 }
 
 /// One recognised token with meeting-relative timing.
@@ -41,16 +45,53 @@ pub struct Word {
 }
 
 impl TranscriptLine {
-    /// The IPC view (drops speaker name, words, engine and truncation).
+    /// The IPC view (drops speaker name, words, engine and truncation; keeps the recogniser's wording of an
+    /// edited line).
     pub fn to_ipc(&self) -> ipc::Segment {
-        ipc::Segment::new(
-            self.id.clone(),
-            self.offset_ms,
-            self.duration_ms,
-            self.source,
-            self.speaker_key.clone(),
-            self.text.clone(),
-        )
+        ipc::Segment {
+            asr_text: self.asr_text.clone(),
+            ..ipc::Segment::new(
+                self.id.clone(),
+                self.offset_ms,
+                self.duration_ms,
+                self.source,
+                self.speaker_key.clone(),
+                self.text.clone(),
+            )
+        }
+    }
+
+    /// Replaces `text`, remembering the recogniser's wording the first time. Setting the text back to the
+    /// recogniser's wording clears the memory. Word timings describe the old text, so they are dropped on a change.
+    /// Returns whether anything changed.
+    pub fn set_text(&mut self, text: &str) -> bool {
+        if self.text == text {
+            return false;
+        }
+        match &self.asr_text {
+            Some(orig) if orig == text => self.asr_text = None,
+            Some(_) => {}
+            None => self.asr_text = Some(std::mem::take(&mut self.text)),
+        }
+        self.text = text.to_owned();
+        self.words.clear();
+        true
+    }
+
+    /// Restores the recogniser's wording. Returns whether there was anything to restore.
+    pub fn revert_text(&mut self) -> bool {
+        match self.asr_text.take() {
+            Some(orig) => {
+                self.text = orig;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `text` differs from what the recogniser produced.
+    pub fn is_edited(&self) -> bool {
+        self.asr_text.is_some()
     }
 
     /// `offset_ms + duration_ms` (saturating: lines come from disk and from sidecars, and an overflow here would
@@ -247,6 +288,7 @@ mod tests {
             }],
             engine: "orukeet/online_ws".into(),
             truncated: false,
+            asr_text: None,
         }
     }
 

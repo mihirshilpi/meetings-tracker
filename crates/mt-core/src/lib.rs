@@ -19,6 +19,7 @@ pub mod settings;
 pub mod store;
 pub mod time;
 pub mod ui_state;
+pub mod vocabulary;
 
 /// Deterministic fixture storage root (feature `test-util`; always compiled for this crate's own tests).
 #[cfg(any(test, feature = "test-util"))]

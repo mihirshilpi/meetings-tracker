@@ -336,16 +336,67 @@
       "readOnlyHint": true,
       "title": "Search meetings"
     },
-    "description": "Full-text search across every meeting: spoken transcript text, meeting titles and participant names, and the window titles of screen snapshots. All words must match, each as a prefix (\"deploy\" also finds \"deployment\"); no quotes or boolean operators needed. Returns hits grouped by meeting, newest meeting first, each with meeting_id, the meeting title and started_at, offset_ms (milliseconds from that meeting's start), speaker, and a short snippet with the matched words in **bold**. kind is \"segment\" (something said), \"title\" (the meeting title or a participant matched; offset 0) or \"frame\" (a screen snapshot's window title; use get_frames/get_frame to see it). Use it to find where a project, customer, decision, deadline or person came up across meetings, then call get_meeting with from_ms/to_ms around a hit's offset_ms for the full context. Optional from/to restrict hits to meetings started in that range. Read-only.",
+    "description": "Search across every meeting: what was said, meeting titles and participant names, and what was on shared screens (window titles, and on-screen text where it has been read). Words match in any form (\"decide\" also finds \"decided\", \"deciding\"; \"deploy\" finds \"deployment\"), and all words must match unless you write OR between them. Use \"double quotes\" for an exact phrase and -word to exclude a word. When the on-device language model is installed, passages that mean the same as the query are found too even if they share no words (matched: \"semantic\"), so a natural-language question works as a query. Narrow the search with the parameters speaker, app, group, kind, from and to, or inline in the query: speaker:priya app:teams group:\"customer calls\" in:slides after:2026-11-01 before:2026-12-01 on:2026-11-03 (dates also accept today, yesterday, 7d, 2026-11). A query made only of filters lists the matching meetings. Returns hits grouped by meeting, best match first (sort: \"newest\" for newest meeting first), each with meeting_id, the meeting title and started_at, offset_ms (milliseconds from that meeting's start), speaker, and a short snippet with the matched words in **bold**. kind is \"segment\" (something said), \"title\" (the meeting title or a participant matched; offset 0) or \"frame\" (a screen snapshot; use get_frames/get_frame to see it). Use it to find where a project, customer, decision, deadline or person came up, then call get_meeting with from_ms/to_ms around a hit's offset_ms for the full context. Read-only.",
     "inputSchema": {
+      "$defs": {
+        "SearchHitKind": {
+          "enum": [
+            "segment",
+            "title",
+            "frame"
+          ],
+          "type": "string"
+        },
+        "SearchMode": {
+          "description": "How `search_transcripts` matches.",
+          "enum": [
+            "hybrid",
+            "keyword"
+          ],
+          "type": "string"
+        },
+        "SearchSort": {
+          "description": "Order of `search_transcripts` results.",
+          "enum": [
+            "relevance",
+            "newest"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "app": {
+          "description": "Only meetings recorded from this app: \"teams\" or \"manual\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
           "description": "Only meetings that started at or after this time (ISO 8601 or \"YYYY-MM-DD\", UTC).",
           "type": [
             "string",
             "null"
           ]
+        },
+        "group": {
+          "description": "Only meetings in this group (name or id); \"none\" for ungrouped meetings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchHitKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only hits of this kind: \"segment\" (spoken), \"frame\" (shared screen) or \"title\"."
         },
         "limit": {
           "description": "Maximum number of hits, newest meeting first. Default 20, max 100.",
@@ -357,9 +408,38 @@
             "null"
           ]
         },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "\"hybrid\" (default): keywords plus search by meaning when the model is installed. \"keyword\": keywords only."
+        },
         "query": {
-          "description": "Words to search for; every word must match (prefix match, case- and accent-insensitive).",
+          "description": "What to search for: words, \"exact phrases\", -excluded words, OR, and optional inline filters such as\nspeaker:priya or after:2026-11-01. Case- and accent-insensitive.",
           "type": "string"
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchSort"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "\"relevance\" (default): best match first. \"newest\": newest meeting first."
+        },
+        "speaker": {
+          "description": "Only what this person said (case-insensitive part of the name, e.g. \"priya\"); for title and screen hits,\nonly meetings they took part in.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "to": {
           "description": "Only meetings that started before this time (ISO 8601, or \"YYYY-MM-DD\" meaning the end of that day, UTC).",
@@ -383,6 +463,10 @@
             "kind": {
               "$ref": "#/$defs/SearchHitKind",
               "description": "\"segment\", \"title\" or \"frame\"."
+            },
+            "matched": {
+              "$ref": "#/$defs/SearchMatch",
+              "description": "\"keyword\" (the words matched), \"semantic\" (found by meaning; no bold words) or \"both\"."
             },
             "meeting_id": {
               "$ref": "#/$defs/MeetingId",
@@ -421,7 +505,8 @@
             "offset_ms",
             "speaker",
             "snippet",
-            "kind"
+            "kind",
+            "matched"
           ],
           "type": "object"
         },
@@ -434,6 +519,15 @@
             "segment",
             "title",
             "frame"
+          ],
+          "type": "string"
+        },
+        "SearchMatch": {
+          "description": "How a search hit was found.",
+          "enum": [
+            "keyword",
+            "semantic",
+            "both"
           ],
           "type": "string"
         }

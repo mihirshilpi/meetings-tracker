@@ -547,7 +547,12 @@ async fn manual_meeting_produces_a_complete_folder() {
     assert!(
         lines.iter().any(|l| l.source == ipc::Source::Mic)
             && lines.iter().any(|l| l.source == ipc::Source::System),
-        "segments from both sources"
+        "segments from both sources: {:?}; events: {:?}",
+        lines
+            .iter()
+            .map(|l| (l.source, l.id.clone(), l.offset_ms))
+            .collect::<Vec<_>>(),
+        w.sink.names()
     );
     drop(w.settings);
     drop(w.runner);

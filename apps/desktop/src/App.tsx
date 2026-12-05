@@ -1,3 +1,4 @@
+import { CommandPalette } from "./screens/CommandPalette/CommandPalette";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import styles from "./App.module.css";
 import { IconButton, MotionProvider, VisuallyHidden } from "./components/primitives";
@@ -74,6 +75,11 @@ function useMainShortcuts() {
       } else if (plain && scopes[e.code]) {
         e.preventDefault();
         actions.setScope(scopes[e.code] as SidebarScope);
+      } else if (plain && e.code === "KeyK") {
+        // ⌘K: search every meeting from anywhere in the window.
+        e.preventDefault();
+        if (s.palette.open) actions.closePalette();
+        else actions.openPalette();
       } else if (plain && e.code === "KeyF") {
         e.preventDefault();
         actions.requestFocusSearch();
@@ -150,6 +156,7 @@ function MainWindow() {
         className={styles.sidebarToggle}
         onClick={actions.toggleSidebar}
       />
+      <CommandPalette />
       <VisuallyHidden role="status" aria-live="polite">
         {announcement}
       </VisuallyHidden>

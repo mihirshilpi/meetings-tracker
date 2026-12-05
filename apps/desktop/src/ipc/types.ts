@@ -113,6 +113,51 @@ export interface SearchHit {
   speaker: string;
   snippet_html: string;
   kind: "segment" | "title" | "frame";
+  /** How the hit was found; meaning-only hits carry no highlighted words. Absent means "keyword". */
+  matched?: SearchMatch;
+  /** Snapshot file name for frame hits. */
+  frame_file?: string | null;
+}
+
+export type SearchMatch = "keyword" | "semantic" | "both";
+
+/** A filter the search understood, e.g. `speaker:priya`; `raw` is the query text that produced it. */
+export interface SearchChip {
+  key: string;
+  value: string;
+  raw: string;
+}
+
+export interface SearchInfo {
+  /** Lowercased words to highlight in an opened transcript. */
+  terms: string[];
+  chips: SearchChip[];
+  /** Search by meaning took part in the ranking. */
+  semantic: boolean;
+  notes: string[];
+}
+
+export interface SearchFilters {
+  speakers: string[];
+  apps: string[];
+  groups: string[];
+  after: string | null;
+  before: string | null;
+  kinds: SearchHit["kind"][];
+  meeting_id: string | null;
+}
+
+export interface SearchFacet {
+  value: string;
+  meetings: number;
+}
+
+export interface SearchFacets {
+  speakers: SearchFacet[];
+  apps: SearchFacet[];
+  groups: SearchFacet[];
+  semantic_ready: boolean;
+  semantic_pending: number;
 }
 
 export interface SearchGroup {
@@ -180,6 +225,7 @@ export interface SearchResult {
   groups: SearchGroup[];
   meetings: number;
   hits: number;
+  info?: SearchInfo | null;
 }
 
 export interface Permissions {
@@ -276,7 +322,8 @@ export interface Commands {
   get_meeting: { args: { id: string }; result: MeetingDetail };
   get_transcript: { args: { id: string; from_ms?: number; to_ms?: number }; result: Segment[] };
   get_frames: { args: { id: string }; result: Frame[] };
-  search: { args: { query: string; scope: SidebarScope | "all"; limit?: number }; result: SearchResult };
+  search: { args: { query: string; scope: SidebarScope | "all"; limit?: number; filters?: PartialOf<SearchFilters>; semantic?: boolean }; result: SearchResult };
+  search_facets: { args: void; result: SearchFacets };
   get_recording_state: { args: void; result: RecordingStateSnapshot };
   get_recent_segments: { args: { id: string; limit: number }; result: Segment[] };
   get_suggestions: { args: { meeting_id: string }; result: Suggestion[] };

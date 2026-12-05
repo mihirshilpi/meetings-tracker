@@ -1,0 +1,125 @@
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: min(14vh, 120px);
+  background: var(--scrim);
+}
+.panel {
+  width: min(680px, calc(100vw - 48px));
+  max-height: min(70vh, 620px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--material-popover);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  box-shadow: 0 24px 60px rgba(0,0,0,0.30), 0 0 0 0.5px rgba(0,0,0,0.16);
+}
+:global(html[data-reduce-transparency="true"]) .panel { background: var(--bg-content); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+.field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  height: 52px;
+  padding: 0 var(--s-4);
+  color: var(--label-secondary);
+  box-shadow: 0 0.5px 0 var(--separator);
+}
+.input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: 400 17px/22px var(--font-ui);
+  color: var(--label-primary);
+}
+/* The whole panel is the focus indicator; the field needs no ring of its own. */
+.input:focus, .input:focus-visible { outline: none; box-shadow: none; }
+.input::placeholder { color: var(--label-tertiary); }
+
+.body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-1) var(--s-2) var(--s-2); outline: none; }
+.section {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  padding: 10px 10px 4px;
+  font: var(--type-caption-strong);
+  color: var(--label-secondary);
+}
+.sectionTitle { flex: 1; min-width: 0; color: var(--label-primary); font: var(--type-body-strong); }
+.sectionMeta { flex: none; font: var(--type-caption); color: var(--label-secondary); }
+
+.row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  column-gap: var(--s-2);
+  align-items: baseline;
+  padding: 6px 10px;
+  border-radius: var(--r-control);
+  --row-primary: var(--label-primary);
+  --row-secondary: var(--label-secondary);
+}
+.row:hover:not(.active) { background: var(--fill-quaternary); }
+.active {
+  background: var(--fill-selected);
+  --row-primary: var(--accent-text);
+  --row-secondary: color-mix(in srgb, var(--accent-text) 76%, transparent);
+}
+.lead { font: var(--type-caption); color: var(--row-secondary); white-space: nowrap; }
+.text {
+  font: var(--type-body);
+  color: var(--row-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.speaker { font: var(--type-caption-strong); color: var(--row-primary); margin-right: 6px; }
+.match { font: var(--type-body-strong); color: var(--row-primary); }
+.strong { font: var(--type-body-strong); color: var(--row-primary); }
+.trail { font: var(--type-caption); color: var(--row-secondary); white-space: nowrap; }
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  font: var(--type-caption);
+  color: var(--row-secondary);
+  box-shadow: inset 0 0 0 0.5px currentColor;
+}
+.glyph {
+  display: inline-block;
+  width: 22px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--fill-secondary);
+  box-shadow: var(--shadow-thumb);
+  vertical-align: -2px;
+}
+.active .glyph { background: color-mix(in srgb, var(--accent-text) 35%, transparent); }
+.mono { font: var(--type-mono); color: var(--row-primary); }
+
+.empty { padding: 28px 16px 24px; text-align: center; font: var(--type-body); color: var(--label-secondary); }
+.note { padding: 6px 10px 0; font: var(--type-caption); color: var(--accent-orange); }
+
+.footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  height: 30px;
+  padding: 0 var(--s-4);
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  box-shadow: 0 -0.5px 0 var(--separator);
+}
+.footer kbd { font: var(--type-caption); color: var(--label-primary); margin-right: 4px; }
+.spacer { flex: 1; }

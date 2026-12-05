@@ -93,6 +93,16 @@ export interface SearchState {
   activeHit: number;
 }
 
+/** The ⌘K palette: one box that searches every meeting, whatever the sidebar shows. */
+export interface PaletteState {
+  open: boolean;
+  query: string;
+  result: SearchResult | null;
+  searching: boolean;
+  /** Filter values for autocomplete; loaded when the palette opens. */
+  facets: ipc.SearchFacets | null;
+}
+
 export interface AppState {
   booted: boolean;
   /** Window is key: selection paints accent, otherwise grey. */
@@ -104,6 +114,7 @@ export interface AppState {
   listWidth: number;
   library: LibraryState;
   search: SearchState;
+  palette: PaletteState;
   meetings: Record<string, MeetingData>;
   /** `playhead_ms` per meeting (single source of truth for transcript/filmstrip/scrubber/caption). */
   playhead: Record<string, number>;
@@ -163,6 +174,7 @@ export const initialState: AppState = {
   listWidth: 320,
   library: { rows: [], count: 0, bytes: 0, loaded: false },
   search: { query: "", scope: "selection", result: null, searching: false, activeHit: -1 },
+  palette: { open: false, query: "", result: null, searching: false, facets: null },
   meetings: {},
   playhead: {},
   recording: initialRecordingState,
@@ -254,6 +266,18 @@ export interface AppActions {
   stepHit(delta: number): void;
   requestFocusSearch(): void;
 
+  /** ⌘K: open the palette (keeps the last query so a second ⌘K returns to the same results). */
+  openPalette(): void;
+  closePalette(): void;
+  setPaletteQuery(query: string): void;
+  /**
+   * Open hit `index` of the palette's flattened results at its timestamp. The palette's query becomes the
+   * window's search (scope All), so the transcript highlights the words and ⌘G steps through the other hits.
+   */
+  pickPaletteHit(index: number): void;
+  /** Open a meeting from the palette without a search (recent meetings, filter-only results). */
+  pickPaletteMeeting(id: string): void;
+
   record(callId?: string): Promise<void>;
   stop(): Promise<void>;
   keepRecording(): Promise<void>;
@@ -289,6 +313,8 @@ export function createAppStore(initial: AppState = initialState): AppStore {
   let libraryTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
   let hitTimer: ReturnType<typeof setTimeout> | null = null;
+  let paletteTimer: ReturnType<typeof setTimeout> | null = null;
+  let paletteSeq = 0;
   const HIT_SETTLE_MS = 80;
 
   const flatHits = (s: AppState): ipc.SearchHit[] => (s.search.result ? s.search.result.groups.flatMap((g) => g.hits) : []);
@@ -813,6 +839,58 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       }, HIT_SETTLE_MS);
     },
     requestFocusSearch: () => setState((s) => ({ focusSearchNonce: s.focusSearchNonce + 1 })),
+
+    openPalette() {
+      setState((s) => ({ palette: { ...s.palette, open: true } }));
+      void ipc
+        .searchFacets()
+        .then((facets) => setState((s) => ({ palette: { ...s.palette, facets } })))
+        .catch(() => undefined);
+    },
+    closePalette: () => setState((s) => ({ palette: { ...s.palette, open: false } })),
+    setPaletteQuery(query) {
+      setState((s) => ({ palette: { ...s.palette, query } }));
+      if (paletteTimer) clearTimeout(paletteTimer);
+      const seq = ++paletteSeq;
+      if (!query.trim()) {
+        setState((s) => ({ palette: { ...s.palette, result: null, searching: false } }));
+        return;
+      }
+      setState((s) => ({ palette: { ...s.palette, searching: true } }));
+      paletteTimer = setTimeout(() => {
+        paletteTimer = null;
+        ipc
+          .search(query.trim(), "all")
+          .then((result) => {
+            if (seq === paletteSeq) setState((s) => ({ palette: { ...s.palette, result, searching: false } }));
+          })
+          .catch(() => {
+            if (seq === paletteSeq) setState((s) => ({ palette: { ...s.palette, searching: false } }));
+          });
+      }, SEARCH_DEBOUNCE_MS);
+    },
+    pickPaletteHit(index) {
+      const { palette } = getState();
+      const hit = palette.result?.groups.flatMap((g) => g.hits)[index];
+      if (!hit || !palette.result) return;
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = null;
+      searchSeq += 1;
+      // Hand the results to the window's search first, then activate the hit: the detail seeks (and flashes)
+      // when the active hit changes within a result it has already seen.
+      setState((s) => ({
+        palette: { ...s.palette, open: false },
+        search: { query: palette.query.trim(), scope: "all", result: palette.result, searching: false, activeHit: -1 },
+      }));
+      openHit(hit);
+      setTimeout(() => {
+        if (getState().search.result === palette.result) setState((s) => ({ search: { ...s.search, activeHit: index } }));
+      }, 0);
+    },
+    pickPaletteMeeting(id) {
+      setState((s) => ({ palette: { ...s.palette, open: false } }));
+      actions.select(id);
+    },
 
     async record(callId) {
       await ipc.startRecording(callId);

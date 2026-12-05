@@ -71,12 +71,21 @@
 
 /* The round ? help button of macOS dialogs; opens the Keyboard Shortcuts sheet. */
 .help {
+  /* A grid box with no padding centres the glyph both ways whatever the button's inherited padding, alignment or
+     minimum width; line-height 1 keeps the glyph's own box from pushing it up. */
+  display: inline-grid;
+  place-items: center;
   flex: none;
+  box-sizing: border-box;
   width: 20px;
   height: 20px;
+  min-width: 0;
+  padding: 0;
+  text-align: center;
   margin-right: var(--s-1);
   border-radius: 50%;
   font: var(--type-caption-strong);
+  line-height: 1;
   color: var(--label-secondary);
   background: var(--fill-tertiary);
   box-shadow: var(--hairline);

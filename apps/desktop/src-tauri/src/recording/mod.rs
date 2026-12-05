@@ -863,6 +863,52 @@ impl RecordingController {
         let trimmed_tail = matches!(cause, StopCause::Grace) && call_over_at.is_some();
         let duration_ms =
             u64::try_from((ended_at - live.started_at).num_milliseconds()).unwrap_or(0);
+        // A call that ended by itself before `min_call_seconds` (a mis-dial, a ring nobody answered, a join left at
+        // once) is not kept. Never when the user stopped it, and never a meeting that already has an earlier part.
+        let min_ms = u64::from(deps.settings.read().min_call_seconds) * 1000;
+        let too_short = matches!(cause, StopCause::Grace)
+            && call_over_at.is_some()
+            && min_ms > 0
+            && duration_ms < min_ms
+            && live.meta.lock().meeting.resumed_count == 0;
+        if too_short {
+            tracing::info!(meeting_id = %id, duration_ms, min_ms, "call shorter than the minimum; recording discarded");
+            *self.info.lock() = None;
+            events::emit_recording_finished(
+                self.events.as_ref(),
+                &ipc::RecordingFinishedEvent {
+                    meeting_id: id.clone(),
+                    ended_at,
+                    duration_ms,
+                },
+            );
+            deps.hooks.recording_finished(&id);
+            if let Some(d) = self.detection_link() {
+                d.recording_ended();
+            }
+            let cleared = deps.problems.lock().clear_meeting(&id);
+            for ev in cleared {
+                events::emit_problem_cleared(self.events.as_ref(), &ev);
+                deps.hooks.problem_cleared(ev.code);
+            }
+            if let Some(dir) = &live.dir {
+                let paths = deps.paths.read().clone();
+                if let Err(e) = ActivePointer::clear(&paths) {
+                    tracing::warn!(error = %e, "active pointer clear failed");
+                }
+                remove_new_folder(deps, &id, dir);
+            }
+            events::emit_meeting_deleted(
+                self.events.as_ref(),
+                &ipc::MeetingDeletedEvent {
+                    meeting_id: id.clone(),
+                },
+            );
+            *self.last_finished.lock() = None;
+            self.set_state(ControllerState::Idle);
+            drop(guard);
+            return Ok(());
+        }
         let (summary, info_call) = {
             let mut meta = live.meta.lock();
             meta.meeting.ended_at = Some(ended_at);

@@ -389,7 +389,7 @@ impl DetectionService {
         let live = if live_is_ended_call { None } else { live };
         let while_recording = live.is_some();
         let can_record = ctx.permissions.screen();
-        let policy = ctx.settings.read().on_call;
+        let policy = ctx.settings.read().on_call_for(call.app);
         let ev = ipc::CallDetectedEvent {
             call: call.clone(),
             while_recording,

@@ -71,7 +71,7 @@ declare global {
 }
 
 const defaultSettings: Settings = {
-  on_call: "ask",
+  on_call: "always",
   record_shortcut: "Control+Alt+Super+R",
   show_menu_bar_timer: true,
   launch_at_login: true,
@@ -85,6 +85,11 @@ const defaultSettings: Settings = {
   storage_location: "~/Library/Application Support/MeetingsTracker",
   onboarding_complete: true,
   accessibility_nudge_dismissed: false,
+  on_call_zoom: "ask",
+  on_call_meet: "ask",
+  on_call_slack: "ask",
+  min_call_seconds: 15,
+  calendar_meetings_only: false,
 };
 
 const defaultAppearance: Appearance = {

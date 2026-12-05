@@ -137,7 +137,10 @@ impl AppState {
                 TrayStatus::Recording {
                     app_label: match live.as_ref().map(|l| l.app) {
                         Some(mt_core::ipc::App::Teams) => "Teams",
-                        _ => "Manual",
+                        Some(mt_core::ipc::App::Zoom) => "Zoom",
+                        Some(mt_core::ipc::App::Meet) => "Meet",
+                        Some(mt_core::ipc::App::Slack) => "Slack",
+                        Some(mt_core::ipc::App::Manual) | None => "Manual",
                     },
                     elapsed_ms,
                     grace_left_ms: snap

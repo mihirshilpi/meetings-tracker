@@ -230,6 +230,7 @@ struct Harness {
     index: Arc<Mutex<Index>>,
     link: Arc<FakeLink>,
     free: Arc<Mutex<u64>>,
+    settings: Arc<RwLock<Settings>>,
 }
 
 fn test_cfg() -> ControllerConfig {
@@ -257,6 +258,9 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
     let paths = AppPaths::for_root(&root);
     paths.ensure_dirs().expect("dirs");
     let settings = Arc::new(RwLock::new(Settings::defaults(&paths)));
+    // These tests record for a fraction of a second; the minimum call length has its own test.
+    settings.write().min_call_seconds = 0;
+    let harness_settings = settings.clone();
     let mut index = Index::open_memory().expect("index");
     index.migrate().expect("migrate");
     let index = Arc::new(Mutex::new(index));
@@ -309,6 +313,7 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
         index,
         link,
         free,
+        settings: harness_settings,
     }
 }
 
@@ -850,6 +855,46 @@ async fn always_record_switches_to_a_new_call_detected_during_grace() {
     assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
     h.ctrl.stop(StopCause::User).await.expect("stop");
     h.ctrl.wait_processing_idle().await;
+}
+
+/// 17 Nov 17:31Z and 2 Dec 14:54Z: calls of 1 s and 22 s were stored as meetings. A call that ends by itself before
+/// `min_call_seconds` leaves nothing behind; stopping by hand keeps even a short recording.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_shorter_than_the_minimum_is_discarded_unless_the_user_stopped_it() {
+    let h = harness();
+    h.settings.write().min_call_seconds = 15;
+    h.ctrl.cfg.write().grace_call_ended_ms = 0;
+    let call_id = CallId::new();
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&call_id),
+        })
+        .await
+        .expect("start");
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    assert!(dir.exists());
+    h.ctrl
+        .on_call_ended(&call_id, StopReason::MicReleased)
+        .await;
+    wait_for(&h.sink, ipc::EVENT_MEETING_DELETED, 1).await;
+    assert!(!dir.exists(), "the folder of a too-short call is removed");
+    assert!(h.index.lock().get_summary(&ev.meeting_id).is_err());
+    assert!(matches!(h.ctrl.state(), ControllerState::Idle));
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    // The same length stopped by the user is kept.
+    let second = CallId::new();
+    let ev2 = h
+        .ctrl
+        .start(StartArgs::Teams {
+            call: call(&second),
+        })
+        .await
+        .expect("start");
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+    assert!(h.paths.meeting_dir(&ev2.meeting_id).exists());
+    assert_eq!(count(&h.sink, ipc::EVENT_MEETING_DELETED), 1);
 }
 
 /// 3 Dec 16:46Z: a call ran straight into the next meeting. The detector ends the first call and detects the second

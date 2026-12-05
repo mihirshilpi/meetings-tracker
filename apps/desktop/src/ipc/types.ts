@@ -13,7 +13,7 @@ export type ProcessingStage = "finalising" | "diarizing" | "indexing";
 export interface MeetingSummary {
   id: string;
   title: string | null;
-  app: "teams" | "manual";
+  app: "teams" | "manual" | "zoom" | "meet" | "slack";
   started_at: string;
   ended_at: string | null;
   duration_ms: number;
@@ -67,7 +67,7 @@ export interface Frame {
 
 export interface DetectedCall {
   call_id: string;
-  app: "teams";
+  app: MeetingSummary["app"]; // never "manual"
   title: string | null;
   participant_count: number | null;
   detected_at: string;
@@ -147,6 +147,11 @@ export interface Settings {
   storage_location: string;
   onboarding_complete: boolean;
   accessibility_nudge_dismissed: boolean;
+  on_call_zoom: "ask" | "always" | "never"; // "ask"
+  on_call_meet: "ask" | "always" | "never"; // "ask"
+  on_call_slack: "ask" | "always" | "never"; // "ask"
+  min_call_seconds: number; // 15; 0..600, 0 keeps every call
+  calendar_meetings_only: boolean; // false
 }
 
 /* ───────────────────────── 10.2 Query results ───────────────────────── */

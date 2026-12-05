@@ -111,6 +111,20 @@ impl StopCause {
 /// moves transcript lines that start after the meeting's end out of the transcript.
 pub const CALL_OVER_NOTE: &str = "call ended:";
 
+/// The transcript lines processing moved out of `transcript.jsonl` (echo of the call in the microphone, and what
+/// was picked up after the call ended). Unreadable or missing files count as empty.
+fn set_aside_lines(dir: &camino::Utf8Path) -> Vec<TranscriptLine> {
+    [processing::MIC_ECHO_JSONL, processing::AFTER_CALL_JSONL]
+        .iter()
+        .filter_map(|name| std::fs::read_to_string(dir.join(name)).ok())
+        .flat_map(|text| {
+            text.lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect::<Vec<TranscriptLine>>()
+        })
+        .collect()
+}
+
 /// How the recorder learned the call might be over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndSignal {
@@ -697,7 +711,13 @@ impl RecordingController {
         let levels = handle.levels();
         let capture: SharedCapture = Arc::new(tokio::sync::Mutex::new(Some(handle)));
 
-        let (mic_seq, sys_seq) = next_seqs(&l.lines);
+        let (mut mic_seq, mut sys_seq) = next_seqs(&l.lines);
+        if let Some(dir) = l.dir.as_ref().filter(|_| l.resumed) {
+            // Lines an earlier processing run set aside keep their ids; a resumed recording must not reuse them.
+            let (mic, sys) = next_seqs(&set_aside_lines(dir));
+            mic_seq = mic_seq.max(mic);
+            sys_seq = sys_seq.max(sys);
+        }
         let mut meta = LiveMeta::new(l.meeting, l.dir.clone(), l.lines, l.frames);
         meta.streams = ipc::Streams {
             mic: mic || l.test,
@@ -1213,6 +1233,9 @@ impl RecordingController {
         let mut meeting = loaded.meeting;
         meeting.ended_at = None;
         meeting.resumed_count = meeting.resumed_count.saturating_add(1);
+        // The call came back, so the previous stop no longer says where the meeting ends; left in place, the note
+        // would make finalising drop what the resumed part adds after that point.
+        meeting.notes.retain(|n| !n.starts_with(CALL_OVER_NOTE));
         meeting
             .notes
             .push(format!("resumed at {}", Utc::now().to_rfc3339()));

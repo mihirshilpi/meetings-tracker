@@ -190,6 +190,18 @@ fn write_speech_wav(path: &camino::Utf8Path) {
     std::fs::write(path, wav).expect("mic wav");
 }
 
+/// Lines that processing set aside as echo (`transcript.echo.jsonl`): the fake mic and the fake call audio say
+/// the same sentences, so on a slow machine every mic line can end up there. They still count as transcribed.
+fn echo_lines(dir: &camino::Utf8Path) -> Vec<mt_core::store::transcript::TranscriptLine> {
+    std::fs::read_to_string(dir.join("transcript.echo.jsonl"))
+        .map(|echo| {
+            echo.lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 struct World {
     paths: AppPaths,
     settings: Arc<RwLock<Settings>>,
@@ -559,11 +571,17 @@ async fn manual_meeting_produces_a_complete_folder() {
         header_ms > 0 && diff <= data_ms as f64 * 0.02,
         "system.wav header says {header_ms} ms, data holds {data_ms} ms"
     );
-    let (lines, _) = read_transcript(&w.paths.meeting_dir(&id)).expect("transcript");
+    let (mut lines, _) = read_transcript(&w.paths.meeting_dir(&id)).expect("transcript");
+    lines.extend(echo_lines(&w.paths.meeting_dir(&id)));
     assert!(
         lines.iter().any(|l| l.source == ipc::Source::Mic)
             && lines.iter().any(|l| l.source == ipc::Source::System),
-        "segments from both sources"
+        "segments from both sources: {:?}; events: {:?}",
+        lines
+            .iter()
+            .map(|l| (l.source, l.id.clone(), l.offset_ms))
+            .collect::<Vec<_>>(),
+        w.sink.names()
     );
     drop(w.settings);
     drop(w.runner);
@@ -981,12 +999,20 @@ async fn teams_call_end_to_end() {
     }
 
     // 7.4 step 6: Teams grabs the mic again (same pid) within the resume window → the meeting resumes.
+    let set_aside_before = echo_lines(&loaded.dir);
     let last_seq_before = loaded
         .lines
         .iter()
+        .chain(set_aside_before.iter())
         .map(|l| (l.source, l.id.clone()))
         .collect::<Vec<_>>();
-    let last_offset_before = loaded.lines.iter().map(|l| l.offset_ms).max().unwrap_or(0);
+    let last_offset_before = loaded
+        .lines
+        .iter()
+        .chain(set_aside_before.iter())
+        .map(|l| l.offset_ms)
+        .max()
+        .unwrap_or(0);
     // The detector's `Cooldown → Rejoined` arrow (MIC_START of the same Teams pid) is covered by the mt-capture
     // detector tests; here its output is routed exactly as the input loop would route it.
     detection.route(mt_capture::detector::DetectorOutput::Rejoined {
@@ -1000,16 +1026,35 @@ async fn teams_call_end_to_end() {
     w.ctrl.wait_processing_idle().await;
     let loaded2 = store.open(&id).expect("open after resume");
     assert_eq!(loaded2.meeting.resumed_count, 1, "resumed_count");
+    let set_aside = echo_lines(&loaded2.dir);
     let new_lines: Vec<_> = loaded2
         .lines
         .iter()
+        .chain(set_aside.iter())
         .filter(|l| {
             !last_seq_before
                 .iter()
                 .any(|(s, i)| *s == l.source && *i == l.id)
         })
         .collect();
-    assert!(!new_lines.is_empty(), "the resumed part added segments");
+    assert!(
+        !new_lines.is_empty(),
+        "the resumed part added segments; segment events after the resume: {:?}; lines before: {:?}; lines after: {:?}",
+        w.sink
+            .events
+            .lock()
+            .iter()
+            .filter(|e| e.1 == ipc::EVENT_TRANSCRIPT_SEGMENT)
+            .skip(before)
+            .map(|e| e.2.to_string())
+            .collect::<Vec<_>>(),
+        last_seq_before,
+        loaded2
+            .lines
+            .iter()
+            .map(|l| (l.source, l.id.clone(), l.offset_ms))
+            .collect::<Vec<_>>()
+    );
     assert!(
         new_lines.iter().all(|l| l.offset_ms >= last_offset_before),
         "resumed offsets continue after the first part"

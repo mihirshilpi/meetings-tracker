@@ -735,7 +735,7 @@ impl<P: SidecarProtocol> Runner<P> {
                 status = child.wait() => {
                     drop(stdin.take());
                     // Deliver what the child wrote before it died, bounded in case a grandchild holds the pipes.
-                    self.drain(&mut io_rx, pid, &mut ready).await;
+                    let fatal = self.drain(&mut io_rx, pid, &mut ready).await;
                     signals::kill_group(pid).ok();
                     guard.disarm();
                     let (code, signal) = match &status {
@@ -749,7 +749,15 @@ impl<P: SidecarProtocol> Runner<P> {
                     self.set_state(SupervisorState::Starting, None);
                     tracing::warn!(sidecar = self.name, pid, ?code, ?signal, "sidecar exited unexpectedly");
                     self.emit(SupervisorEvent::Exited { pid, code, signal, during_stop: false }).await;
-                    return Outcome::Restart(RestartReason::Exited);
+                    return match fatal {
+                        // Same verdict as when the fatal line is read before the exit is noticed.
+                        Some(fatal) if !self.policy.restart_on_fatal_ready => {
+                            tracing::warn!(sidecar = self.name, pid, %fatal, "fatal readiness event");
+                            Outcome::GiveUp(format!("sidecar {} reported a fatal error: {fatal}", self.name))
+                        }
+                        Some(fatal) => Outcome::Restart(RestartReason::Requested(format!("fatal_ready: {fatal}"))),
+                        None => Outcome::Restart(RestartReason::Exited),
+                    };
                 }
                 _ = &mut ready_deadline, if !ready => {
                     tracing::warn!(
@@ -833,12 +841,21 @@ impl<P: SidecarProtocol> Runner<P> {
     }
 
     /// Forwards whatever is still buffered in the pipes, for at most `SUPERVISOR_DRAIN_MS`.
-    async fn drain(&mut self, io_rx: &mut mpsc::Receiver<ChildIo>, pid: u32, ready: &mut bool) {
+    /// Returns the first fatal readiness event found there: a child that reports a fatal error and exits at once
+    /// can be seen as gone before its last line is read, and the error must still decide what happens next.
+    async fn drain(
+        &mut self,
+        io_rx: &mut mpsc::Receiver<ChildIo>,
+        pid: u32,
+        ready: &mut bool,
+    ) -> Option<String> {
         let deadline = Instant::now() + Duration::from_millis(SUPERVISOR_DRAIN_MS);
+        let mut fatal = None;
         while let Ok(Some(io)) = tokio::time::timeout_at(deadline, io_rx.recv()).await {
-            // Readiness verdicts no longer matter: the child is gone.
-            let _ = self.handle_io(io, pid, ready).await;
+            let verdict = self.handle_io(io, pid, ready).await;
+            fatal = fatal.or(verdict);
         }
+        fatal
     }
 
     /// Ends the current child with the stop strategy (bounded), emits `Exited{during_stop: true}`.

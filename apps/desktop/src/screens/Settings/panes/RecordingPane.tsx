@@ -67,6 +67,18 @@ export function RecordingPane() {
             />
           }
         />
+        <Row
+          label="Drop repeated snapshots"
+          description="After a meeting, snapshots that show the same slide as the one before are deleted."
+          control={
+            <Toggle
+              label="Drop repeated snapshots"
+              checked={settings.snapshot_drop_repeats}
+              disabled={!snapshots}
+              onChange={(snapshot_drop_repeats) => update({ snapshot_drop_repeats })}
+            />
+          }
+        />
       </GroupedList>
 
       <GroupedList

@@ -126,6 +126,7 @@ const defaultSettings: Settings = {
   snapshots_enabled: true,
   snapshot_interval_s: 5,
   snapshot_sensitivity: 3,
+  snapshot_drop_repeats: true,
   read_speaker_names: true,
   diarize: true,
   engine: "orukeet",
@@ -463,6 +464,10 @@ export function createMockBackend(): Backend {
         return { engines: engines.map((e) => ({ ...e })), speaker_models_installed: true, external: externalModels, active_engine: settings.engine };
       case "get_storage":
         return storage();
+      case "clean_snapshots": {
+        await sleep(900);
+        return { meetings: 14, frames: 212, bytes: 212 * 190_000, unread: 0 };
+      }
       case "get_mcp_config":
         return mcpConfig();
       case "check_mcp":

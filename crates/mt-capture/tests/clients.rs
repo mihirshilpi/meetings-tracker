@@ -415,3 +415,69 @@ async fn probe_classifies_granted_denied_and_missing() {
         ProbeResult::Unknown(_)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frame_ocr_reads_images_in_order_and_survives_a_bad_one() {
+    use mt_capture::frame_ocr::{FrameOcrClient, FrameOcrProtocol};
+    let _l = env_lock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let slide = root.join("frame-000000000.jpg");
+    let blank = root.join("frame-000005000.jpg");
+    for p in [&slide, &blank] {
+        std::fs::write(p, b"jpeg").expect("write");
+    }
+    std::fs::write(format!("{slide}.txt"), "Total 42\nQ4 roadmap\n").expect("txt");
+    assert!(FrameOcrClient::available(&sidecars()));
+    let mut ocr = FrameOcrClient::start(sidecars(), FrameOcrProtocol::default())
+        .await
+        .expect("start");
+    let doc = ocr.read(&slide).await.expect("read").expect("doc");
+    assert_eq!(doc.text, "Total 42\nQ4 roadmap");
+    assert_eq!(doc.engine, "apple-vision");
+    assert_eq!(doc.lines.len(), 2);
+    let empty = ocr.read(&blank).await.expect("read").expect("doc");
+    assert!(empty.text.is_empty() && empty.lines.is_empty());
+    assert!(
+        ocr.read(&root.join("missing.jpg"))
+            .await
+            .expect("helper still up")
+            .is_none()
+    );
+    let again = ocr.read(&slide).await.expect("read").expect("doc");
+    assert_eq!(again.lines[1].text, "Q4 roadmap");
+    ocr.stop().await.expect("stop");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frame_ocr_reports_a_helper_that_died_mid_request() {
+    use mt_capture::frame_ocr::{FrameOcrClient, FrameOcrProtocol};
+    let _l = env_lock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let img = root.join("frame-000000000.jpg");
+    std::fs::write(&img, b"jpeg").expect("write");
+    let counter = root.join("counter");
+    let _e = EnvGuard::set(&[
+        ("MT_FAKE_OCR_EXIT_AFTER", Some("1")),
+        ("MT_FAKE_OCR_COUNTER", Some(counter.as_str())),
+        ("MT_FAKE_OCR_TEXT", Some("hello world")),
+    ]);
+    let mut ocr = FrameOcrClient::start(sidecars(), FrameOcrProtocol::default())
+        .await
+        .expect("start");
+    assert!(ocr.read(&img).await.is_err(), "the first helper exits");
+    // The supervisor restarts it; the next request is answered.
+    let mut doc = None;
+    for _ in 0..50 {
+        match ocr.read(&img).await {
+            Ok(d) => {
+                doc = d;
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    assert_eq!(doc.expect("answered after restart").text, "hello world");
+    ocr.stop().await.expect("stop");
+}

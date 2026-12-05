@@ -22,10 +22,10 @@ use rmcp::{
 use crate::catalog::{Catalog, internal};
 use crate::tools::{
     FramesPage, GET_AUDIO_CLIP_DESCRIPTION, GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION,
-    GET_MEETING_DESCRIPTION, GetAudioClipParams, GetFrameParams, GetFramesParams, GetMeetingParams,
-    HitsPage, LIST_GROUPS_DESCRIPTION, LIST_MEETINGS_DESCRIPTION, ListGroupsParams,
-    ListMeetingsParams, McpGroupList, MeetingsPage, SEARCH_TRANSCRIPTS_DESCRIPTION,
-    SearchTranscriptsParams, is_caller_error,
+    GET_MEETING_DESCRIPTION, GET_SCREEN_TEXT_DESCRIPTION, GetAudioClipParams, GetFrameParams,
+    GetFramesParams, GetMeetingParams, GetScreenTextParams, HitsPage, LIST_GROUPS_DESCRIPTION,
+    LIST_MEETINGS_DESCRIPTION, ListGroupsParams, ListMeetingsParams, McpGroupList, MeetingsPage,
+    SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams, is_caller_error,
 };
 use crate::watcher::Watcher;
 
@@ -33,7 +33,7 @@ use crate::watcher::Watcher;
 pub const INSTRUCTIONS: &str = "Read-only access to meetings recorded on this Mac by Meetings Tracker. Transcripts are plain text with speaker names and [mm:ss] offsets; frames are screen-share snapshots aligned to the same clock. \
 Typical use: find meetings with list_meetings (by date, title, participant or the user's own groups from list_groups) or search_transcripts (by what was said), \
 read one with get_meeting (markdown by default; use from_ms/to_ms for part of a long meeting), and look at what was \
-shared on screen with get_frames and get_frame. get_audio_clip returns up to a minute of the recording when the \
+shared on screen with get_screen_text (the words), get_frames and get_frame (the pictures). get_audio_clip returns up to a minute of the recording when the \
 exact wording or tone matters. Offsets are milliseconds from the start of each meeting; times are UTC. \
 For \"today\", \"my last meeting\" or \"am I recording\" start with get_recent_activity, which also gives the current \
 time and this Mac's time zone; dates you pass without an offset are read in that zone. For a question about a moment \
@@ -107,9 +107,9 @@ impl MeetingsServer {
         &self.root
     }
 
-    /// Every tool this server offers: the five of BACKEND-SPEC 1.4, `list_groups`, `get_audio_clip`, the five of
+    /// Every tool this server offers: the five of BACKEND-SPEC 1.4, `list_groups`, `get_audio_clip`, `get_screen_text`, the five of
     /// `extra.rs` (all `read_only_hint = true, open_world_hint = false`) and the three live tools.
-    pub fn tool_names() -> [&'static str; 15] {
+    pub fn tool_names() -> [&'static str; 16] {
         let [status, transcript, card] = crate::live::LIVE_TOOL_NAMES;
         [
             "list_meetings",
@@ -124,6 +124,7 @@ impl MeetingsServer {
             "get_recent_activity",
             "get_status",
             "get_audio_clip",
+            "get_screen_text",
             // Live tools (docs/LIVE-FEED.md): they talk to the running app.
             status,
             transcript,
@@ -239,6 +240,18 @@ impl MeetingsServer {
         params: Parameters<GetAudioClipParams>,
     ) -> Result<CallToolResult, ToolFailure> {
         Ok(self.get_audio_clip(params.0).await?)
+    }
+
+    #[tool(
+        name = "get_screen_text",
+        description = GET_SCREEN_TEXT_DESCRIPTION,
+        annotations(title = "Read the text on screen", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_screen_text_tool(
+        &self,
+        params: Parameters<GetScreenTextParams>,
+    ) -> Result<CallToolResult, ToolFailure> {
+        Ok(self.get_screen_text(params.0).await?)
     }
 }
 

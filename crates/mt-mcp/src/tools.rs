@@ -94,11 +94,21 @@ all hits (at most 1000 are computed) and `next_cursor` continues the list. Read-
 pub const GET_FRAMES_DESCRIPTION: &str = "List the screen snapshots of one meeting: captures of the Teams call \
 window or the shared screen, kept whenever the picture changed (a new slide, a different shared document) and at \
 least every 5 minutes. Each item has the index to pass to get_frame, offset_ms and mm:ss on the same clock as the \
-transcript, the window title, the pixel size and the JPEG's path on this Mac. Use from_ms/to_ms to find what was on \
-screen while a topic was discussed. Set previews=true to also receive small images (512 px wide, about 30 KB each) of \
+transcript, the window title, the pixel size, the JPEG's path on this Mac and, once the snapshot has been read on device, the \
+start of the text that was on screen (text) with its word count (text_words). Use from_ms/to_ms to find what was on \
+screen while a topic was discussed; call get_screen_text for the full text or get_frame for the picture. Set previews=true to also receive small images (512 px wide, about 30 KB each) of \
 up to 12 snapshots of the page, a contact sheet for choosing which ones to open at full size with get_frame. `total` \
 counts the snapshots in the range and `next_cursor` continues the list. Returns no items when nothing was captured. \
 Read-only.";
+
+/// `get_screen_text` description shown to the model.
+pub const GET_SCREEN_TEXT_DESCRIPTION: &str = "Return the text that was on screen during one meeting, read off its \
+screen snapshots on device (OCR): slide titles and bullets, document and ticket text, numbers on dashboards, code. \
+The result is markdown with one section per snapshot, headed by its time (mm:ss on the transcript's clock), frame \
+index and window title, in the order shown. This is much cheaper than get_frame and usually enough to know what a \
+slide said; fetch the image with get_frame only when layout, charts or pictures matter. OCR can misread small or \
+stylised text. Snapshots without text (camera views) are listed in one line at the end. Use from_ms/to_ms to limit \
+the range. Read-only.";
 
 /// `get_frame` description shown to the model.
 pub const GET_FRAME_DESCRIPTION: &str = "Return one screen snapshot of a meeting as a JPEG image plus a caption with \
@@ -106,7 +116,8 @@ its time and window title. Use it to read what was shared during the call — sl
 code, diagrams — details that are often missing from the spoken transcript. frame is the index from get_frames, or \
 the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's markdown. size \"full\" (default) is up to 1920 px \
 wide, typically 150–400 KB, and is what you need to read text; size \"preview\" is 512 px wide, about 30 KB, enough to \
-tell slides apart. Full images are large: fetch only the frames you need. Read-only.";
+tell slides apart. When the snapshot has been read on device, the text found on it follows the caption. Full images \
+are large: fetch only the frames you need, and prefer get_screen_text when the words are all you need. Read-only.";
 
 /// `get_audio_clip` description shown to the model.
 pub const GET_AUDIO_CLIP_DESCRIPTION: &str = "Return up to 60 seconds of a meeting's recorded audio as a WAV clip \
@@ -264,6 +275,17 @@ pub enum FrameSize {
     Full,
     /// 512 px wide.
     Preview,
+}
+
+/// `get_screen_text` parameters.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetScreenTextParams {
+    /// Meeting id from list_meetings or search_transcripts.
+    pub id: String,
+    /// Only snapshots taken at or after this offset (milliseconds from the start of the meeting).
+    pub from_ms: Option<u64>,
+    /// Only snapshots taken before this offset (milliseconds from the start of the meeting).
+    pub to_ms: Option<u64>,
 }
 
 /// `get_frame` parameters.
@@ -508,6 +530,77 @@ pub struct McpFrame {
     pub height: u32,
     /// Absolute path of the JPEG on this Mac.
     pub file: String,
+    /// The first 300 characters of the text read off the snapshot; null when it has not been read or shows none.
+    pub text: Option<String>,
+    /// Words in the full text (get_screen_text returns all of it); null when the snapshot has not been read.
+    pub text_words: Option<u32>,
+}
+
+/// Characters of a snapshot's text shown in `get_frames`.
+pub(crate) const FRAME_TEXT_PREVIEW_CHARS: usize = 300;
+
+/// The start of `text` on one line, cut at a character boundary with an ellipsis.
+pub(crate) fn text_preview(text: &str) -> Option<String> {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    if flat.chars().count() <= FRAME_TEXT_PREVIEW_CHARS {
+        return Some(flat);
+    }
+    let mut cut: String = flat.chars().take(FRAME_TEXT_PREVIEW_CHARS).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+/// The markdown of `get_screen_text` for the frames in `[from_ms, to_ms)`.
+pub(crate) fn render_screen_text(
+    id: &MeetingId,
+    frames: &mt_core::store::frames::FrameIndex,
+    from_ms: Option<u64>,
+    to_ms: Option<u64>,
+) -> String {
+    let mut out = format!("# Text on screen in meeting {id}\n");
+    let mut blank = Vec::new();
+    let mut unread = 0usize;
+    let mut sections = 0usize;
+    for (i, f) in frames.frames.iter().enumerate() {
+        if from_ms.is_some_and(|from| f.offset_ms < from)
+            || to_ms.is_some_and(|to| f.offset_ms >= to)
+        {
+            continue;
+        }
+        let stamp = format_mm_ss(f.offset_ms);
+        match f.ocr_text.as_deref().map(str::trim) {
+            None if f.ocr_words.is_none() => unread += 1,
+            None | Some("") => blank.push(format!("{stamp} (frame {i})")),
+            Some(text) => {
+                sections += 1;
+                out.push_str(&format!("\n## [{stamp}] frame {i}"));
+                if let Some(title) = f.window_title.as_deref().filter(|t| !t.is_empty()) {
+                    out.push_str(&format!(" — {title}"));
+                }
+                out.push_str("\n\n");
+                out.push_str(text);
+                out.push('\n');
+            }
+        }
+    }
+    if sections == 0 && blank.is_empty() && unread == 0 {
+        out.push_str("\nNo screen snapshots in this range.\n");
+    }
+    if !blank.is_empty() {
+        out.push_str(&format!(
+            "\nSnapshots without text: {}.\n",
+            blank.join(", ")
+        ));
+    }
+    if unread > 0 {
+        out.push_str(&format!(
+            "\n{unread} snapshot(s) have not been read yet (the app reads them after the meeting); use get_frame to see them.\n"
+        ));
+    }
+    out
 }
 
 /// One page of `get_frames`.
@@ -1200,6 +1293,8 @@ impl MeetingsServer {
                         width: f.width,
                         height: f.height,
                         file: frames_dir.join(&f.file).into_string(),
+                        text: f.ocr_text.as_deref().and_then(text_preview),
+                        text_words: f.ocr_words,
                     })
                     .collect();
                 let page = paginate(all, cursor.as_deref(), limit, "get_frames", |f| {
@@ -1243,7 +1338,23 @@ impl MeetingsServer {
         Ok(out)
     }
 
-    /// `[text "frame <n> of <id> at mm:ss — <window_title>", image/jpeg base64]`.
+    /// `get_screen_text`: the text read off the meeting's snapshots in `[from_ms, to_ms)`, as markdown.
+    pub async fn get_screen_text(
+        &self,
+        p: GetScreenTextParams,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        check_ms_range(p.from_ms, p.to_ms)?;
+        let id = p.id.clone();
+        let (mid, _, frames) = match self.blocking(move |c| c.frames(&id)).await {
+            Ok(v) => v,
+            Err(e) => return tool_error_or(e),
+        };
+        let md = render_screen_text(&mid, &frames, p.from_ms, p.to_ms);
+        tracing::debug!(meeting = %mid, bytes = md.len(), "get_screen_text");
+        Ok(CallToolResult::success(vec![ContentBlock::text(md)]))
+    }
+
+    /// `[text "frame <n> of <id> at mm:ss — <window_title>", image/jpeg base64, text on the frame (when read)]`.
     pub async fn get_frame(&self, p: GetFrameParams) -> Result<CallToolResult, rmcp::ErrorData> {
         let id = p.id.clone();
         let n = p.frame;
@@ -1264,7 +1375,7 @@ impl MeetingsServer {
         };
         tracing::debug!(meeting = %mid, frame = n, ?size, bytes = bytes.len(), "get_frame");
         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        Ok(CallToolResult::success(vec![
+        let mut blocks = vec![
             ContentBlock::text(frame_caption(
                 &mid,
                 n,
@@ -1272,7 +1383,18 @@ impl MeetingsServer {
                 entry.window_title.as_deref(),
             )),
             ContentBlock::image(data, JPEG_MIME),
-        ]))
+        ];
+        if let Some(text) = entry
+            .ocr_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            blocks.push(ContentBlock::text(format!(
+                "Text read off this snapshot (OCR):\n{text}"
+            )));
+        }
+        Ok(CallToolResult::success(blocks))
     }
 
     /// `[text "audio of <id> from mm:ss to mm:ss (<stream>)", audio/wav base64]`.
@@ -2209,7 +2331,7 @@ pub(crate) mod tests {
             .await
             .expect("frame");
         assert_ne!(r.is_error, Some(true));
-        assert_eq!(r.content.len(), 2);
+        assert_eq!(r.content.len(), 3, "caption, image, text read off it");
         let caption = r.content[0].as_text().expect("caption").text.clone();
         assert!(
             caption.starts_with(&format!("frame 1 of {FIXTURE_ID} at ")),
@@ -2232,6 +2354,111 @@ pub(crate) mod tests {
             .expect("tool error");
         assert_eq!(r.is_error, Some(true));
         assert!(text_of(&r).contains("out of range"), "{}", text_of(&r));
+    }
+
+    #[tokio::test]
+    async fn frames_carry_the_text_read_off_them() {
+        let (_d, _root, server) = fixture();
+        let frames = server
+            .get_frames_page(GetFramesParams {
+                id: FIXTURE_ID.into(),
+                from_ms: None,
+                to_ms: None,
+                limit: None,
+                cursor: None,
+                previews: None,
+            })
+            .await
+            .expect("frames")
+            .0
+            .items;
+        assert_eq!(frames[0].text, None, "read, but nothing on it");
+        assert_eq!(frames[0].text_words, Some(0));
+        assert_eq!(
+            frames[1].text.as_deref(),
+            Some(
+                "Q4 planning Ship the importer by November Move billing to the new ledger Owner: Priya"
+            )
+        );
+        assert_eq!(frames[1].text_words, Some(15));
+        assert_eq!(frames[2].text_words, None, "not read yet");
+
+        let shot = server
+            .get_frame(GetFrameParams {
+                id: FIXTURE_ID.into(),
+                frame: 1,
+                size: None,
+            })
+            .await
+            .expect("frame");
+        assert_eq!(shot.content.len(), 3, "caption, image, text");
+        let plain = server
+            .get_frame(GetFrameParams {
+                id: FIXTURE_ID.into(),
+                frame: 0,
+                size: None,
+            })
+            .await
+            .expect("frame");
+        assert_eq!(plain.content.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn screen_text_lists_each_read_snapshot() {
+        let (_d, _root, server) = fixture();
+        let all = server
+            .get_screen_text(GetScreenTextParams {
+                id: FIXTURE_ID.into(),
+                from_ms: None,
+                to_ms: None,
+            })
+            .await
+            .expect("text");
+        let md = text_of(&all);
+        assert!(
+            md.starts_with(&format!("# Text on screen in meeting {FIXTURE_ID}\n")),
+            "{md}"
+        );
+        assert!(md.contains("] frame 1"), "{md}");
+        assert!(
+            md.contains("Ship the importer by November\nMove billing to the new ledger"),
+            "{md}"
+        );
+        assert!(
+            md.contains("Snapshots without text: 00:00 (frame 0)."),
+            "{md}"
+        );
+        assert!(md.contains("3 snapshot(s) have not been read yet"), "{md}");
+
+        let none = server
+            .get_screen_text(GetScreenTextParams {
+                id: FIXTURE_ID.into(),
+                from_ms: Some(86_400_000),
+                to_ms: None,
+            })
+            .await
+            .expect("text");
+        assert!(text_of(&none).contains("No screen snapshots in this range."));
+
+        let bad = server
+            .get_screen_text(GetScreenTextParams {
+                id: "nope".into(),
+                from_ms: None,
+                to_ms: None,
+            })
+            .await
+            .expect("tool error, not a protocol error");
+        assert_eq!(bad.is_error, Some(true));
+    }
+
+    #[test]
+    fn previews_are_one_line_and_bounded() {
+        assert_eq!(text_preview("  \n "), None);
+        assert_eq!(text_preview("a\n b").as_deref(), Some("a b"));
+        let long = "é".repeat(400);
+        let p = text_preview(&long).expect("preview");
+        assert_eq!(p.chars().count(), FRAME_TEXT_PREVIEW_CHARS + 1);
+        assert!(p.ends_with('…'));
     }
 
     #[test]

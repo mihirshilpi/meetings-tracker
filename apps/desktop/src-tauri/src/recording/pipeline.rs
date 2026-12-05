@@ -1708,6 +1708,8 @@ impl PipelineTask {
                 window_title: meta.window_title.clone(),
                 app: is_teams.then(|| "Microsoft Teams".to_owned()),
                 phash: Some(phash),
+                ocr_text: None,
+                ocr_words: None,
             };
             let idx = meta.frames.upsert(entry);
             if let Err(e) = meta.frames.save_live(&dir) {

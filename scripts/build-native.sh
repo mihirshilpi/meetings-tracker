@@ -20,6 +20,7 @@ build() { # name source target frameworks...
 
 build macos-audio-tap        "$ROOT/native/audio-tap/macos-audio-tap.swift"             arm64-apple-macosx14.2 CoreAudio AudioToolbox AVFoundation Foundation
 build macos-screen-keyframes "$ROOT/native/screen-frames/macos-screen-keyframes.swift"  arm64-apple-macosx14.0 ScreenCaptureKit CoreGraphics ImageIO UniformTypeIdentifiers Foundation
+build macos-frame-ocr        "$ROOT/native/frame-ocr/macos-frame-ocr.swift"             arm64-apple-macosx14.0 Vision CoreGraphics CoreText ImageIO Foundation
 build macos-mic-listener     "$ROOT/native/mic-listener/macos-mic-listener.swift"       arm64-apple-macosx14.0 CoreAudio Foundation
 build macos-meeting-observer "$ROOT/native/meeting-observer/macos-meeting-observer.swift" arm64-apple-macosx14.0 AppKit ApplicationServices CoreGraphics Foundation
 # The observer reads its Teams string tables from --adapter <path>; keep a copy beside

@@ -191,7 +191,7 @@ async fn a_real_client_lists_and_calls_tools_over_http() {
             .await
             .expect("initialize over HTTP");
     let tools = client.list_all_tools().await.expect("tools/list");
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 16);
     let result = client
         .call_tool(CallToolRequestParams::new("list_meetings"))
         .await

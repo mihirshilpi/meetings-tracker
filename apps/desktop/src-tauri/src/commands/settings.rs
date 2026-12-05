@@ -120,6 +120,43 @@ pub async fn get_storage(state: State<'_, AppState>) -> CmdResult<Storage> {
     Ok(s)
 }
 
+/// Removes snapshots that repeat the one before them, in every meeting that is not being recorded or processed.
+/// With `dry_run` nothing is deleted and the result says what would go. Snapshots without text are read first.
+#[tauri::command]
+pub async fn clean_snapshots(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dry_run: bool,
+) -> CmdResult<mt_core::ipc::SnapshotCleanup> {
+    use crate::recording::snapshots::{PassOptions, library_pass};
+    let paths = state.paths.read().clone();
+    let opts = PassOptions {
+        drop_repeats: true,
+        dry_run,
+    };
+    let (stats, meetings) = library_pass(
+        paths.clone(),
+        state.index.clone(),
+        state.frame_text.clone(),
+        opts,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    if !dry_run && stats.dropped > 0 {
+        state.storage_cache.invalidate();
+        if let Ok(s) = state.storage_cache.get(&paths, std::time::Instant::now()) {
+            events::emit_storage_changed(&app, &s);
+        }
+        state.invalidate_recent();
+    }
+    Ok(mt_core::ipc::SnapshotCleanup {
+        meetings,
+        frames: stats.dropped,
+        bytes: stats.bytes_freed,
+        unread: stats.unread,
+    })
+}
+
 /// Native open panel; returns the new path (None when cancelled). Refuses while recording.
 #[tauri::command]
 pub async fn choose_storage_location(

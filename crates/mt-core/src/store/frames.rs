@@ -47,6 +47,13 @@ pub struct FrameEntry {
     pub app: Option<String>,
     /// base64 image_hasher 8x8 DCT, computed by mt-core on insert (not used for decisions in v1).
     pub phash: Option<String>,
+    /// Text read off the frame on device (`store::ocr`), lines joined with `\n`. Absent until the frame has been
+    /// read; empty when it was read and showed no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
+    /// Words in `ocr_text`. `Some` marks the frame as read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_words: Option<u32>,
 }
 
 /// What the keyframes helper captured.
@@ -155,6 +162,7 @@ impl FrameIndex {
                 path: dir.join(&f.file).into_string(),
                 thumb_path: dir.join(&f.thumb).into_string(),
                 window_title: f.window_title.clone(),
+                text: f.ocr_text.clone().filter(|t| !t.is_empty()),
                 width: f.width,
                 height: f.height,
             })
@@ -273,6 +281,8 @@ mod tests {
             window_title: Some("Q4 planning sync | Microsoft Teams".into()),
             app: Some("Microsoft Teams".into()),
             phash: None,
+            ocr_text: None,
+            ocr_words: None,
         }
     }
 

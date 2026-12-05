@@ -19,6 +19,7 @@
       "../binaries/macos-audio-tap",
       "../binaries/macos-mic-listener",
       "../binaries/macos-screen-keyframes",
+      "../binaries/macos-frame-ocr",
       "../binaries/macos-meeting-observer",
       "../binaries/sherpa-onnx-online-ws",
       "../binaries/sherpa-onnx-ws",

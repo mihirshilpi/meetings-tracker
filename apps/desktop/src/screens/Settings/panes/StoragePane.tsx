@@ -3,7 +3,9 @@
  * Highlighted (orange ring) while the disk is low, as UI-SPEC §2.12 asks.
  */
 import { Button, GroupedList, Row } from "../../../components/primitives";
-import { chooseStorageLocation, getStorage, revealPath, type StorageInfo } from "../../../ipc";
+import { useState } from "react";
+import { chooseStorageLocation, cleanSnapshots, getStorage, revealPath, type SnapshotCleanup, type StorageInfo } from "../../../ipc";
+import { formatBytes } from "../../../lib/format";
 import { useAppActions, useAppStore, useBackendEvent } from "../../../state";
 import { StorageBar } from "../controls";
 import { useAsync } from "../lib";
@@ -15,6 +17,45 @@ export function StoragePane() {
   const problems = useAppStore((s) => s.problems);
   const actions = useAppActions();
   useBackendEvent("storage://changed", storage.set);
+
+  // Clean-up of repeated snapshots: check first (nothing is deleted), then remove on a second click.
+  const [found, setFound] = useState<SnapshotCleanup | null>(null);
+  const [cleaning, setCleaning] = useState<"checking" | "removing" | null>(null);
+  const [removed, setRemoved] = useState<SnapshotCleanup | null>(null);
+  const check = async () => {
+    setCleaning("checking");
+    setRemoved(null);
+    try {
+      setFound(await cleanSnapshots(true));
+    } finally {
+      setCleaning(null);
+    }
+  };
+  const remove = async () => {
+    setCleaning("removing");
+    try {
+      setRemoved(await cleanSnapshots(false));
+      setFound(null);
+      storage.reload();
+    } finally {
+      setCleaning(null);
+    }
+  };
+  const count = (c: SnapshotCleanup) => `${c.frames} repeated snapshot${c.frames === 1 ? "" : "s"} in ${c.meetings} meeting${c.meetings === 1 ? "" : "s"} (${formatBytes(c.bytes)})`;
+  const cleanText =
+    cleaning === "checking"
+      ? "Reading snapshots…"
+      : cleaning === "removing"
+        ? "Removing…"
+        : removed
+          ? `Removed ${count(removed)}.`
+          : found
+            ? found.frames > 0
+              ? `Found ${count(found)}.`
+              : found.unread > 0
+                ? "Snapshots have not been read yet, so nothing can be compared."
+                : "No repeated snapshots."
+            : "Snapshots that show the same slide as the one before them can be deleted from earlier meetings.";
 
   if (!storage.data) return null;
   const s = storage.data;
@@ -51,6 +92,21 @@ export function StoragePane() {
               { label: "Audio", bytes: s.audio_bytes, colour: "var(--speaker-2)" },
             ]}
           />
+        }
+      />
+      <Row
+        label="Repeated snapshots"
+        description={cleanText}
+        control={
+          found && found.frames > 0 ? (
+            <Button disabled={cleaning !== null} onClick={() => void remove()}>
+              Remove
+            </Button>
+          ) : (
+            <Button disabled={cleaning !== null} onClick={() => void check()}>
+              Check…
+            </Button>
+          )
         }
       />
     </GroupedList>

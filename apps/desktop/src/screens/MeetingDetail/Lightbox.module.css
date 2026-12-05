@@ -58,3 +58,41 @@
 .arrow { position: absolute; top: 50%; transform: translateY(-50%); }
 .arrowLeft { left: 12px; }
 .arrowRight { right: 12px; }
+
+/* Text read off the snapshot: a 320 px column on the right; the stage gives way. */
+.stage.withText { right: 384px; }
+.text {
+  position: absolute;
+  top: 48px; right: 48px; bottom: 96px;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-group);
+  background: var(--bg-window);
+  box-shadow: 0 0 0 0.5px var(--separator);
+  overflow: hidden;
+}
+.textHead {
+  flex: none;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--s-2) 0 var(--s-3);
+  font: var(--type-caption);
+  color: var(--label-secondary);
+  border-bottom: 0.5px solid var(--separator);
+}
+.textBody {
+  flex: 1;
+  margin: 0;
+  padding: var(--s-3);
+  overflow: auto;
+  font: var(--type-body);
+  color: var(--label-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}

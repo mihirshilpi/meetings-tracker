@@ -275,3 +275,35 @@ export function matchRanges(text: string, terms: string[]): [number, number][] {
   }
   return merged;
 }
+
+export interface GalleryItem {
+  frame: Frame;
+  /** Position in the unfiltered list. */
+  pos: number;
+  /** What to show under the thumbnail: the text around the first match, or the start of the text. */
+  snippet: string | null;
+}
+
+const SNIPPET_CHARS = 90;
+
+/**
+ * Snapshots whose window title or on-screen text contains every word of `query`
+ * (case-insensitive). An empty query keeps them all.
+ */
+export function filterFrames(frames: Frame[], query: string): GalleryItem[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const out: GalleryItem[] = [];
+  frames.forEach((frame, pos) => {
+    const flat = (frame.text ?? "").replace(/\s+/g, " ").trim();
+    const hay = `${frame.window_title ?? ""}\n${flat}`.toLowerCase();
+    if (!words.every((w) => hay.includes(w))) return;
+    let snippet: string | null = null;
+    if (flat) {
+      const first = words.length ? flat.toLowerCase().indexOf(words[0] as string) : -1;
+      const start = first > SNIPPET_CHARS / 2 ? first - 30 : 0;
+      snippet = `${start > 0 ? "…" : ""}${flat.slice(start, start + SNIPPET_CHARS)}${flat.length > start + SNIPPET_CHARS ? "…" : ""}`;
+    }
+    out.push({ frame, pos, snippet });
+  });
+  return out;
+}

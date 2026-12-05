@@ -221,14 +221,14 @@ describe("app store", () => {
     await store.actions.bootstrap();
     const before = store.getState().meetings;
     backend.emit("transcript://segment", { meeting_id: "stranger", ...seg("x1", 0) });
-    backend.emit("frames://kept", { meeting_id: "stranger", index: 0, offset_ms: 0, path: "p", thumb_path: "t", window_title: null, width: 10, height: 10 });
+    backend.emit("frames://kept", { meeting_id: "stranger", index: 0, offset_ms: 0, path: "p", thumb_path: "t", window_title: null, text: null, width: 10, height: 10 });
     expect(store.getState().meetings).toBe(before);
   });
 
   it("keeps live frames ordered, de-duplicated and flagged as new until seen", async () => {
     await store.actions.bootstrap();
     startLive();
-    const frame = (index: number) => ({ meeting_id: "live", index, offset_ms: index * 1000, path: `f${index}`, thumb_path: `t${index}`, window_title: null, width: 10, height: 10 });
+    const frame = (index: number) => ({ meeting_id: "live", index, offset_ms: index * 1000, path: `f${index}`, thumb_path: `t${index}`, window_title: null, text: null, width: 10, height: 10 });
     backend.emit("frames://kept", frame(2));
     backend.emit("frames://kept", frame(1));
     backend.emit("frames://kept", frame(2));

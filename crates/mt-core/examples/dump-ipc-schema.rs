@@ -62,6 +62,7 @@ fn main() -> anyhow::Result<()> {
         // 10.2 query responses
         MeetingList,
         SearchResult,
+        SnapshotCleanup,
         RecordingStateKind,
         Streams,
         RecordingState,

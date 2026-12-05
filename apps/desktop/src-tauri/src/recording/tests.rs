@@ -278,6 +278,7 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
         events: sink.clone(),
         hooks: Arc::new(NoopHooks),
         diarizer,
+        frame_text: Arc::new(crate::recording::snapshots::NoFrameText),
         on_stage: Some(ctrl.stage_callback()),
         encoder: None,
         engine: None,
@@ -1466,6 +1467,7 @@ fn keep_harness() -> KeepHarness {
     let runner = Arc::new(ProcessingRunner::new());
     runner.configure(ProcessingDeps {
         extras: None,
+        frame_text: Arc::new(crate::recording::snapshots::NoFrameText),
         paths: paths_shared.clone(),
         settings: settings.clone(),
         index: index.clone(),

@@ -13,6 +13,7 @@ pub mod pipeline;
 pub mod processing;
 pub mod recovery;
 pub mod retranscribe;
+pub mod snapshots;
 pub mod speakers;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

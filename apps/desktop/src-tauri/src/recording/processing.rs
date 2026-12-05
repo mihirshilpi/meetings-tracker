@@ -153,6 +153,8 @@ pub struct ProcessingDeps {
     pub hooks: Arc<dyn UiHooks>,
     /// The diarizer.
     pub diarizer: Arc<dyn DiarizeBackend>,
+    /// Reads the text off snapshots (`recording::snapshots`).
+    pub frame_text: Arc<dyn super::snapshots::FrameTextBackend>,
     /// Stage changes (the controller mirrors them into `ControllerState::Processing`).
     pub on_stage: Option<StageCallback>,
     /// Compresses kept audio when processing ends; `None` leaves it as WAV.
@@ -411,6 +413,7 @@ impl RunnerInner {
                     ProcessingStage::Diarizing => ctx.diarize().await?,
                     ProcessingStage::Indexing => {
                         let disk_full = self.disk_full.lock().remove(&job.meeting_id);
+                        ctx.read_snapshots().await;
                         ctx.index(disk_full)?;
                     }
                 },
@@ -936,6 +939,48 @@ impl<'a> StageCtx<'a> {
             self.deps.hooks.problem_raised(&ev, false);
         }
         Ok(())
+    }
+
+    /// Reads the text off the meeting's snapshots and, when the setting allows, drops the repeated ones
+    /// (`recording::snapshots`). Never fails the stage: without the helper the frames stay as captured.
+    async fn read_snapshots(&self) {
+        use super::snapshots::{PassOptions, tidy_frames};
+        let dir = self.dir();
+        let mut frames = match mt_core::store::frames::FrameIndex::load(&dir) {
+            Ok(f) if !f.is_empty() => f,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!(meeting_id = %self.id, error = %e, "snapshot pass skipped: frames.json unreadable");
+                return;
+            }
+        };
+        let needs_text = frames.frames.iter().any(|f| f.ocr_words.is_none());
+        let mut reader = None;
+        if needs_text && self.deps.frame_text.available() {
+            match self.deps.frame_text.open().await {
+                Ok(r) => reader = Some(r),
+                Err(e) => tracing::warn!(error = %e, "snapshot text reader did not start"),
+            }
+        }
+        let opts = PassOptions {
+            drop_repeats: self.deps.settings.read().snapshot_drop_repeats,
+            dry_run: false,
+        };
+        let before = frames.len();
+        let stats = tidy_frames(&dir, &mut frames, reader.as_mut(), opts, &self.cancel).await;
+        if let Some(r) = reader {
+            r.close().await;
+        }
+        tracing::info!(meeting_id = %self.id, ?stats, before, after = frames.len(), "snapshot pass");
+        if stats.dropped > 0 {
+            let saved = self.open().and_then(|mut loaded| {
+                loaded.meeting.frame_count = u32::try_from(loaded.frames.len()).unwrap_or(u32::MAX);
+                self.save(&mut loaded)
+            });
+            if let Err(e) = saved {
+                tracing::warn!(meeting_id = %self.id, error = %e, "meeting.json frame count not updated");
+            }
+        }
     }
 
     /// transcript.md, index rows, audio cleanup, journal removal, `meeting://ready`.

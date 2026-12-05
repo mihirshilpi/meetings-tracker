@@ -7,7 +7,7 @@
  */
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, HairlineDivider, Material, PopoverSurface, ProgressBar } from "../../components/primitives";
+import { Button, HairlineDivider, IconButton, Material, PopoverSurface, ProgressBar } from "../../components/primitives";
 import { Icon } from "../../icons";
 import * as ipc from "../../ipc";
 import type { ExportKind, Frame, Mark, OpenMeetingEvent, Problem, Speaker } from "../../ipc";
@@ -20,6 +20,7 @@ import { Banner, type BannerSpec } from "./Banner";
 import { DetailToolbar, type MoreAction } from "./DetailToolbar";
 import { Filmstrip, FrameCaption } from "./Filmstrip";
 import { Lightbox } from "./Lightbox";
+import { SnapshotGallery } from "./SnapshotGallery";
 import {
   activeFrameIndex,
   buildRows,
@@ -339,6 +340,7 @@ export function MeetingDetail() {
   const [rename, setRename] = useState<{ speaker: Speaker; group: SegmentGroup | null; anchor: HTMLElement } | null>(null);
   const [preview, setPreview] = useState<{ frame: Frame; anchor: HTMLElement } | null>(null);
   const [lightbox, setLightbox] = useState<number | null>(null);
+  const [gallery, setGallery] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [lineMenu, setLineMenu] = useState<{ group: SegmentGroup; anchor: HTMLElement } | null>(null);
@@ -356,6 +358,7 @@ export function MeetingDetail() {
     setRename(null);
     setPreview(null);
     setLightbox(null);
+    setGallery(false);
     setEditingTitle(false);
     setEditingGroup(null);
     setLineMenu(null);
@@ -572,7 +575,7 @@ export function MeetingDetail() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!id) return;
-      if (lightbox !== null) return; // the lightbox owns its keys
+      if (lightbox !== null || gallery) return; // the lightbox and the gallery own their keys
       const meta = e.metaKey && !e.ctrlKey;
       const editable = isEditable(e.target);
       if (e.key === "Escape") {
@@ -583,6 +586,11 @@ export function MeetingDetail() {
         } else if (selected.size > 0) {
           setSelected(new Set());
         }
+        return;
+      }
+      if ((e.key === "g" || e.key === "G") && !meta && !e.ctrlKey && !e.altKey && !editable && frames.length > 0) {
+        setGallery(true);
+        e.preventDefault();
         return;
       }
       if (meta && !e.altKey) {
@@ -662,7 +670,7 @@ export function MeetingDetail() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [id, lightbox, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs, editable, lineMenu, confirmDelete, loaded, processing, addMarkAt, playheadMs, audio, togglePlay, stepLine]);
+  }, [id, lightbox, gallery, frames.length, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs, editable, lineMenu, confirmDelete, loaded, processing, addMarkAt, playheadMs, audio, togglePlay, stepLine]);
 
   /* ───────── Render ───────── */
 
@@ -767,7 +775,16 @@ export function MeetingDetail() {
                 onOpenLightbox={(i) => setLightbox(i)}
                 onSkim={(i) => setSkimMs(i === null ? null : (frames[i] as Frame).offset_ms)}
               />
-              {frames.length > 0 ? <FrameCaption frame={activeFrameObj} playheadMs={playheadMs} skimFrame={skimFrame} snapshotsPaused={snapshotsPaused} live={isLive} firstFrame={frames[0] ?? null} /> : null}
+              {frames.length > 0 ? (
+                <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <FrameCaption frame={activeFrameObj} playheadMs={playheadMs} skimFrame={skimFrame} snapshotsPaused={snapshotsPaused} live={isLive} firstFrame={frames[0] ?? null} />
+                  </div>
+                  <div style={{ flex: "none", paddingRight: "var(--s-3)" }}>
+                    <IconButton icon="square.on.square" label="Show all snapshots (G)" iconSize={12} onClick={() => setGallery(true)} />
+                  </div>
+                </div>
+              ) : null}
               <Transport audio={audio} positionMs={audio.playing ? audio.positionMs : playheadMs} removedNote={removedNote} pinned={detail.audio?.pinned === true} onToggle={togglePlay}>
                 <Scrubber
                   durationMs={durationMs}
@@ -946,6 +963,18 @@ export function MeetingDetail() {
         }}
         onClose={() => setLightbox(null)}
         onSave={() => ipc.saveFrame(id, (frames[lightbox ?? 0] as Frame).index)}
+        onCopyText={(text) => ipc.copyText(text)}
+      />
+      <SnapshotGallery
+        open={gallery && lightbox === null}
+        frames={frames}
+        activeIndex={activeFrame}
+        onPick={(i) => {
+          setGallery(false);
+          doSeek((frames[i] as Frame).offset_ms, { flash: true, source: "click" });
+        }}
+        onOpenLightbox={(i) => setLightbox(i)}
+        onClose={() => setGallery(false)}
       />
     </div>
   );

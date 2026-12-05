@@ -172,6 +172,8 @@ export interface Frame {
   path: string;
   thumb_path: string;
   window_title: string | null;
+  /** Text read off the snapshot on device; null when it has not been read or shows no text. */
+  text: string | null;
   width: number;
   height: number;
 }
@@ -251,6 +253,7 @@ export interface Settings {
   snapshots_enabled: boolean; // true
   snapshot_interval_s: 2 | 5 | 10 | 30; // 5
   snapshot_sensitivity: 1 | 2 | 3 | 4 | 5; // 3
+  snapshot_drop_repeats: boolean; // true
   read_speaker_names: boolean; // true
   diarize: boolean; // true
   engine: "orukeet" | "whisper"; // "orukeet"
@@ -330,6 +333,14 @@ export interface StorageInfo {
   snapshots_bytes: number;
   transcripts_bytes: number;
   audio_bytes: number;
+}
+
+/** What `clean_snapshots` removed, or with dry_run would remove. */
+export interface SnapshotCleanup {
+  meetings: number;
+  frames: number;
+  bytes: number;
+  unread: number;
 }
 
 export interface McpConfig {
@@ -420,6 +431,7 @@ export interface Commands {
   get_permissions: { args: void; result: Permissions };
   get_models: { args: void; result: ModelsInfo };
   get_storage: { args: void; result: StorageInfo };
+  clean_snapshots: { args: { dry_run: boolean }; result: SnapshotCleanup };
   get_mcp_config: { args: void; result: McpConfig };
   check_mcp: { args: void; result: McpCheck };
   get_appearance: { args: void; result: Appearance };

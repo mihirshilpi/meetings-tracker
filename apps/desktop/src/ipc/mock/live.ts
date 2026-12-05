@@ -439,6 +439,7 @@ export class LiveSimulator {
         path,
         thumb_path: thumb,
         window_title: `Q3 roadmap.pptx — slide ${this.slide}`,
+        text: null,
         width: 1920,
         height: 1200,
       };

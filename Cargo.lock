@@ -129,6 +129,7 @@ dependencies = [
  "chrono",
  "fs2",
  "futures",
+ "image",
  "mt-capture",
  "mt-core",
  "mt-live",

@@ -351,6 +351,10 @@ const FRAMES: &[FrameSpec] = &[
     ),
 ];
 
+/// Text "read" off the fixture's second snapshot.
+pub const FIXTURE_SLIDE_TEXT: &str =
+    "Q4 planning\nShip the importer by November\nMove billing to the new ledger\nOwner: Priya";
+
 /// The fixture's frame index without image files (thumb paths set, `phash` empty). Enough for rendering.
 pub fn fixture_frames() -> Result<FrameIndex> {
     let mut idx = FrameIndex::new(fixture_id()?, fixture_started_at().timestamp_millis());
@@ -368,7 +372,18 @@ pub fn fixture_frames() -> Result<FrameIndex> {
             window_title: title.map(str::to_owned),
             app: (*source == FrameSource::TeamsWindow).then(|| "Microsoft Teams".to_owned()),
             phash: None,
+            ocr_text: None,
+            ocr_words: None,
         });
+    }
+    // The second snapshot is a slide that has been read; the first was read and shows no text.
+    if let Some(f) = idx.frames.get_mut(0) {
+        f.ocr_text = Some(String::new());
+        f.ocr_words = Some(0);
+    }
+    if let Some(f) = idx.frames.get_mut(1) {
+        f.ocr_text = Some(FIXTURE_SLIDE_TEXT.to_owned());
+        f.ocr_words = Some(crate::store::ocr::word_count(FIXTURE_SLIDE_TEXT));
     }
     Ok(idx)
 }

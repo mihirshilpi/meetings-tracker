@@ -10,6 +10,7 @@ pub mod auto_end;
 pub mod constants;
 pub mod detector;
 pub mod echo;
+pub mod frame_ocr;
 pub mod levels;
 pub mod mic;
 pub mod mic_listener;

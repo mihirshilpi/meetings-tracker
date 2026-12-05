@@ -17,18 +17,22 @@ export interface LightboxProps {
   onStep: (delta: -1 | 1) => void;
   onClose: () => void;
   onSave: () => Promise<string>;
+  /** Copies the text read off the snapshot. */
+  onCopyText: (text: string) => Promise<void>;
 }
 
 /**
  * Lightbox (UI-SPEC §2.6): letterboxed frame with 48 px margins, caption and the
  * first line spoken at or after the frame. ←/→ step frames (and set the playhead
  * behind), ⤓ saves to ~/Downloads, Esc or ✕ closes, 150 ms fades, focus trapped
- * while open and restored on close. Click toggles fit / actual size.
+ * while open and restored on close. Click toggles fit / actual size. T shows the
+ * text read off the snapshot in a side panel, where it can be selected or copied.
  */
-export function Lightbox({ open, frames, index, segments, speakerName, onStep, onClose, onSave }: LightboxProps) {
+export function Lightbox({ open, frames, index, segments, speakerName, onStep, onClose, onSave, onCopyText }: LightboxProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [zoomed, setZoomed] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
+  const [showText, setShowText] = useState(false);
   const transition = useMotionTransition(fade);
   const frame = frames[index] ?? null;
 
@@ -67,6 +71,9 @@ export function Lightbox({ open, frames, index, segments, speakerName, onStep, o
       e.preventDefault();
       const next = e.shiftKey ? (i <= 0 ? list.length - 1 : i - 1) : i < 0 || i === list.length - 1 ? 0 : i + 1;
       list[next]?.focus();
+    } else if (e.key === "t" || e.key === "T") {
+      e.preventDefault();
+      setShowText((v) => !v);
     } else if (e.key === "0") {
       setZoomed(false);
     } else if (e.key === "1") {
@@ -75,9 +82,15 @@ export function Lightbox({ open, frames, index, segments, speakerName, onStep, o
   };
 
   const save = async () => {
-    const path = await onSave();
-    setSaved(path);
+    await onSave();
+    setSaved("Saved to Downloads");
   };
+  const copy = async (text: string) => {
+    await onCopyText(text);
+    setSaved("Text copied");
+  };
+  const text = frame?.text ?? null;
+  const panel = showText && text !== null;
 
   const quote = frame ? segmentAtOrAfter(segments, frame.offset_ms) : null;
   if (typeof document === "undefined") return null;
@@ -105,7 +118,7 @@ export function Lightbox({ open, frames, index, segments, speakerName, onStep, o
                 <AnimatePresence initial={false}>
                   {saved ? (
                     <motion.span key="saved" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transition}>
-                      Saved to Downloads
+                      {saved}
                     </motion.span>
                   ) : null}
                 </AnimatePresence>
@@ -113,11 +126,12 @@ export function Lightbox({ open, frames, index, segments, speakerName, onStep, o
               <span className={[styles.count, "mt-tabular"].join(" ")}>
                 {index + 1} of {frames.length}
               </span>
+              <IconButton icon="text.alignleft" label={showText ? "Hide text" : "Show text on this snapshot"} disabled={text === null} aria-pressed={panel} onClick={() => setShowText((v) => !v)} />
               <IconButton icon="square.and.arrow.down" label="Save to Downloads" onClick={() => void save()} />
             </div>
           </div>
 
-          <div className={[styles.stage, zoomed ? styles.zoomed : ""].join(" ")}>
+          <div className={[styles.stage, zoomed ? styles.zoomed : "", panel ? styles.withText : ""].join(" ")}>
             <div className={styles.imgWrap}>
               <AnimatePresence initial={false}>
                 <motion.img
@@ -139,6 +153,16 @@ export function Lightbox({ open, frames, index, segments, speakerName, onStep, o
               </AnimatePresence>
             </div>
           </div>
+
+          {panel ? (
+            <aside className={styles.text} aria-label="Text on this snapshot">
+              <div className={styles.textHead}>
+                <span>Text on screen</span>
+                <IconButton icon="doc.on.doc" label="Copy text" iconSize={12} onClick={() => void copy(text)} />
+              </div>
+              <pre className={styles.textBody}>{text}</pre>
+            </aside>
+          ) : null}
 
           <div className={styles.captions}>
             <span className={styles.title}>

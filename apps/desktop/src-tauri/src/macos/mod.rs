@@ -14,5 +14,6 @@ pub mod power;
 pub mod process;
 pub mod recycle;
 pub mod tcc;
+#[cfg(feature = "desktop")]
 pub mod titlebar;
 pub(crate) mod util;

@@ -66,11 +66,14 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
+      # The macOS build script wants every bundled helper to exist, so the helpers come first.
+      - name: Swift helpers
+        run: scripts/build-native.sh
+      - name: Stand-ins for the speech binaries
+        run: scripts/ci-standin-binaries.sh
       # The same checks as Linux, here compiling the macOS-only code (titlebar, panels, permissions).
       - name: Rust checks
         run: scripts/ci-linux.sh
-      - name: Swift helpers
-        run: scripts/build-native.sh
       - name: Debug app bundle
         working-directory: apps/desktop
         run: |

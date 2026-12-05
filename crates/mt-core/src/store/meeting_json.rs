@@ -204,7 +204,7 @@ impl MeetingJson {
         let mut changed = false;
         for name in names {
             let name = name.trim();
-            if name.is_empty() {
+            if name.is_empty() || super::speakers::is_non_person_name(name) {
                 continue;
             }
             let norm = super::speakers::normalise_name(name);

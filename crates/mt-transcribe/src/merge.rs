@@ -49,9 +49,9 @@ pub struct MergeResult {
 /// speaker_source == diarization from an earlier run are re-evaluated (rerun_diarization).
 ///
 /// AX/cluster reconciliation by overlap happens here, because only here are both the clusters and the per-line AX
-/// labels known: when at least 60 % of a cluster's speech (ms) is on lines already labelled with one AX name, the
-/// cluster *is* that person and its unlabelled lines take the AX key (the AX record gains the cluster id) instead
-/// of a new "Speaker N" record.
+/// labels known: when one AX name leads a cluster (see [`cluster_is_named`]), the cluster *is* that person and its
+/// unlabelled lines take the AX key (the AX record gains the cluster id) instead of a new "Speaker N" record.
+/// Several clusters may take the same name; that is how an over-split voice becomes one speaker again.
 pub fn merge_clusters(
     lines: &[TranscriptLine],
     clusters: &[Cluster],
@@ -95,7 +95,7 @@ pub fn merge_clusters(
         if let Some((key, ms)) = per_key
             .iter()
             .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.as_str().cmp(a.0.as_str())))
-            && *ms as f64 / total as f64 >= AX_RECONCILE_SHARE
+            && cluster_is_named(*ms, per_key.values().sum(), total)
             && speakers.contains(key)
         {
             if let Some(r) = speakers.get_mut(key)
@@ -376,6 +376,24 @@ pub fn suggestions(
 
 /// Share of a cluster's speech that one AX name must cover for the cluster to be that person.
 pub const AX_RECONCILE_SHARE: f64 = 0.60;
+/// Share of a cluster's *named* speech that one AX name must hold when names cover only part of the cluster.
+pub const AX_PURITY_SHARE: f64 = 0.70;
+/// Named speech (ms) a cluster needs before [`AX_PURITY_SHARE`] is trusted.
+pub const AX_PURITY_MIN_MS: u64 = 3_000;
+
+/// Whether a cluster belongs to the AX name that leads it.
+///
+/// `top_ms` is the speech on lines carrying the leading name, `named_ms` on lines carrying any AX name, `total_ms`
+/// all of the cluster's speech. Either the name covers [`AX_RECONCILE_SHARE`] of the whole cluster, or it holds
+/// [`AX_PURITY_SHARE`] of the named part and that is at least [`AX_PURITY_MIN_MS`]. The second rule is what names a
+/// cluster when Teams showed names for only part of the call (they appear late, or vanish while the user
+/// presents): the unlabelled rest says nothing against the name, only lines carrying a *different* name do.
+pub fn cluster_is_named(top_ms: u64, named_ms: u64, total_ms: u64) -> bool {
+    let total = total_ms.max(1) as f64;
+    let named = named_ms.max(1) as f64;
+    top_ms as f64 / total >= AX_RECONCILE_SHARE
+        || (top_ms >= AX_PURITY_MIN_MS && top_ms as f64 / named >= AX_PURITY_SHARE)
+}
 
 /// Drops speaker records no transcript line uses (never "me"). Returns how many were removed.
 ///
@@ -677,6 +695,64 @@ mod tests {
             Some("speaker_00")
         );
         assert_ne!(r.lines[2].speaker_key, priya);
+    }
+
+    #[test]
+    fn a_partly_named_cluster_takes_the_name_unless_names_disagree() {
+        // 60 % of the whole cluster.
+        assert!(cluster_is_named(6_000, 6_000, 10_000));
+        // 20 % of the cluster is named, all of it one name, 4 s of evidence: named.
+        assert!(cluster_is_named(4_000, 4_000, 20_000));
+        // Same share, but only 2 s of evidence: not enough.
+        assert!(!cluster_is_named(2_000, 2_000, 10_000));
+        // Two names split the named part 60/40: a mixed cluster stays unnamed.
+        assert!(!cluster_is_named(6_000, 10_000, 30_000));
+
+        let mut t = SpeakerTable::new();
+        let priya = t.key_for_ax_name("Priya Natarajan");
+        let jon = t.key_for_ax_name("Jon Doe");
+        let lines = vec![
+            sys(0, 0, 10_000),
+            sys(1, 11_000, 10_000),
+            line(
+                Source::System,
+                2,
+                22_000,
+                5_000,
+                priya.clone(),
+                SpeakerSource::Ax,
+            ),
+            // A second cluster that is half Priya, half Jon.
+            line(
+                Source::System,
+                3,
+                40_000,
+                5_000,
+                priya.clone(),
+                SpeakerSource::Ax,
+            ),
+            line(
+                Source::System,
+                4,
+                46_000,
+                5_000,
+                jon.clone(),
+                SpeakerSource::Ax,
+            ),
+            sys(5, 52_000, 5_000),
+        ];
+        let clusters = vec![
+            cl(0, 27_000, "speaker_00"),
+            cl(40_000, 57_000, "speaker_01"),
+        ];
+        let r = merge_clusters(&lines, &clusters, &mut t, &MergeOptions::default());
+        assert_eq!(
+            r.lines[0].speaker_key, priya,
+            "named on 5 s of 25 s, nobody else"
+        );
+        assert_eq!(r.lines[1].speaker_key, priya);
+        assert_ne!(r.lines[5].speaker_key, priya, "mixed cluster");
+        assert_ne!(r.lines[5].speaker_key, jon);
     }
 
     #[test]

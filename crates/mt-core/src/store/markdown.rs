@@ -155,6 +155,9 @@ fn render_header(
     let app = match meeting.app {
         App::Teams => "Microsoft Teams",
         App::Manual => "Manual recording",
+        App::Zoom => "Zoom",
+        App::Meet => "Google Meet",
+        App::Slack => "Slack huddle",
     };
     let _ = writeln!(out, "- **App:** {app}");
     let participants = if meeting.participants.is_empty() {

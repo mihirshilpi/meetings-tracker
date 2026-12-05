@@ -13,7 +13,7 @@ export type ProcessingStage = "finalising" | "diarizing" | "indexing";
 export interface MeetingSummary {
   id: string;
   title: string | null;
-  app: "teams" | "manual";
+  app: "teams" | "manual" | "zoom" | "meet" | "slack";
   started_at: string;
   ended_at: string | null;
   duration_ms: number;
@@ -33,10 +33,38 @@ export interface Speaker {
   speech_ms: number;
 }
 
+export interface CalendarStatus {
+  authorized: boolean;
+  status: string; // "authorized" | "not_determined" | "denied" | "restricted" | "write_only" | "unavailable"
+}
+
+export interface CalendarPerson {
+  name: string | null;
+  email: string | null;
+  status: string | null; // "accepted" | "declined" | "tentative" | "pending" | "unknown"
+  is_self: boolean;
+}
+
+/** The calendar event a meeting was matched to. Invitees are kept apart from `participants` (people seen or heard). */
+export interface CalendarLink {
+  event_id: string;
+  series_id?: string | null; // meetings of one recurring series share it
+  event_title: string;
+  start: string;
+  end: string;
+  organizer?: CalendarPerson | null;
+  expected_attendees: CalendarPerson[];
+  join_kind?: string | null; // "teams" | "zoom" | "meet" | "slack"
+  confidence: "confident" | "weak";
+  matched_by: string[];
+}
+
 export interface MeetingDetail extends MeetingSummary {
   speakers: Speaker[];
   folder_path: string;
   has_audio: boolean;
+  calendar?: CalendarLink | null;
+  series_meetings?: number; // other stored meetings of the same recurring series
 }
 
 export interface Segment {
@@ -67,7 +95,7 @@ export interface Frame {
 
 export interface DetectedCall {
   call_id: string;
-  app: "teams";
+  app: MeetingSummary["app"]; // never "manual"
   title: string | null;
   participant_count: number | null;
   detected_at: string;
@@ -147,6 +175,11 @@ export interface Settings {
   storage_location: string;
   onboarding_complete: boolean;
   accessibility_nudge_dismissed: boolean;
+  on_call_zoom: "ask" | "always" | "never"; // "ask"
+  on_call_meet: "ask" | "always" | "never"; // "ask"
+  on_call_slack: "ask" | "always" | "never"; // "ask"
+  min_call_seconds: number; // 15; 0..600, 0 keeps every call
+  calendar_meetings_only: boolean; // false
 }
 
 /* ───────────────────────── 10.2 Query results ───────────────────────── */
@@ -332,6 +365,11 @@ export interface Commands {
   /** Copies meetings-mcp back from the bundle resources; returns the refreshed config. */
   reinstall_mcp: { args: void; result: McpConfig };
   get_app_info: { args: void; result: AppInfo };
+  /** Calendar access as macOS has it now; never prompts. */
+  calendar_status: { args: void; result: CalendarStatus };
+  /** Shows the system's calendar prompt once; afterwards only reports the status. */
+  request_calendar_access: { args: void; result: CalendarStatus };
+  open_calendar_privacy_pane: { args: void; result: void };
   /** Shows (or focuses) the Settings window, optionally on a pane. Replaces the old `mt:open-settings` DOM event. */
   open_settings: { args: { pane?: SettingsPaneId }; result: void };
   /** Shows the onboarding window ("Set Up Again…"). */

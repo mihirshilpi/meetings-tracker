@@ -26,7 +26,7 @@ impl SettingsFile {
 }
 
 /// Every field name of `Settings`, in UI-SPEC 10.4 order; `merge_partial` reports changes with these.
-pub const FIELD_NAMES: [&str; 14] = [
+pub const FIELD_NAMES: [&str; 19] = [
     "on_call",
     "record_shortcut",
     "show_menu_bar_timer",
@@ -41,7 +41,15 @@ pub const FIELD_NAMES: [&str; 14] = [
     "storage_location",
     "onboarding_complete",
     "accessibility_nudge_dismissed",
+    "on_call_zoom",
+    "on_call_meet",
+    "on_call_slack",
+    "min_call_seconds",
+    "calendar_meetings_only",
 ];
+
+/// Largest accepted `min_call_seconds`.
+pub const MAX_MIN_CALL_SECONDS: u32 = 600;
 
 /// UI-SPEC 10.4 default shortcut.
 pub const DEFAULT_RECORD_SHORTCUT: &str = "Control+Alt+Super+R";
@@ -133,7 +141,8 @@ impl Settings {
     /// UI-SPEC 10.4 defaults. storage_location = paths.support_dir.
     pub fn defaults(paths: &AppPaths) -> Self {
         Self {
-            on_call: OnCall::Ask,
+            // Teams records by itself out of the box (owner's decision, 2026-12-03); the other apps ask first.
+            on_call: OnCall::Always,
             record_shortcut: DEFAULT_RECORD_SHORTCUT.to_owned(),
             show_menu_bar_timer: true,
             launch_at_login: true,
@@ -147,6 +156,11 @@ impl Settings {
             storage_location: paths.support_dir.to_string(),
             onboarding_complete: false,
             accessibility_nudge_dismissed: false,
+            on_call_zoom: OnCall::Ask,
+            on_call_meet: OnCall::Ask,
+            on_call_slack: OnCall::Ask,
+            min_call_seconds: crate::ipc::DEFAULT_MIN_CALL_SECONDS,
+            calendar_meetings_only: false,
             extra: serde_json::Map::new(),
         }
     }
@@ -264,6 +278,12 @@ impl Settings {
                 self.snapshot_sensitivity
             )));
         }
+        if self.min_call_seconds > MAX_MIN_CALL_SECONDS {
+            return Err(settings_err(format!(
+                "min_call_seconds must be 0..={MAX_MIN_CALL_SECONDS}, got {}",
+                self.min_call_seconds
+            )));
+        }
         validate_shortcut(&self.record_shortcut)?;
         if !Utf8Path::new(&self.storage_location).is_absolute() {
             return Err(settings_err(format!(
@@ -272,6 +292,19 @@ impl Settings {
             )));
         }
         Ok(())
+    }
+
+    /// What to do when a call of `app` starts. `on_call` is the Microsoft Teams policy (its original meaning);
+    /// a manual recording is never "detected", so it maps to `Never`.
+    pub fn on_call_for(&self, app: crate::ipc::App) -> OnCall {
+        use crate::ipc::App;
+        match app {
+            App::Teams => self.on_call,
+            App::Zoom => self.on_call_zoom,
+            App::Meet => self.on_call_meet,
+            App::Slack => self.on_call_slack,
+            App::Manual => OnCall::Never,
+        }
     }
 
     /// The engine actually used: `whisper` is accepted and stored but resolves to Orukeet in v1 (BACKEND-SPEC 5.5).
@@ -333,7 +366,7 @@ mod tests {
         assert_eq!(
             v,
             json!({
-                "on_call": "ask",
+                "on_call": "always",
                 "record_shortcut": "Control+Alt+Super+R",
                 "show_menu_bar_timer": true,
                 "launch_at_login": true,
@@ -346,7 +379,12 @@ mod tests {
                 "keep_audio": false,
                 "storage_location": p.support_dir.as_str(),
                 "onboarding_complete": false,
-                "accessibility_nudge_dismissed": false
+                "accessibility_nudge_dismissed": false,
+                "on_call_zoom": "ask",
+                "on_call_meet": "ask",
+                "on_call_slack": "ask",
+                "min_call_seconds": 15,
+                "calendar_meetings_only": false
             })
         );
         s.validate().expect("defaults are valid");
@@ -487,5 +525,55 @@ mod tests {
         let mut s = Settings::defaults(&p);
         s.engine = EngineKind::Whisper;
         assert_eq!(s.effective_engine(), EngineKind::Orukeet);
+    }
+
+    #[test]
+    fn per_app_policy_and_short_call_defaults() {
+        use crate::ipc::App;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        let paths = AppPaths::for_root(&root);
+        let s = Settings::defaults(&paths);
+        assert_eq!(s.on_call_for(App::Teams), OnCall::Always);
+        for app in [App::Zoom, App::Meet, App::Slack] {
+            assert_eq!(s.on_call_for(app), OnCall::Ask, "{app:?}");
+        }
+        assert_eq!(s.on_call_for(App::Manual), OnCall::Never);
+        assert_eq!(s.min_call_seconds, 15);
+        assert!(!s.calendar_meetings_only);
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_new_fields_keeps_its_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        let paths = AppPaths::for_root(&root);
+        paths.ensure_dirs().expect("dirs");
+        std::fs::write(
+            &paths.settings_path,
+            r#"{"schema_version":1,"on_call":"ask","keep_audio":true,"min_call_seconds":9000}"#,
+        )
+        .expect("write");
+        let s = Settings::load_or_default(&paths).expect("load");
+        assert_eq!(
+            s.on_call,
+            OnCall::Ask,
+            "an existing choice is not replaced by the new default"
+        );
+        assert!(s.keep_audio);
+        assert_eq!(s.on_call_zoom, OnCall::Ask);
+        assert_eq!(
+            s.min_call_seconds, 15,
+            "an out-of-range value falls back to the default on its own"
+        );
+        let mut s = s;
+        let changed = s
+            .merge_partial(serde_json::json!({"on_call_meet": "always", "min_call_seconds": 30}))
+            .expect("merge");
+        assert_eq!(changed, vec!["on_call_meet", "min_call_seconds"]);
+        assert!(
+            s.merge_partial(serde_json::json!({"min_call_seconds": 601}))
+                .is_err()
+        );
     }
 }

@@ -1,4 +1,4 @@
-//! `DetectionService`: owns the shared mic listener + observer, the `TeamsDetector`, prompt timers and the
+//! `DetectionService`: owns the shared mic listener + observer, the `DetectorSet` (one detector per meeting app), prompt timers and the
 //! `on_call` policy (BACKEND-SPEC 1.5, 4.2 notes).
 //!
 //! The service folds mic-listener and observer broadcasts plus a 1 s tick into the detector, emits the `call://*`
@@ -8,8 +8,9 @@
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use mt_capture::adapters::DetectorSet;
 use mt_capture::auto_end::StopReason;
-use mt_capture::detector::{DetectorInput, DetectorOutput, DetectorState, TeamsDetector};
+use mt_capture::detector::{DetectorInput, DetectorOutput, DetectorState};
 use mt_capture::mic_listener::MicListenerShared;
 use mt_capture::observer::{OBSERVER_UNAVAILABLE, ObserverEvent, ObserverShared};
 use mt_core::ids::CallId;
@@ -59,18 +60,20 @@ pub struct DetectionContext {
 }
 
 pub struct DetectionService {
-    detector: parking_lot::Mutex<TeamsDetector>,
+    detector: parking_lot::Mutex<DetectorSet>,
     mic_listener: Option<Arc<MicListenerShared>>,
     observer: Option<ObserverShared>,
     events: Arc<dyn EventSink>,
     ctx: OnceLock<DetectionContext>,
     self_ref: OnceLock<Weak<DetectionService>>,
     cancel: CancellationToken,
+    /// Where the signal timeline is appended (`detection-YYYY-MM-DD.ndjson`); unset: not written.
+    timeline_dir: OnceLock<std::path::PathBuf>,
 }
 
 impl DetectionService {
     pub fn new(
-        detector: TeamsDetector,
+        detector: DetectorSet,
         mic_listener: Option<Arc<MicListenerShared>>,
         observer: Option<ObserverShared>,
         events: Arc<dyn EventSink>,
@@ -83,6 +86,7 @@ impl DetectionService {
             ctx: OnceLock::new(),
             self_ref: OnceLock::new(),
             cancel: CancellationToken::new(),
+            timeline_dir: OnceLock::new(),
         }
     }
 
@@ -92,6 +96,61 @@ impl DetectionService {
         if self.ctx.set(ctx).is_err() {
             tracing::warn!("detection: context already attached");
         }
+    }
+
+    /// Turns on the signal timeline log: every change of the detector's signals is appended as one JSON line to
+    /// `<dir>/detection-YYYY-MM-DD.ndjson` (UTC day), so a call can be checked from files afterwards.
+    pub fn set_timeline_dir(&self, dir: impl Into<std::path::PathBuf>) {
+        let _ = self.timeline_dir.set(dir.into());
+    }
+
+    /// Appends the detector's new timeline entries to today's file. Failures are logged once per call site and
+    /// never affect detection.
+    fn flush_timeline(&self) {
+        let entries = self.detector.lock().take_timeline();
+        let Some(dir) = self.timeline_dir.get() else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        if let Err(e) = append_timeline(dir, &entries) {
+            tracing::debug!(error = %e, dir = %dir.display(), "detection: timeline not written");
+        }
+    }
+
+    /// Routes a batch. A `CallEnded` directly followed by a `CallDetected` is the detector's split of two meetings
+    /// joined without a gap: the old recording must be finished before the new call is acted on, so the pair is
+    /// handed over in order instead of as two independent tasks.
+    pub fn route_all(&self, outputs: Vec<DetectorOutput>) {
+        self.flush_timeline();
+        let mut it = outputs.into_iter().peekable();
+        while let Some(out) = it.next() {
+            if let DetectorOutput::CallEnded { call_id } = &out
+                && matches!(it.peek(), Some(DetectorOutput::CallDetected(_)))
+                && let Some(DetectorOutput::CallDetected(next)) = it.next()
+            {
+                self.route_switch(call_id.clone(), next);
+                continue;
+            }
+            self.route(out);
+        }
+    }
+
+    fn route_switch(&self, ended: CallId, next: ipc::DetectedCall) {
+        let Some(ctx) = self.ctx.get() else {
+            tracing::warn!("detection: no context attached; switch dropped");
+            return;
+        };
+        tracing::info!(ended = %ended, next = %next.call_id, "detection: next meeting joined without a gap");
+        events::emit_call_ended(
+            self.events.as_ref(),
+            &ipc::CallEndedEvent {
+                call_id: ended.clone(),
+            },
+        );
+        ctx.hooks.call_gone(&ended);
+        self.on_detected(ctx, next, Some(ended));
     }
 
     /// Spawns the input loop (mic listener + observer broadcasts + 1 s tick).
@@ -164,9 +223,7 @@ impl DetectionService {
                     out
                 }
             };
-            for out in outputs {
-                self.route(out);
-            }
+            self.route_all(outputs);
         }
         tracing::info!("detection stopped");
     }
@@ -197,6 +254,9 @@ impl DetectionService {
                 if let Some(w) = &snap.windows {
                     out.extend(self.step(DetectorInput::Windows(w)));
                 }
+                for w in snap.app_windows.values() {
+                    out.extend(self.detector.lock().observe_app_windows(Instant::now(), w));
+                }
                 if !snap.roster.is_empty() {
                     out.extend(self.detector.lock().observe_roster(&snap.roster));
                 }
@@ -211,6 +271,10 @@ impl DetectionService {
             ObserverEvent::Windows(w) => self.step(DetectorInput::Windows(w)),
             ObserverEvent::Roster { participants, .. } => {
                 self.detector.lock().observe_roster(participants)
+            }
+            ObserverEvent::CallControls(c) => self.detector.lock().observe_controls(Some(*c)),
+            ObserverEvent::AppWindows(w) => {
+                self.detector.lock().observe_app_windows(Instant::now(), w)
             }
             ObserverEvent::Error { code, .. } if code == OBSERVER_UNAVAILABLE => {
                 tracing::warn!("detection: observer unavailable; mic-only detection");
@@ -250,7 +314,7 @@ impl DetectionService {
             return;
         };
         match out {
-            DetectorOutput::CallDetected(call) => self.on_detected(ctx, call),
+            DetectorOutput::CallDetected(call) => self.on_detected(ctx, call, None),
             DetectorOutput::CallTitleUpdated {
                 call_id,
                 title,
@@ -258,6 +322,8 @@ impl DetectionService {
             } => {
                 if let Some(c) = self.controller() {
                     c.on_call_title(&call_id, &title, participant_count);
+                    // A title that just became readable can turn a weak calendar guess into a match.
+                    tokio::spawn(async move { c.link_calendar_for_call(&call_id).await });
                 }
             }
             DetectorOutput::CallEnded { call_id } => {
@@ -268,7 +334,7 @@ impl DetectionService {
                     },
                 );
                 ctx.hooks.call_gone(&call_id);
-                let reason = if self.detector.lock().teams_running() {
+                let reason = if self.detector.lock().app_running_for(&call_id) {
                     StopReason::MicReleased
                 } else {
                     StopReason::ProcessExit
@@ -303,12 +369,36 @@ impl DetectionService {
         }
     }
 
-    fn on_detected(&self, ctx: &DetectionContext, call: ipc::DetectedCall) {
+    /// `after`: the call the detector ended in the same step (a split). Its recording, if any, is finished first
+    /// and does not count as "while recording".
+    fn on_detected(&self, ctx: &DetectionContext, call: ipc::DetectedCall, after: Option<CallId>) {
         let controller = self.controller();
         let live = controller.as_ref().and_then(|c| c.live_meeting());
+        let live_is_ended_call = after.is_some()
+            && live
+                .as_ref()
+                .is_some_and(|(_, id)| id.as_ref() == after.as_ref());
+        // Finishes the previous call's recording (in order, before anything is started for the new one).
+        let finish_previous = {
+            let controller = controller.clone();
+            let after = after.clone();
+            move || async move {
+                let (Some(c), Some(ended)) = (controller, after) else {
+                    return;
+                };
+                c.on_call_ended(&ended, StopReason::MicReleased).await;
+                if c.live_meeting()
+                    .is_some_and(|(_, id)| id.as_ref() == Some(&ended))
+                    && let Err(e) = c.stop(StopCause::Switch).await
+                {
+                    tracing::warn!(error = %e, "switch: stop failed");
+                }
+            }
+        };
+        let live = if live_is_ended_call { None } else { live };
         let while_recording = live.is_some();
         let can_record = ctx.permissions.screen();
-        let policy = ctx.settings.read().on_call;
+        let policy = ctx.settings.read().on_call_for(call.app);
         let ev = ipc::CallDetectedEvent {
             call: call.clone(),
             while_recording,
@@ -320,21 +410,47 @@ impl DetectionService {
         tracing::info!(call_id = %call.call_id, ?action, ?policy, can_record, while_recording, "call detected");
         match action {
             CallAction::Prompt => {
+                tokio::spawn(finish_previous());
                 self.step(DetectorInput::PromptShown);
                 ctx.hooks.call_prompt(&call, false);
             }
-            CallAction::PromptBlocked => ctx.hooks.call_prompt(&call, true),
+            CallAction::PromptBlocked => {
+                tokio::spawn(finish_previous());
+                ctx.hooks.call_prompt(&call, true)
+            }
             CallAction::StartRecording => {
                 if let Some(c) = controller {
+                    // "Only record meetings on my calendar automatically": a call with no calendar event (or a
+                    // calendar that cannot be read) asks first instead.
+                    let calendar_only = ctx.settings.read().calendar_meetings_only;
+                    let hooks = ctx.hooks.clone();
+                    let this = self.self_ref.get().and_then(Weak::upgrade);
                     tokio::spawn(async move {
-                        if let Err(e) = c.start(StartArgs::Teams { call }).await {
+                        finish_previous().await;
+                        if calendar_only
+                            && !c
+                                .calendar_match_for(&call)
+                                .await
+                                .is_some_and(|m| m.is_calendar_meeting())
+                        {
+                            tracing::info!(call_id = %call.call_id, "not a calendar meeting; asking instead of recording");
+                            if let Some(d) = this {
+                                d.step(DetectorInput::PromptShown);
+                            }
+                            hooks.call_prompt(&call, false);
+                            return;
+                        }
+                        if let Err(e) = c.start_and_link(StartArgs::Teams { call }).await {
                             tracing::warn!(error = %e, "auto-record failed to start");
                         }
                     });
                 }
             }
-            CallAction::LogOnly => {}
+            CallAction::LogOnly => {
+                tokio::spawn(finish_previous());
+            }
             CallAction::OfferSwitch => {
+                tokio::spawn(finish_previous());
                 // A manual recording without a call adopts the Teams call silently (UI-SPEC 3 "Manual recording").
                 let adopt = live.as_ref().is_some_and(|(_, call_id)| call_id.is_none());
                 // Back-to-back calls with "always record": the live meeting's call is over (stop grace), so the new
@@ -357,7 +473,7 @@ impl DetectionService {
                             if let Err(e) = c.stop(StopCause::Switch).await {
                                 tracing::warn!(error = %e, "switch: stop failed");
                             }
-                            if let Err(e) = c.start(StartArgs::Teams { call }).await {
+                            if let Err(e) = c.start_and_link(StartArgs::Teams { call }).await {
                                 tracing::warn!(error = %e, "switch: auto-record failed to start");
                             }
                         });
@@ -404,17 +520,13 @@ impl DetectionService {
                 ctx.hooks.call_gone(call_id);
             }
         }
-        for o in outputs {
-            self.route(o);
-        }
+        self.route_all(outputs);
     }
 
     /// HUD A timed out (or was closed): `Ignored` by timeout, not by "Not now".
     pub fn prompt_timed_out(&self) {
         let outputs = self.step(DetectorInput::PromptTimedOut);
-        for o in outputs {
-            self.route(o);
-        }
+        self.route_all(outputs);
     }
 
     /// Screen Recording was granted: an A′ prompt becomes A with a fresh timer.
@@ -462,21 +574,43 @@ impl DetectionService {
 impl DetectionLink for DetectionService {
     fn recording_started(&self, call_id: Option<&CallId>) {
         let outputs = self.step(DetectorInput::RecordingStarted { call_id });
-        for o in outputs {
-            self.route(o);
-        }
+        self.route_all(outputs);
     }
 
     fn recording_ended(&self) {
         let outputs = self.step(DetectorInput::RecordingEnded);
-        for o in outputs {
-            self.route(o);
-        }
+        self.route_all(outputs);
     }
 
     fn episode_evidence(&self) -> bool {
         DetectionService::episode_evidence(self)
     }
+}
+
+/// Appends timeline entries as NDJSON to `<dir>/detection-<UTC day of the entry>.ndjson`.
+fn append_timeline(
+    dir: &std::path::Path,
+    entries: &[mt_capture::detector::TimelineEntry],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut open: Option<(String, std::fs::File)> = None;
+    for e in entries {
+        let day = e.at.format("%Y-%m-%d").to_string();
+        if open.as_ref().map(|(d, _)| d) != Some(&day) {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("detection-{day}.ndjson")))?;
+            open = Some((day, file));
+        }
+        if let Some((_, file)) = open.as_mut() {
+            let mut line = serde_json::to_vec(e).map_err(std::io::Error::other)?;
+            line.push(b'\n');
+            file.write_all(&line)?;
+        }
+    }
+    Ok(())
 }
 
 async fn recv_opt<T: Clone>(
@@ -521,7 +655,7 @@ mod tests {
     fn observer_hello_sets_window_capability_and_marks_a_restart() {
         use mt_capture::detector::DetectorConfig;
         let svc = DetectionService::new(
-            TeamsDetector::new(DetectorConfig::default()),
+            DetectorSet::teams_only(DetectorConfig::default()),
             None,
             None,
             Arc::new(crate::events::CollectingSink::default()),
@@ -544,5 +678,40 @@ mod tests {
         assert!(!svc.detector.lock().observer_confirms_calls());
         svc.observer_event(&ObserverEvent::Apps { apps: Vec::new() });
         assert!(svc.detector.lock().teams_running());
+    }
+
+    #[test]
+    fn timeline_is_appended_one_json_line_per_signal_change() {
+        use mt_capture::detector::DetectorConfig;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = DetectionService::new(
+            DetectorSet::teams_only(DetectorConfig::default()),
+            None,
+            None,
+            Arc::new(crate::events::CollectingSink::default()),
+        );
+        svc.set_timeline_dir(dir.path());
+        let mic = mt_capture::mic_listener::ExternalMicState {
+            reliable: true,
+            external_active: true,
+            pids: vec![42],
+        };
+        let out = svc.step(DetectorInput::ExternalMic(&mic));
+        svc.route_all(out);
+        // The same state again adds nothing.
+        let out = svc.step(DetectorInput::ExternalMic(&mic));
+        svc.route_all(out);
+        let day = chrono::Utc::now().format("%Y-%m-%d");
+        let text = std::fs::read_to_string(dir.path().join(format!("detection-{day}.ndjson")))
+            .expect("timeline file");
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json line"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert_eq!(lines[0]["cause"], "mic");
+        assert_eq!(lines[0]["mic_any"], true);
+        assert_eq!(lines[0]["mic_pids"], serde_json::json!([42]));
+        assert_eq!(lines[0]["window"], "none");
     }
 }

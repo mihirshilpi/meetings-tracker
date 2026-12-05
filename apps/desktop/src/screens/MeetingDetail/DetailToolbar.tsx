@@ -73,6 +73,7 @@ export function DetailToolbar({
   const fallback = titleOf(meeting);
   const metaLine = live ? `${appName} · started ${formatTime(meeting.started_at)}` : formatMeetingMeta(meeting);
 
+  const invited = invitedLine(meeting);
   return (
     <header className={styles.toolbar}>
       <div className={styles.strip} data-tauri-drag-region>
@@ -107,9 +108,32 @@ export function DetailToolbar({
       <div className={styles.meta}>
         <div className={[styles.metaLine, "mt-truncate", "mt-tabular"].join(" ")}>{metaLine}</div>
         <ParticipantChips speakers={meeting.speakers} onPick={onPickSpeaker} />
+        {invited ? (
+          <div className={[styles.metaLine, "mt-truncate"].join(" ")} title={invited.full}>
+            {invited.line}
+          </div>
+        ) : null}
       </div>
       <MenuPopover anchorEl={exportAnchor} open={menu === "export"} onClose={() => setMenu(null)} items={exportItems} label="Export" onPick={(id) => onExport(id as ExportKind)} />
       <MenuPopover anchorEl={moreAnchor} open={menu === "more"} onClose={() => setMenu(null)} items={moreItems} label="More" onPick={(id) => onMore(id as MoreAction)} />
     </header>
   );
+}
+
+/**
+ * "Invited: A, B, C and 4 more", from the calendar event the meeting was confidently matched to. These are the
+ * people on the invitation, not the people seen in the call (those are the chips above).
+ */
+function invitedLine(meeting: MeetingDetail): { line: string; full: string } | null {
+  const link = meeting.calendar;
+  if (!link || link.confidence !== "confident") return null;
+  const names = link.expected_attendees.filter((p) => !p.is_self).map((p) => p.name ?? p.email).filter((n): n is string => !!n);
+  if (names.length === 0) return null;
+  const shown = names.slice(0, 4);
+  const rest = names.length - shown.length;
+  const others = meeting.series_meetings ? ` · ${meeting.series_meetings} earlier in this series` : "";
+  return {
+    line: `Invited: ${shown.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}${others}`,
+    full: `Invited: ${names.join(", ")}`,
+  };
 }

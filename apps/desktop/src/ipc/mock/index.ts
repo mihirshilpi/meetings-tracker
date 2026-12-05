@@ -70,8 +70,10 @@ declare global {
   }
 }
 
+let calendarGranted = false;
+
 const defaultSettings: Settings = {
-  on_call: "ask",
+  on_call: "always",
   record_shortcut: "Control+Alt+Super+R",
   show_menu_bar_timer: true,
   launch_at_login: true,
@@ -85,6 +87,11 @@ const defaultSettings: Settings = {
   storage_location: "~/Library/Application Support/MeetingsTracker",
   onboarding_complete: true,
   accessibility_nudge_dismissed: false,
+  on_call_zoom: "ask",
+  on_call_meet: "ask",
+  on_call_slack: "ask",
+  min_call_seconds: 15,
+  calendar_meetings_only: false,
 };
 
 const defaultAppearance: Appearance = {
@@ -494,6 +501,7 @@ export function createMockBackend(): Backend {
       case "open_logs":
       case "report_issue":
       case "open_privacy_pane":
+      case "open_calendar_privacy_pane":
       case "request_permission":
       case "show_main_window":
         if (command === "request_permission") controls.setPermission((args as CommandArgs<"request_permission">).kind, true);
@@ -568,6 +576,11 @@ export function createMockBackend(): Backend {
         return mcpConfig();
       case "get_app_info":
         return { name: "Meetings Tracker", version: "0.1.0", build: "mock" };
+      case "calendar_status":
+        return { authorized: calendarGranted, status: calendarGranted ? "authorized" : "not_determined" };
+      case "request_calendar_access":
+        calendarGranted = true;
+        return { authorized: true, status: "authorized" };
       case "download_model": {
         const { engine } = args as CommandArgs<"download_model">;
         const model = engines.find((e) => e.engine === engine);

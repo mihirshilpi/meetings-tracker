@@ -25,7 +25,7 @@ pub enum ProcessingStage { Finalising, Diarizing, Indexing }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum App { Teams, Manual }
+pub enum App { Teams, Manual, Zoom, Meet, Slack }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +67,10 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub folder_path: String,
     pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<crate::calendar::CalendarLink>,   // the matched calendar event: its title, invitees, series
+    #[serde(default)]
+    pub series_meetings: u32,                     // other stored meetings of the same recurring series
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -167,6 +171,13 @@ pub struct Appearance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnCall { Ask, Always, Never }
+impl OnCall {
+    /// Serde default of the per-app policies added after the first release.
+    pub fn ask() -> Self { OnCall::Ask }
+}
+/// Default of `Settings::min_call_seconds`.
+pub const DEFAULT_MIN_CALL_SECONDS: u32 = 15;
+fn default_min_call_seconds() -> u32 { DEFAULT_MIN_CALL_SECONDS }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -193,6 +204,16 @@ pub struct Settings {
     pub storage_location: String,
     pub onboarding_complete: bool,
     pub accessibility_nudge_dismissed: bool,
+    #[serde(default = "OnCall::ask")]
+    pub on_call_zoom: OnCall,
+    #[serde(default = "OnCall::ask")]
+    pub on_call_meet: OnCall,
+    #[serde(default = "OnCall::ask")]
+    pub on_call_slack: OnCall,
+    #[serde(default = "default_min_call_seconds")]
+    pub min_call_seconds: u32,                    // 0..=600, 0 = keep every call
+    #[serde(default)]
+    pub calendar_meetings_only: bool,
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty", default)]
     pub extra: serde_json::Map<String, serde_json::Value>,   // unknown fields round-trip; never read
 }

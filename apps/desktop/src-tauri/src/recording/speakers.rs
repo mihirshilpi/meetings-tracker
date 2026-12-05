@@ -48,10 +48,10 @@ impl SpeakerResolver {
     /// Adds roster names (deduplicated case/space-insensitively, first spelling wins).
     pub fn record_roster(&mut self, names: &[String]) {
         for n in names {
-            let n = n.trim();
-            if n.is_empty() {
+            let Some(n) = mt_core::store::speakers::clean_participant_name(n) else {
                 continue;
-            }
+            };
+            let n = n.as_str();
             let norm = normalise_name(n);
             if !self.roster.iter().any(|r| normalise_name(r) == norm) {
                 self.roster.push(n.to_owned());

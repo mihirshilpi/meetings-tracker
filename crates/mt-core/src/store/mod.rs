@@ -127,6 +127,8 @@ impl MeetingStore {
             speakers: loaded.speakers.to_ipc(&stats),
             folder_path: loaded.dir.to_string(),
             has_audio: has_audio(&loaded.dir),
+            calendar: loaded.meeting.calendar.clone(),
+            series_meetings: 0,
         }
     }
 

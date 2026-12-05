@@ -8,6 +8,7 @@
  */
 import type {
   AppInfo,
+  CalendarStatus,
   Appearance,
   Backend,
   CommandArgs,
@@ -153,6 +154,9 @@ export const reportIssue = (code: string): Promise<void> => invoke("report_issue
 export const openLogs = (): Promise<void> => invoke("open_logs", undefined);
 export const reinstallMcp = (): Promise<McpConfig> => invoke("reinstall_mcp", undefined);
 export const getAppInfo = (): Promise<AppInfo> => invoke("get_app_info", undefined);
+export const calendarStatus = (): Promise<CalendarStatus> => invoke("calendar_status", undefined);
+export const openCalendarPrivacyPane = (): Promise<void> => invoke("open_calendar_privacy_pane", undefined);
+export const requestCalendarAccess = (): Promise<CalendarStatus> => invoke("request_calendar_access", undefined);
 export const openSettings = (pane?: SettingsPaneId): Promise<void> => invoke("open_settings", pane === undefined ? {} : { pane });
 export const openOnboarding = (): Promise<void> => invoke("open_onboarding", undefined);
 export const closeOnboarding = (): Promise<void> => invoke("close_onboarding", undefined);

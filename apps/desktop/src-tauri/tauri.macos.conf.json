@@ -20,6 +20,7 @@
       "../binaries/macos-mic-listener",
       "../binaries/macos-screen-keyframes",
       "../binaries/macos-meeting-observer",
+      "../binaries/macos-calendar-events",
       "../binaries/sherpa-onnx-online-ws",
       "../binaries/sherpa-onnx-ws",
       "../binaries/sherpa-onnx-diarize",

@@ -26,7 +26,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-let observerVersion = "0.1.0"
+let observerVersion = "0.3.0"
 
 // MARK: - Adapter (data-driven Teams string tables)
 
@@ -410,12 +410,21 @@ struct WatchedApp {
     }
 }
 
+/// A watched-bundle pattern: a plain prefix ("com.microsoft.teams" also matches "com.microsoft.teams2"), or, ending
+/// in "$", the id itself and its dotted children only ("com.apple.Safari$" matches "com.apple.Safari" but not
+/// "com.apple.SafariPlatformSupport.Helper").
+func bundleMatches(_ id: String, _ pattern: String) -> Bool {
+    guard pattern.hasSuffix("$") else { return id.hasPrefix(pattern) }
+    let base = String(pattern.dropLast())
+    return id == base || id.hasPrefix(base + ".")
+}
+
 /// Scans NSWorkspace for apps whose bundle id starts with one of `prefixes`, and maps
 /// every running process whose executable lies inside such an app's bundle to it.
 func scanWatchedApps(prefixes: [String], selfPid: pid_t) -> [WatchedApp] {
     let running = NSWorkspace.shared.runningApplications.filter { app in
         guard let id = app.bundleIdentifier, !app.isTerminated else { return false }
-        return prefixes.contains { id.hasPrefix($0) }
+        return prefixes.contains { bundleMatches(id, $0) }
     }
     guard !running.isEmpty else { return [] }
 
@@ -981,6 +990,9 @@ struct WalkResult {
     var truncated = false
     var timedOut = false
     var hasLeaveControl = false
+    var hasJoinControl = false
+    var hasHoldControl = false
+    var hasStopSharing = false
 }
 
 /// Breadth-first walk of one AX subtree collecting tiles and People-pane rows.
@@ -1033,6 +1045,15 @@ func walkMeetingTree(root: AXUIElement, rootPath: String, parser: LabelParser, m
         if node.role == "AXButton", let text = ownText,
            adapter.leaveLabels.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) {
             result.hasLeaveControl = true
+        }
+        // Other call-state buttons, matched by exact label. "Stop sharing" is in the presenting dumps of
+        // 2026-12-03 (Teams hides Leave while the user shares); "Join now" and "Resume" are Teams' English labels
+        // for the pre-join screen and a held call and have not been seen in a dump yet.
+        if node.role == "AXButton", let text = ownText {
+            let lower = text.lowercased()
+            if lower == "join now" { result.hasJoinControl = true }
+            if lower == "resume" { result.hasHoldControl = true }
+            if lower == "stop sharing" { result.hasStopSharing = true }
         }
 
         let isRosterContainer = ["AXOutline", "AXList", "AXTable"].contains(node.role)
@@ -1143,6 +1164,7 @@ final class AXController: @unchecked Sendable {
     private var tileLabels: [String: (key: String, changedAt: Date)] = [:]
     private var lastTick = Date.distantPast
     private var lastRosterWalk = Date.distantPast
+    private var lastControlsKey = ""
     private var forceRoster = false
     private var hadCallWindow = false
     private var dumpedCallWindows: Set<CGWindowID> = []  // one diagnostics dump per call window
@@ -1282,6 +1304,7 @@ final class AXController: @unchecked Sendable {
             if hadCallWindow {
                 hadCallWindow = false
                 emptyPolls = 0
+                lastControlsKey = ""
                 tileLabels.removeAll()
                 knownNames.removeAll()
                 layoutDumps.removeAll()
@@ -1335,6 +1358,20 @@ final class AXController: @unchecked Sendable {
                 if !hadWebArea && result.foundWebArea && webAreaPid == nil { webAreaPid = pid }
                 if !result.tiles.isEmpty || !result.rosterRows.isEmpty
                     || result.records.contains(where: { !Set(parser.adapter.speakingClasses).isDisjoint(with: $0.domClasses) }) { break }
+            }
+        }
+
+        // What the call window's buttons say about the call's state; the detector uses it to tell the pre-join
+        // screen from the call when window titles alone cannot. Sent on change only.
+        if result.foundWindow && !result.timedOut {
+            let controls: [String: Any] = [
+                "type": "call_controls", "leave": result.hasLeaveControl, "join": result.hasJoinControl,
+                "hold": result.hasHoldControl, "presenting": result.hasStopSharing,
+            ]
+            let key = "\(result.hasLeaveControl)\(result.hasJoinControl)\(result.hasHoldControl)\(result.hasStopSharing)"
+            if key != lastControlsKey {
+                lastControlsKey = key
+                emit(controls)
             }
         }
 
@@ -1529,6 +1566,21 @@ func emitError(code: String, message: String) {
 
 var currentAdapter = Adapter()
 
+/// Whether a window title of a watched app other than Teams can be a call of that app: a Zoom meeting or its
+/// sharing bar, a Slack huddle, a Google Meet tab in a browser. Every other title is withheld (sent as null), so
+/// what the user browses or reads never leaves this process. The app decides what a passed title means
+/// (crates/mt-capture/src/adapters.rs).
+func callTitleHint(bundleId: String, title: String) -> Bool {
+    let lower = title.lowercased()
+    if bundleId.hasPrefix("us.zoom.xos") {
+        return lower.hasPrefix("zoom meeting") || lower.hasPrefix("zoom webinar") || lower.hasPrefix("zoom share")
+    }
+    if bundleId.hasPrefix("com.tinyspeck.slackmacgap") {
+        return lower.hasPrefix("huddle")
+    }
+    return ["Meet - ", "Meet – ", "Meet — ", "Google Meet - Meet", "Google Meet – Meet"].contains { title.hasPrefix($0) }
+}
+
 // MARK: - Observer core (apps + windows on one serial queue)
 
 final class Observer: @unchecked Sendable {
@@ -1583,7 +1635,7 @@ final class Observer: @unchecked Sendable {
             let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
                 guard let self else { return }
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                guard let id = app?.bundleIdentifier, self.prefixes.contains(where: { id.hasPrefix($0) }) else { return }
+                guard let id = app?.bundleIdentifier, self.prefixes.contains(where: { bundleMatches(id, $0) }) else { return }
                 self.queue.async {
                     self.scanApps(force: false)
                     self.pollWindows(force: false)
@@ -1659,6 +1711,40 @@ final class Observer: @unchecked Sendable {
         var targets: [AXTarget] = []
         for app in apps {
             let own = windows.filter { family[$0.ownerPid] == app.pid }
+            let isTeams = classifier.adapter.bundlePrefixes.contains { app.bundleId.hasPrefix($0) }
+            if !isTeams {
+                // Another meeting app or a browser: no classification and no Accessibility walk, only the windows
+                // with the titles that can be a call.
+                var sawCall = false
+                let list: [[String: Any]] = own.map { window in
+                    var title: String? = nil
+                    if let t = window.title, callTitleHint(bundleId: app.bundleId, title: t) {
+                        title = t
+                        sawCall = true
+                    }
+                    return [
+                        "id": Int(window.id),
+                        "title": jsonOrNull(title),
+                        "bounds": [
+                            "x": Double(window.bounds.origin.x), "y": Double(window.bounds.origin.y),
+                            "w": Double(window.bounds.width), "h": Double(window.bounds.height),
+                        ],
+                        "layer": window.layer,
+                        "on_screen": window.onScreen,
+                    ]
+                }
+                if sawCall { lastCallSeen = now }
+                var event: [String: Any] = [
+                    "type": "app_windows", "owner_pid": Int(app.pid), "bundle_id": app.bundleId, "windows": list,
+                ]
+                let key = canonicalKey(event)
+                if force || key != lastWindowsKey[app.pid] {
+                    lastWindowsKey[app.pid] = key
+                    event["ts"] = nowMs()
+                    emit(event)
+                }
+                continue
+            }
             let snapshot = classifier.classify(ownerPid: app.pid, windows: own)
             if snapshot.callWindow != nil { lastCallSeen = now }
             if !own.isEmpty && !snapshot.titlesAvailable && !reportedNoTitles {
@@ -1818,7 +1904,8 @@ func lineJSON(_ object: [String: Any]) -> String {
 }
 
 func runDump(config: Config, adapter: Adapter, toStderr: Bool) -> Int32 {
-    let prefixes = config.bundlePrefixes ?? adapter.bundlePrefixes
+    // Teams only, whatever else is watched: a browser's accessibility tree is the user's browsing.
+    let prefixes = adapter.bundlePrefixes
     var pids: [pid_t] = []
     if let pid = config.dumpPid {
         pids = [pid]

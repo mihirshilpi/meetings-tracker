@@ -1154,6 +1154,11 @@ interface Settings {
   storage_location: string;
   onboarding_complete: boolean;
   accessibility_nudge_dismissed: boolean;
+  on_call_zoom: "ask" | "always" | "never"; // "ask"
+  on_call_meet: "ask" | "always" | "never"; // "ask"
+  on_call_slack: "ask" | "always" | "never"; // "ask"
+  min_call_seconds: number; // 15; 0..600, 0 keeps every call
+  calendar_meetings_only: boolean; // false
 }
 ```
 

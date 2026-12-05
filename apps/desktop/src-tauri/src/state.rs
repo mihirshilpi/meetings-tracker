@@ -137,7 +137,10 @@ impl AppState {
                 TrayStatus::Recording {
                     app_label: match live.as_ref().map(|l| l.app) {
                         Some(mt_core::ipc::App::Teams) => "Teams",
-                        _ => "Manual",
+                        Some(mt_core::ipc::App::Zoom) => "Zoom",
+                        Some(mt_core::ipc::App::Meet) => "Meet",
+                        Some(mt_core::ipc::App::Slack) => "Slack",
+                        Some(mt_core::ipc::App::Manual) | None => "Manual",
                     },
                     elapsed_ms,
                     grace_left_ms: snap
@@ -212,7 +215,7 @@ mod desktop {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use mt_capture::detector::{DetectorConfig, TeamsDetector};
+    use mt_capture::adapters::{DetectorSet, watched_bundle_prefixes};
     use mt_capture::mic_listener::MicListenerShared;
     use mt_capture::observer::{MeetingObserverProtocol, ObserverClient};
     use mt_core::ids::CallId;
@@ -503,7 +506,7 @@ mod desktop {
                     Arc::new(ObserverClient::start(
                         sidecars.clone(),
                         MeetingObserverProtocol {
-                            bundle_prefixes: DetectorConfig::default().bundle_prefixes,
+                            bundle_prefixes: watched_bundle_prefixes(),
                             self_pid: std::process::id(),
                             ax: settings.read().read_speaker_names && permissions.accessibility(),
                             adapter_path: None,
@@ -513,15 +516,22 @@ mod desktop {
                     ))
                 });
             let detection = Arc::new(DetectionService::new(
-                TeamsDetector::new(DetectorConfig::default()),
+                DetectorSet::new(),
                 mic_listener.clone(),
                 observer.clone(),
                 events.clone(),
             ));
+            detection.set_timeline_dir(paths.read().support_dir.join("diagnostics").as_std_path());
 
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());
             let recording = Arc::new(RecordingController::new(events.clone()));
+            recording.set_calendar_source(Arc::new(crate::calendar::HelperCalendar::new(
+                sidecars
+                    .resolve(mt_core::paths::SIDECAR_CALENDAR_EVENTS)
+                    .ok()
+                    .map(|p| p.into_std_path_buf()),
+            )));
             processing.configure(ProcessingDeps {
                 paths: paths.clone(),
                 settings: settings.clone(),
@@ -662,7 +672,7 @@ mod desktop {
                 }
                 (None, _) => StartArgs::Manual,
             };
-            self.recording.start(args).await.map(|_| ())
+            self.recording.start_and_link(args).await.map(|_| ())
         }
 
         /// Stop the live recording, then record `call_id` (HUD E / `switch_recording`).
@@ -941,7 +951,7 @@ mod desktop {
             tracing::warn!("smoke: MT_FAKE_MIC_WAV is not set; the real microphone is used");
         }
         tracing::info!(secs = SMOKE_RECORD.as_secs(), "smoke: recording");
-        let started = state.recording.start(StartArgs::Manual).await?;
+        let started = state.recording.start_and_link(StartArgs::Manual).await?;
         tokio::time::sleep(SMOKE_RECORD).await;
         state.recording.stop(StopCause::User).await?;
         tokio::time::timeout(

@@ -13,3 +13,6 @@
 .selected { background: var(--fill-selected-inactive); color: var(--label-primary); }
 .selected.key { background: var(--fill-selected); color: var(--accent-text); }
 .label { flex: 1; }
+.count { flex: none; font: var(--type-caption); font-variant-numeric: tabular-nums; color: var(--label-secondary); padding-right: 2px; }
+.selected.key .count { color: color-mix(in srgb, var(--accent-text) 72%, transparent); }
+.menuTarget:not(.selected) { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent); }

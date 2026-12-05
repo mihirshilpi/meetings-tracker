@@ -10,6 +10,7 @@ pub mod automation;
 pub mod consts;
 pub mod error;
 pub mod export;
+pub mod groups;
 pub mod health;
 pub mod ids;
 pub mod index;

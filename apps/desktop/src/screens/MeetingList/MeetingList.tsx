@@ -46,6 +46,8 @@ export function MeetingList() {
   const bytes = useAppStore((s) => s.library.bytes);
   const loaded = useAppStore((s) => s.library.loaded);
   const scope = useAppStore((s) => s.scope);
+  const groups = useAppStore((s) => s.groups);
+  const groupId = useAppStore((s) => s.groupId);
   const selectedId = useAppStore((s) => s.selectedId);
   const windowKey = useAppStore((s) => s.windowKey);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
@@ -144,7 +146,7 @@ export function MeetingList() {
 
   const query = search.query;
   const resultsMode = query.trim() !== "" && search.result !== null;
-  const scoped = search.scope === "selection" && scope !== "all";
+  const scoped = search.scope === "selection" && (scope !== "all" || groupId !== null);
 
   const prevNonce = useRef(focusSearchNonce);
   useEffect(() => {
@@ -224,15 +226,27 @@ export function MeetingList() {
     if (!menu) return [];
     const id = menu.meeting.id;
     const unreadable = menu.meeting.unreadable;
+    // The group the meeting is in is ticked; picking another moves it, "No Group" takes it out.
+    const current = groups.some((g) => g.id === menu.meeting.group_id) ? menu.meeting.group_id : null;
+    const groupItems: ContextMenuItem[] =
+      groups.length === 0 || unreadable
+        ? []
+        : [
+            { kind: "separator" },
+            { kind: "header", label: "Group" },
+            ...groups.map((g): ContextMenuItem => ({ id: `group-${g.id}`, label: g.name, checked: g.id === current, onSelect: () => void actions.setMeetingGroup(id, g.id) })),
+            { id: "group-none", label: "No Group", checked: current === null, onSelect: () => void actions.setMeetingGroup(id, null) },
+          ];
     return [
       { label: "Open", onSelect: () => selectNow(id) },
       { label: "Copy Transcript", disabled: unreadable, onSelect: () => void copyTranscript(id, false) },
       { label: "Copy for Claude", disabled: unreadable, onSelect: () => void copyTranscript(id, true) },
       { label: "Reveal in Finder", onSelect: () => void revealInFinder(id) },
+      ...groupItems,
       { kind: "separator" },
       { label: "Delete Meeting…", onSelect: () => void actions.deleteMeeting(id) },
     ];
-  }, [menu, selectNow, actions]);
+  }, [menu, selectNow, actions, groups]);
 
   /* ───────── Library keyboard ───────── */
 
@@ -305,7 +319,7 @@ export function MeetingList() {
           onClear={clearSearch}
           searchScope={search.scope}
           onSearchScope={actions.setSearchScope}
-          scopable={scope !== "all"}
+          scopable={scope !== "all" || groupId !== null}
           sidebarCollapsed={sidebarCollapsed}
           onSubmit={onFieldSubmit}
           onArrowDown={onFieldArrowDown}

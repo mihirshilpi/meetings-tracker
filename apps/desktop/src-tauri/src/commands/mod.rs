@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod extras;
+pub mod groups;
 pub mod library;
 pub mod live;
 pub mod mcp;
@@ -125,5 +126,13 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         extras::export_now,
         extras::export_all,
         extras::test_meeting_hook,
+        groups::list_groups,
+        groups::create_group,
+        groups::update_group,
+        groups::delete_group,
+        groups::reorder_groups,
+        groups::set_meeting_group,
+        groups::apply_group_rules,
+        groups::add_starter_groups,
     ]
 }

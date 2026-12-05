@@ -25,6 +25,7 @@ const row = (id: string, over: Partial<MeetingSummary> = {}): MeetingSummary => 
   recovered: false,
   unreadable: false,
   processing: null,
+  group_id: null,
   ...over,
 });
 

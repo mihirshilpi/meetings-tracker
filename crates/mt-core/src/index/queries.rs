@@ -33,7 +33,7 @@ const ELLIPSIS: &str = "…";
 
 /// Columns of a `MeetingSummary`, in [`summary_from_row`] order.
 const SUMMARY_COLS: &str = "id, title, app, started_at, ended_at, duration_ms, participants, frame_count, \
-                            recovered, unreadable, processing, started_at_unix";
+                            recovered, unreadable, processing, started_at_unix, group_id";
 
 /// What [`Index::rebuild`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +120,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<(ipc::MeetingSummary, i64
             recovered: row.get::<_, i64>(8)? != 0,
             unreadable: row.get::<_, i64>(9)? != 0,
             processing,
+            group_id: row.get(12)?,
         },
         started_unix,
     ))
@@ -196,8 +197,8 @@ fn upsert_meeting_conn(
     conn.execute(
         "INSERT INTO meetings (id, folder, title, title_source, app, call_id, started_at, started_at_unix, ended_at,
                                duration_ms, participants, frame_count, recovered, truncated, unreadable, indexed_mtime,
-                               speakers_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                               speakers_json, group_id, group_source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(id) DO UPDATE SET
            folder = excluded.folder, title = excluded.title, title_source = excluded.title_source,
            app = excluded.app, call_id = excluded.call_id, started_at = excluded.started_at,
@@ -205,7 +206,8 @@ fn upsert_meeting_conn(
            duration_ms = excluded.duration_ms, participants = excluded.participants,
            frame_count = excluded.frame_count, recovered = excluded.recovered, truncated = excluded.truncated,
            unreadable = excluded.unreadable, indexed_mtime = excluded.indexed_mtime,
-           speakers_json = excluded.speakers_json",
+           speakers_json = excluded.speakers_json, group_id = excluded.group_id,
+           group_source = excluded.group_source",
         params![
             m.id.as_str(),
             folder.as_str(),
@@ -224,6 +226,8 @@ fn upsert_meeting_conn(
             unreadable,
             indexed_mtime,
             speakers,
+            m.group_id,
+            enum_str(&m.group_source),
         ],
     )?;
     let rowid: i64 = conn.query_row(
@@ -1103,7 +1107,10 @@ mod tests {
             idx.migrate().expect("migrate"),
             super::super::schema::SCHEMA_VERSION
         );
-        assert_eq!(idx.migrate().expect("migrate again"), 1);
+        assert_eq!(
+            idx.migrate().expect("migrate again"),
+            super::super::schema::SCHEMA_VERSION
+        );
         let n: i64 = idx
             .connection()
             .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))

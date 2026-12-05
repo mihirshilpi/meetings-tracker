@@ -48,6 +48,9 @@ pub struct MeetingSummary {
     pub recovered: bool,
     pub unreadable: bool,
     pub processing: Option<ProcessingStage>,
+    /// The group the meeting is in (a `GroupInfo.id`), or `null`. Groups revision.
+    #[serde(default)]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -241,6 +244,29 @@ pub struct Settings {
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty", default)]
     pub extra: serde_json::Map<String, serde_json::Value>,   // unknown fields round-trip; never read
 }
+
+// ───────────────────────── groups (revision: meeting groups) ─────────────────────────
+
+pub use crate::groups::{Condition as GroupCondition, GroupRules, GroupSource, MatchMode as GroupMatchMode};
+
+/// A group as the sidebar shows it: the definition plus how many meetings are in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupInfo {
+    pub id: String,
+    pub name: String,
+    pub colour_index: u8,
+    pub icon: Option<String>,
+    pub rules: GroupRules,
+    pub meeting_count: u64,
+}
+/// `list_groups`: groups in sidebar order, and how many meetings are in none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupList { pub groups: Vec<GroupInfo>, pub ungrouped: u64 }
+/// Result of `apply_group_rules` and of any group edit that re-files meetings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupRulesResult { pub changed: u32 }
+pub const EVENT_GROUPS_CHANGED: &str = "groups://changed";
+pub type GroupsChangedEvent = GroupList;
 
 // ───────────────────────── 10.2 query responses ─────────────────────────
 

@@ -8,6 +8,9 @@ import type {
   EventHandler,
   EventName,
   Frame,
+  GroupInfo,
+  GroupList,
+  GroupRules,
   HudShowEvent,
   IpcError,
   McpConfig,
@@ -36,6 +39,16 @@ import { createExtras, NOT_HANDLED } from "./extras";
 import { LiveSimulator } from "./live";
 import { problemCatalog } from "./problems";
 import { Rng } from "./random";
+import { cleanRules, emptyRules, firstMatch } from "../../lib/groups";
+
+type MockGroup = Omit<GroupInfo, "meeting_count">;
+const title = (text: string) => ({ kind: "title_contains" as const, text });
+const starterGroups: readonly Omit<MockGroup, "id" | "colour_index">[] = [
+  { name: "1:1s", icon: "person.fill", rules: { match: "any", conditions: [title("1:1"), title("1-1"), title("one on one"), { kind: "people_count", min: 2, max: 2 }] } },
+  { name: "Standups", icon: "clock", rules: { match: "any", conditions: [title("standup"), title("stand-up"), title("daily"), title("scrum")] } },
+  { name: "Client calls", icon: "star.fill", rules: { match: "any", conditions: [title("client"), title("customer")] } },
+  { name: "Interviews", icon: "person", rules: { match: "any", conditions: [title("interview")] } },
+];
 
 /** Dev-only controls exposed as `window.__mock` in mock mode. */
 export interface MockControls {
@@ -234,6 +247,46 @@ export function createMockBackend(): Backend {
     livePosition: () => (live ? { id: live.meetingId, offsetMs: Date.now() - live.startedAt.getTime() } : null),
     reject: (code, message) => new IpcRejection(code, message),
   });
+  /* Groups: definitions in order, plus which meetings the "user" filed by hand (rules leave those alone). */
+  let groups: MockGroup[] = [
+    { id: "g-one2one", name: "1:1s", colour_index: 0, icon: "person.fill", rules: { match: "any", conditions: [title("1:1")] } },
+    { id: "g-syncs", name: "Team syncs", colour_index: 1, icon: "clock", rules: { match: "any", conditions: [title("sync"), title("planning"), title("retro")] } },
+    { id: "g-clients", name: "Client calls", colour_index: 2, icon: "star.fill", rules: { match: "any", conditions: [title("customer"), title("vendor")] } },
+    { id: "g-hiring", name: "Hiring", colour_index: 4, icon: "person", rules: emptyRules() },
+  ];
+  const filedByHand = new Set<string>();
+  const refile = (): number => {
+    let changed = 0;
+    for (const m of meetings) {
+      const d = m.detail;
+      if (filedByHand.has(d.id)) {
+        if (d.group_id === null || groups.some((g) => g.id === d.group_id)) continue;
+        filedByHand.delete(d.id);
+      }
+      const next = firstMatch(summaryOf(d), groups)?.id ?? null;
+      if (next !== d.group_id) {
+        d.group_id = next;
+        changed += 1;
+      }
+    }
+    return changed;
+  };
+  refile();
+  const groupList = (): GroupList => {
+    const out = groups.map((g) => ({ ...g, meeting_count: meetings.filter((m) => m.detail.group_id === g.id).length }));
+    return { groups: out, ungrouped: meetings.length - out.reduce((a, g) => a + g.meeting_count, 0) };
+  };
+  const groupsChanged = (): GroupList => {
+    const list = groupList();
+    bus.emit("groups://changed", list);
+    return list;
+  };
+  const groupNameTaken = (name: string, except?: string): boolean => groups.some((g) => g.id !== except && g.name.toLowerCase() === name.toLowerCase());
+  const cleanGroupName = (name: string): string => {
+    const n = name.trim().split(/\s+/).filter(Boolean).join(" ").slice(0, 60);
+    if (!n) throw new IpcRejection("unknown", "A group needs a name");
+    return n;
+  };
 
   const streams = (): Streams => ({
     mic: permissions.microphone && !problems.get("mic_revoked"),
@@ -358,10 +411,10 @@ export function createMockBackend(): Backend {
     await sleep(command.startsWith("get_") || command === "list_meetings" ? 12 : 0);
     switch (command) {
       case "list_meetings": {
-        const { scope } = args as CommandArgs<"list_meetings">;
+        const { scope, group_id } = args as CommandArgs<"list_meetings">;
         const rows = meetings
           .map((m) => ({ ...summaryOf(m.detail), processing: processing.get(m.detail.id) ?? null }))
-          .filter((s) => inScope(s, scope, now));
+          .filter((s) => inScope(s, scope, now) && (!group_id || s.group_id === group_id));
         return { rows, count: meetings.length, bytes: meetings.reduce((acc, m) => acc + bytesOf(m), 0) + 27_900_000_000 };
       }
       case "get_meeting": {
@@ -583,6 +636,76 @@ export function createMockBackend(): Backend {
         bus.emit("meeting://deleted", { meeting_id: id });
         bus.emit("storage://changed", storage());
         return { deleted: true };
+      }
+      case "list_groups":
+        return groupList();
+      case "create_group": {
+        const a = args as CommandArgs<"create_group">;
+        const name = cleanGroupName(a.name);
+        if (groupNameTaken(name)) throw new IpcRejection("unknown", `There is already a group called “${name}”`);
+        const g: MockGroup = { id: `g-${Date.now().toString(36)}`, name, colour_index: a.colour_index ?? groups.length % 8, icon: a.icon || null, rules: cleanRules((a.rules as GroupRules | undefined) ?? emptyRules()) };
+        groups = [...groups, g];
+        refile();
+        return groupsChanged().groups.find((x) => x.id === g.id);
+      }
+      case "update_group": {
+        const a = args as CommandArgs<"update_group">;
+        const g = groups.find((x) => x.id === a.id);
+        if (!g) throw new IpcRejection("unknown", `No group ${a.id}`);
+        const name = a.name === undefined ? g.name : cleanGroupName(a.name);
+        if (groupNameTaken(name, g.id)) throw new IpcRejection("unknown", `There is already a group called “${name}”`);
+        const next: MockGroup = { ...g, name, colour_index: a.colour_index ?? g.colour_index, icon: a.icon === undefined ? g.icon : a.icon || null, rules: a.rules ? cleanRules(a.rules) : g.rules };
+        groups = groups.map((x) => (x.id === g.id ? next : x));
+        refile();
+        return groupsChanged().groups.find((x) => x.id === g.id);
+      }
+      case "delete_group": {
+        const { id } = args as CommandArgs<"delete_group">;
+        const g = groups.find((x) => x.id === id);
+        if (!g) return { deleted: false };
+        const n = meetings.filter((m) => m.detail.group_id === id).length;
+        const ok = n === 0 || typeof confirm !== "function" || confirm(`Delete the group “${g.name}”?\n\nIts ${n === 1 ? "meeting stays" : `${n} meetings stay`} in your library. Only the group is removed.`);
+        if (!ok) return { deleted: false };
+        groups = groups.filter((x) => x.id !== id);
+        if (live && live.groupId === id) live.groupId = null;
+        refile();
+        groupsChanged();
+        return { deleted: true };
+      }
+      case "reorder_groups": {
+        const { ids } = args as CommandArgs<"reorder_groups">;
+        const named = ids.flatMap((id) => groups.filter((g) => g.id === id));
+        groups = [...named, ...groups.filter((g) => !ids.includes(g.id))];
+        refile();
+        return groupsChanged();
+      }
+      case "set_meeting_group": {
+        const { id, group_id } = args as CommandArgs<"set_meeting_group">;
+        if (group_id !== null && !groups.some((g) => g.id === group_id)) throw new IpcRejection("unknown", `No group ${group_id}`);
+        if (live && live.meetingId === id) {
+          live.groupId = group_id;
+          bus.emit("meeting://updated", live.summary());
+        } else {
+          const m = findMeeting(id);
+          if (!m) throw new IpcRejection("not_found", `No meeting ${id}`);
+          m.detail.group_id = group_id;
+          filedByHand.add(id);
+          bus.emit("meeting://updated", summaryOf(m.detail));
+        }
+        groupsChanged();
+        return undefined;
+      }
+      case "apply_group_rules": {
+        const changed = refile();
+        groupsChanged();
+        return { changed };
+      }
+      case "add_starter_groups": {
+        for (const s of starterGroups) {
+          if (!groupNameTaken(s.name)) groups = [...groups, { ...s, id: `g-${groups.length}${Date.now().toString(36)}`, colour_index: groups.length % 8 }];
+        }
+        refile();
+        return groupsChanged();
       }
       case "export_markdown":
       case "reveal_in_finder":

@@ -9,6 +9,7 @@ pub mod deeplink;
 pub mod detection;
 pub mod events;
 pub mod extras;
+pub mod groups;
 pub mod hooks;
 pub mod hud;
 pub mod live;

@@ -336,7 +336,7 @@ fn journal_from_meeting(m: &MeetingJson) -> RecordingJournal {
 }
 
 /// Valid meeting folders under `meetings_dir`, sorted by id. A missing `meetings_dir` is empty.
-pub(crate) fn list_meeting_dirs(meetings_dir: &Utf8Path) -> Result<Vec<(MeetingId, Utf8PathBuf)>> {
+pub fn list_meeting_dirs(meetings_dir: &Utf8Path) -> Result<Vec<(MeetingId, Utf8PathBuf)>> {
     let rd = match meetings_dir.read_dir_utf8() {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

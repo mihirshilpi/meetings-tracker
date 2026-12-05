@@ -83,3 +83,27 @@
   transition: var(--t-hover);
 }
 .help:hover { color: var(--label-primary); background: var(--fill-secondary); }
+/* "Groups" caption with its + button; the button shows while the sidebar is hovered or it has focus. */
+.captionRow { display: flex; align-items: center; justify-content: space-between; margin-top: var(--s-3); }
+.captionRow .caption { flex: 1; }
+.add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  border-radius: 5px;
+  flex: none;
+  color: var(--label-secondary);
+  opacity: 0;
+  transition: opacity 120ms ease-out, background-color 120ms ease-out;
+}
+.sidebar:hover .add, .add:focus-visible { opacity: 1; }
+.add:hover { background: var(--fill-quaternary); color: var(--label-primary); }
+.add:active { background: var(--fill-tertiary); }
+
+.emptyGroups { padding: 2px var(--s-2) var(--s-2); font: var(--type-caption); color: var(--label-secondary); }
+.emptyGroups p { margin: 0 0 var(--s-1); }
+.link { font: var(--type-caption); color: var(--accent); border-radius: 3px; }
+.link:hover { text-decoration: underline; }

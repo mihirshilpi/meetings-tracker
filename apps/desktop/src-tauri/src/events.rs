@@ -156,6 +156,11 @@ pub fn emit_meeting_updated(sink: &dyn EventSink, payload: &MeetingUpdatedEvent)
     send(sink, EmitTarget::All, EVENT_MEETING_UPDATED, payload);
 }
 
+/// `EVENT_GROUPS_CHANGED`: the groups, their order or their counts changed.
+pub fn emit_groups_changed(sink: &dyn EventSink, payload: &GroupsChangedEvent) {
+    send(sink, EmitTarget::All, EVENT_GROUPS_CHANGED, payload);
+}
+
 /// `EVENT_MEETING_DELETED`.
 pub fn emit_meeting_deleted(sink: &dyn EventSink, payload: &MeetingDeletedEvent) {
     send(sink, EmitTarget::All, EVENT_MEETING_DELETED, payload);

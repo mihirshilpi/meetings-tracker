@@ -39,7 +39,8 @@ title, start/end time (UTC, ISO 8601), duration, participants (speaker names, th
 person who recorded) and the number of screen snapshots. Start here to find a meeting: use `from`/`to` for a date \
 range (\"yesterday's standup\", \"all meetings this week\" when planning a sprint) and `query` to match words in the \
 title or participant names (prefix match, every word must match, e.g. \"priya q4\"). To find meetings by what was \
-said, use search_transcripts instead. `ended_at: null` means the meeting is still being recorded. Read-only.";
+said, use search_transcripts instead. `group` narrows the list to one of the user's groups (see list_groups) and each \
+entry's `group` names the one it is in. `ended_at: null` means the meeting is still being recorded. Read-only.";
 
 /// `get_meeting` description shown to the model.
 pub const GET_MEETING_DESCRIPTION: &str = "Read one meeting's transcript. The default format \"markdown\" returns a \
@@ -95,6 +96,13 @@ large: fetch only what you need. Read-only.";
 pub const MAX_CLIP_MS: u64 = 60_000;
 /// MIME type of an audio clip.
 pub const WAV_MIME: &str = "audio/wav";
+/// `list_groups` description shown to the model.
+pub const LIST_GROUPS_DESCRIPTION: &str = "List the groups the user sorts meetings into in Meetings Tracker, for \
+example \"1:1s\", \"Standups\" or \"Client calls\": the kinds of conversation they have. Each entry has the group \
+name, how many meetings are in it and, when the group fills itself, the rules in words. Use it to learn how the user \
+organises their meetings, then pass a name as `group` to list_meetings (\"what came up in my client calls this \
+month\", \"my last three 1:1s\"). `ungrouped` counts the meetings in no group. Returns no groups when the user has \
+not created any. Read-only.";
 
 /// `list_meetings` parameters.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -110,6 +118,35 @@ pub struct ListMeetingsParams {
     /// Maximum number of meetings to return, newest first. Default 50, max 500.
     #[schemars(range(min = 1, max = 500))]
     pub limit: Option<u32>,
+    /// Only meetings in this group: a group name from list_groups (case-insensitive), e.g. "Standups" or
+    /// "Client calls". "none" lists the meetings that are in no group.
+    pub group: Option<String>,
+}
+
+/// `list_groups` takes no parameters.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct ListGroupsParams {}
+
+/// One group in `list_groups`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpGroup {
+    /// Stable group id.
+    pub id: String,
+    /// Group name as the user wrote it; pass it as `group` to list_meetings.
+    pub name: String,
+    /// Number of meetings in the group.
+    pub meeting_count: u64,
+    /// The rules that file meetings into this group automatically, in words; null when the user fills it by hand.
+    pub rules: Option<String>,
+}
+
+/// `list_groups` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpGroupList {
+    /// Groups in the order the user arranged them.
+    pub groups: Vec<McpGroup>,
+    /// Meetings that are in no group.
+    pub ungrouped: u64,
 }
 
 /// Output format of `get_meeting`.
@@ -241,6 +278,8 @@ pub struct McpMeetingSummary {
     pub app: App,
     /// The app crashed during the meeting and the recording was recovered; the end may be missing.
     pub recovered: bool,
+    /// Name of the group the user (or a rule of theirs) filed this meeting under, e.g. "Standups"; null when none.
+    pub group: Option<String>,
 }
 
 /// One transcript segment in `get_meeting` json.
@@ -473,6 +512,7 @@ pub(crate) fn meeting_json(
     loaded: &LoadedMeeting,
     from_ms: Option<u64>,
     to_ms: Option<u64>,
+    groups: &mt_core::groups::GroupsFile,
 ) -> McpMeeting {
     let stats = loaded.stats();
     let segments = filter_range(&loaded.lines, from_ms, to_ms)
@@ -487,7 +527,7 @@ pub(crate) fn meeting_json(
         })
         .collect();
     McpMeeting {
-        summary: crate::catalog::summary_from_ipc(&loaded.meeting.to_summary(None)),
+        summary: crate::catalog::summary_from_ipc(&loaded.meeting.to_summary(None), groups),
         speakers: loaded.speakers.to_ipc(&stats),
         segments,
         capture: loaded.meeting.health.report(),
@@ -510,15 +550,30 @@ impl MeetingsServer {
         p: ListMeetingsParams,
     ) -> Result<Vec<McpMeetingSummary>, rmcp::ErrorData> {
         let (from, to) = parse_range(p.from.as_deref(), p.to.as_deref())?;
-        let filter = ListFilter {
+        let group = p.group.filter(|g| !g.trim().is_empty());
+        let mut filter = ListFilter {
             from,
             to,
             query: p.query,
             limit: effective_limit(p.limit, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT),
+            group: None,
         };
-        let out = self.blocking(move |c| c.list(&filter)).await?;
+        let out = self
+            .blocking(move |c| {
+                if let Some(g) = group {
+                    filter.group = Some(c.resolve_group(&g)?);
+                }
+                c.list(&filter)
+            })
+            .await?;
         tracing::debug!(count = out.len(), "list_meetings");
         Ok(out)
+    }
+
+    /// `list_groups`: the user's groups in their order, with meeting counts.
+    pub async fn list_groups(&self) -> Result<McpGroupList, rmcp::ErrorData> {
+        let (groups, ungrouped) = self.blocking(|c| c.list_groups()).await?;
+        Ok(McpGroupList { groups, ungrouped })
     }
 
     /// `get_meeting`: markdown (default) or json, optionally restricted to `[from_ms, to_ms)`. An unknown id is a
@@ -529,7 +584,7 @@ impl MeetingsServer {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         check_ms_range(p.from_ms, p.to_ms)?;
         let id = p.id.clone();
-        let loaded = match self.blocking(move |c| c.load(&id)).await {
+        let (loaded, groups) = match self.blocking(move |c| Ok((c.load(&id)?, c.groups()))).await {
             Ok(l) => l,
             Err(e) => return tool_error_or(e),
         };
@@ -540,8 +595,9 @@ impl MeetingsServer {
                 render_meeting_markdown(&loaded, p.from_ms, p.to_ms),
             )])),
             MeetingFormat::Json => {
-                let value = serde_json::to_value(meeting_json(&loaded, p.from_ms, p.to_ms))
-                    .map_err(|e| internal("serialising meeting", e))?;
+                let value =
+                    serde_json::to_value(meeting_json(&loaded, p.from_ms, p.to_ms, &groups))
+                        .map_err(|e| internal("serialising meeting", e))?;
                 Ok(CallToolResult::structured(value))
             }
         }
@@ -564,6 +620,7 @@ impl MeetingsServer {
                 to,
                 query: None,
                 limit: usize::MAX,
+                group: None,
             },
         };
         let out = self.blocking(move |c| c.search(&filter)).await?;
@@ -776,6 +833,115 @@ pub(crate) mod tests {
                 "a\n![01:01](meeting://{FIXTURE_ID}/frames/1.jpg)\n![x](frames/unknown.jpg) [t](frames/"
             )
         );
+    }
+
+    #[tokio::test]
+    async fn groups_are_listed_and_filter_meetings() {
+        use mt_core::groups::{Condition, GroupRules, GroupSource, GroupsFile, MatchMode};
+        let (_d, root, server) = fixture();
+        // No groups.json: nothing to list, every meeting ungrouped, and a group filter explains itself.
+        let empty = server.list_groups().await.expect("groups");
+        assert!(empty.groups.is_empty());
+        assert_eq!(empty.ungrouped, 1);
+        let by = |group: &str| ListMeetingsParams {
+            group: Some(group.to_owned()),
+            ..Default::default()
+        };
+        let err = server
+            .list_meetings(by("Standups"))
+            .await
+            .expect_err("no groups");
+        assert!(is_caller_error(&err), "{err:?}");
+
+        add_folder_meeting(
+            &root,
+            "2026-11-01T09-00-00Z-abcdef",
+            "Engine review",
+            "2026-11-01T09:00:00Z",
+        );
+        let mut file = GroupsFile::default();
+        let rules = GroupRules {
+            match_mode: MatchMode::Any,
+            conditions: vec![Condition::TitleContains {
+                text: "review".into(),
+            }],
+        };
+        let reviews = file
+            .create("Reviews", None, None, rules, Utc::now())
+            .expect("group");
+        file.create("Empty", None, None, GroupRules::default(), Utc::now())
+            .expect("group");
+        std::fs::write(
+            root.join(mt_core::groups::GROUPS_FILE),
+            serde_json::to_vec(&file).expect("json"),
+        )
+        .expect("groups.json");
+        // Membership lives in meeting.json; this folder is not in the index, so it is read from the folder.
+        let dir = root.join("meetings").join("2026-11-01T09-00-00Z-abcdef");
+        let mut m = MeetingJson::read(&dir).expect("read");
+        m.group_id = Some(reviews.id.clone());
+        m.group_source = GroupSource::Rule;
+        m.write(&dir).expect("write");
+
+        let list = server.list_groups().await.expect("groups");
+        let seen: Vec<(&str, u64)> = list
+            .groups
+            .iter()
+            .map(|g| (g.name.as_str(), g.meeting_count))
+            .collect();
+        assert_eq!(seen, vec![("Reviews", 1), ("Empty", 0)]);
+        assert_eq!(
+            list.groups[0].rules.as_deref(),
+            Some("title contains \"review\"")
+        );
+        assert_eq!(list.groups[1].rules, None);
+        assert_eq!(list.ungrouped, 1);
+
+        let all = server
+            .list_meetings(ListMeetingsParams::default())
+            .await
+            .expect("list");
+        assert_eq!(all[0].group.as_deref(), Some("Reviews"));
+        assert_eq!(all[1].group, None);
+        for name in ["reviews", " REVIEWS ", reviews.id.as_str()] {
+            let hits = server.list_meetings(by(name)).await.expect("by group");
+            assert_eq!(hits.len(), 1, "{name}");
+            assert_eq!(hits[0].title.as_deref(), Some("Engine review"));
+        }
+        assert!(
+            server
+                .list_meetings(by("Empty"))
+                .await
+                .expect("empty")
+                .is_empty()
+        );
+        let none = server.list_meetings(by("none")).await.expect("ungrouped");
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].id.as_str(), FIXTURE_ID);
+        let err = server
+            .list_meetings(by("Nope"))
+            .await
+            .expect_err("unknown group");
+        assert!(
+            err.message.contains("Reviews"),
+            "the error names the groups: {}",
+            err.message
+        );
+
+        // A meeting whose group was deleted reads as ungrouped.
+        file.delete(&reviews.id);
+        std::fs::write(
+            root.join(mt_core::groups::GROUPS_FILE),
+            serde_json::to_vec(&file).expect("json"),
+        )
+        .expect("groups.json");
+        let list = server.list_groups().await.expect("groups");
+        assert_eq!(list.ungrouped, 2);
+        let all = server
+            .list_meetings(ListMeetingsParams::default())
+            .await
+            .expect("list");
+        assert!(all.iter().all(|m| m.group.is_none()));
     }
 
     #[tokio::test]

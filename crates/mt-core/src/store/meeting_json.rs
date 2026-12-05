@@ -81,6 +81,12 @@ pub struct MeetingJson {
     /// Kept audio: files, pin, and when it was removed. Absent on meetings that never kept any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<crate::kept_audio::AudioBlock>,
+    /// The group this meeting is in (`groups.json` id), if any.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// Whether a rule or the user put it there; rules never undo a user's choice.
+    #[serde(default)]
+    pub group_source: crate::groups::GroupSource,
 }
 
 /// Where the title came from; once `user`, observer titles are ignored.
@@ -159,6 +165,8 @@ impl MeetingJson {
             notes: Vec::new(),
             health: HealthBlock::default(),
             audio: None,
+            group_id: None,
+            group_source: crate::groups::GroupSource::None,
         }
     }
 
@@ -191,6 +199,7 @@ impl MeetingJson {
             recovered: self.recovered,
             unreadable: false,
             processing,
+            group_id: self.group_id.clone(),
         }
     }
 

@@ -51,6 +51,38 @@ export interface MeetingSummary {
   recovered: boolean;
   unreadable: boolean;
   processing: ProcessingStage | null;
+  /** The group the meeting is in (`GroupInfo.id`), or null. */
+  group_id: string | null;
+}
+
+/* ───────────────────────── Groups ───────────────────────── */
+
+/** One automatic test of a group. Text matches ignore case; weekdays are 0 = Monday … 6 = Sunday. */
+export type GroupCondition =
+  | { kind: "title_contains"; text: string }
+  | { kind: "participant"; text: string }
+  | { kind: "people_count"; min: number | null; max: number | null }
+  | { kind: "weekday"; days: number[] }
+  | { kind: "app"; app: "teams" | "manual" };
+
+export interface GroupRules {
+  match: "any" | "all";
+  conditions: GroupCondition[];
+}
+
+export interface GroupInfo {
+  id: string;
+  name: string;
+  /** 0..7, see `groupTints`. */
+  colour_index: number;
+  icon: string | null;
+  rules: GroupRules;
+  meeting_count: number;
+}
+
+export interface GroupList {
+  groups: GroupInfo[];
+  ungrouped: number;
 }
 
 export interface Speaker {
@@ -327,6 +359,8 @@ export interface UiState {
   scope: SidebarScope;
   selected_id: string | null;
   scroll: Record<string, number>;
+  /** The sidebar's selected group, when a group row (not a Library row) is selected. Frontend-owned. */
+  group_id?: string | null;
 }
 
 /**
@@ -359,7 +393,8 @@ export type PartialOf<T> = { [K in keyof T]?: T[K] };
 /** Every `invoke` command: `args` and `result`. `void` args means no payload. */
 export interface Commands {
   // Queries
-  list_meetings: { args: { scope: SidebarScope }; result: ListMeetingsResult };
+  list_meetings: { args: { scope: SidebarScope; group_id?: string }; result: ListMeetingsResult };
+  list_groups: { args: void; result: GroupList };
   get_meeting: { args: { id: string }; result: MeetingDetail };
   get_transcript: { args: { id: string; from_ms?: number; to_ms?: number }; result: Segment[] };
   get_frames: { args: { id: string }; result: Frame[] };
@@ -424,6 +459,17 @@ export interface Commands {
   start_test_recording: { args: void; result: void };
   report_issue: { args: { code: string }; result: void };
   open_logs: { args: void; result: void };
+
+  // Groups
+  create_group: { args: { name: string; colour_index?: number; icon?: string; rules?: GroupRules }; result: GroupInfo };
+  /** Only the given fields change; an empty `icon` clears it. New rules re-file the library. */
+  update_group: { args: { id: string; name?: string; colour_index?: number; icon?: string; rules?: GroupRules }; result: GroupInfo };
+  delete_group: { args: { id: string }; result: { deleted: boolean } };
+  reorder_groups: { args: { ids: string[] }; result: GroupList };
+  /** `group_id: null` removes the meeting from its group. A choice made here is never changed by rules. */
+  set_meeting_group: { args: { id: string; group_id: string | null }; result: void };
+  apply_group_rules: { args: void; result: { changed: number } };
+  add_starter_groups: { args: void; result: GroupList };
 
   // Integration additions (see docs/integration/frontend-gaps.md › Backend needs)
   /** Copies meetings-mcp back from the bundle resources; returns the refreshed config. */
@@ -690,6 +736,8 @@ export interface Events {
   "meeting://updated": MeetingSummary;
   "meeting://deleted": { meeting_id: string };
   "meeting://recovered": MeetingSummary;
+  /** Groups, their order or their counts changed; meeting rows may have moved between groups. */
+  "groups://changed": GroupList;
   "problem://raised": ProblemRaisedEvent;
   "problem://cleared": { code: ProblemCode };
   "permission://changed": PermissionChangedEvent;

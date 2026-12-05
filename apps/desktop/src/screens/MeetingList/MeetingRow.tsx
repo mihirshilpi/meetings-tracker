@@ -2,6 +2,9 @@ import type { MouseEvent } from "react";
 import { Badge } from "../../components/primitives";
 import { Icon } from "../../icons";
 import type { MeetingSummary } from "../../ipc";
+import { tileTints } from "../../components/primitives/tints";
+import { groupTint } from "../../lib/groups";
+import { useAppStore } from "../../state";
 import { formatDuration, formatTime, participantsLine, snapshotsLine, titleOf } from "../../lib/format";
 import { ListRowShell } from "./ListRowShell";
 import styles from "./ListRow.module.css";
@@ -24,6 +27,8 @@ export function MeetingRow({ meeting, selected, windowKey, menuTarget, onSelect,
   const title = titleOf(meeting);
   const snapshots = snapshotsLine(meeting.frame_count);
   const people = participantsLine(meeting.participants);
+  // The group shows on the row except when the list is already that group.
+  const group = useAppStore((s) => (s.groupId === null && meeting.group_id ? s.groups.find((g) => g.id === meeting.group_id) : undefined));
   const meta = people ? `${formatDuration(meeting.duration_ms)} · ${people}` : formatDuration(meeting.duration_ms);
   return (
     <ListRowShell id={rowDomId(meeting.id)} selected={selected} windowKey={windowKey} menuTarget={menuTarget} label={title} onSelect={onSelect} onContextMenu={onContextMenu}>
@@ -40,7 +45,18 @@ export function MeetingRow({ meeting, selected, windowKey, menuTarget, onSelect,
         <span className={styles.time}>{formatTime(meeting.started_at)}</span>
       </div>
       <span className={[styles.meta, "mt-truncate"].join(" ")}>{meta}</span>
-      {snapshots ? <span className={[styles.tertiary, "mt-truncate"].join(" ")}>{snapshots}</span> : null}
+      {snapshots || group ? (
+        <span className={[styles.tertiary, "mt-truncate"].join(" ")}>
+          {group ? (
+            <span className={styles.group}>
+              <span className={styles.groupDot} style={{ background: tileTints[groupTint(group.colour_index)] }} aria-hidden />
+              {group.name}
+            </span>
+          ) : null}
+          {group && snapshots ? " · " : null}
+          {snapshots}
+        </span>
+      ) : null}
     </ListRowShell>
   );
 }

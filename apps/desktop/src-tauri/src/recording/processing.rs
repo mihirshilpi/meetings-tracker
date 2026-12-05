@@ -607,6 +607,10 @@ impl<'a> StageCtx<'a> {
         // After a crash meeting.json can lag frames.json (frames are saved as they arrive); the folder is the truth.
         loaded.meeting.frame_count = u32::try_from(loaded.frames.len()).unwrap_or(u32::MAX);
         self.save(&mut loaded)?;
+        // `save` re-derives the participants the rules look at, so file the meeting after it.
+        if crate::groups::apply_rules_to(&mut loaded.meeting, self.store.paths()) {
+            loaded.meeting.write(&loaded.dir)?;
+        }
         self.store.render_markdown(&loaded)?;
         if !self.keeps_audio(&loaded) {
             remove_file_logged(&loaded.dir.join(AUDIO_DIR).join("mic.wav"));
@@ -937,6 +941,10 @@ impl<'a> StageCtx<'a> {
     /// transcript.md, index rows, audio cleanup, journal removal, `meeting://ready`.
     fn index(&self, disk_full: bool) -> crate::Result<()> {
         let mut loaded = self.open()?;
+        // Diarization may have changed who was in the meeting: file it again (a choice by hand stays).
+        if crate::groups::apply_rules_to(&mut loaded.meeting, self.store.paths()) {
+            loaded.meeting.write(&loaded.dir)?;
+        }
         self.store.render_markdown(&loaded)?;
         self.keep_or_remove_audio(&mut loaded)?;
         ProcessingJournal::remove(&loaded.dir)?;

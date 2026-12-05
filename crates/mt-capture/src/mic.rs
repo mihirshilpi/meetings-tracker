@@ -229,9 +229,12 @@ impl MicSource for FakeMic {
                         let now = std::time::Instant::now();
                         if next > now {
                             std::thread::sleep(next - now);
-                        } else {
+                        } else if now - next > Duration::from_secs(1) {
+                            // Far behind (the machine stalled): start a new schedule instead of a long burst.
                             next = now;
                         }
+                        // Otherwise a sleep overshot (coarse timers at a small time scale): keep the schedule and
+                        // catch up, so the fake delivers as much audio as the scaled clock says.
                     }
                 }
                 tracing::info!(chunks = sent, "fake mic stopped");

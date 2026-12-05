@@ -122,16 +122,23 @@ async fn run_parses_stdout_reports_progress_and_passes_argv() {
     assert!(d.available());
     let wav = env.wav(30);
     let (tx, mut rx) = mpsc::channel(64);
+    let began = std::time::Instant::now();
     let out = d
         .run(&wav, tx, CancellationToken::new())
         .await
         .expect("run");
+    let took = began.elapsed();
     assert_eq!(out.exit_code, 0);
     assert!(!out.timed_out);
     assert_eq!(out.clusters.len(), 72);
     let progress: Vec<f32> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-    // ~1 s of progress lines at 20 Hz must be throttled to <= 2 Hz (+ the final 1.0).
-    assert!(!progress.is_empty() && progress.len() <= 4, "{progress:?}");
+    // 20 progress lines (about 1 s, longer where `sleep` is slow) must be throttled to <= 2 Hz, plus the first
+    // and the final 1.0.
+    let allowed = (took.as_secs_f64() * 2.0).ceil() as usize + 2;
+    assert!(
+        !progress.is_empty() && progress.len() <= allowed && progress.len() < 20,
+        "{progress:?} in {took:?}"
+    );
     assert_eq!(progress.last().copied(), Some(1.0));
     let argv = std::fs::read_to_string(&argv_log).expect("argv");
     assert!(argv.contains("--segmentation.pyannote-model="));

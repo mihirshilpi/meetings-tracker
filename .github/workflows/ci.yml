@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  frontend:
+    name: Frontend (types, lint, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: scripts/ci-frontend.sh
+
+  rust-linux:
+    name: Rust on Linux (fmt, clippy, tests, docs, IPC mirror)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries for the desktop crate
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: scripts/ci-linux.sh
+
+  macos:
+    name: macOS (Rust checks, Swift helpers, app bundle, smoke)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      # The macOS build script wants every bundled helper to exist, so the helpers come first.
+      - name: Swift helpers
+        run: scripts/build-native.sh
+      - name: Stand-ins for the speech binaries
+        run: scripts/ci-standin-binaries.sh
+      # The same checks as Linux, here compiling the macOS-only code (titlebar, panels, permissions).
+      - name: Rust checks
+        run: scripts/ci-linux.sh
+      - name: Debug app bundle
+        working-directory: apps/desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build --debug --bundles app
+      # Launches the bundle against the fake sidecars. Hosted runners have no Microphone or Screen Recording grant and
+      # no speech models, so a failure here is reported but does not fail the run.
+      - name: Smoke test
+        continue-on-error: true
+        run: scripts/smoke-macos.sh

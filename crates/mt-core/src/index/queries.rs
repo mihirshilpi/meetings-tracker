@@ -196,8 +196,8 @@ fn upsert_meeting_conn(
     conn.execute(
         "INSERT INTO meetings (id, folder, title, title_source, app, call_id, started_at, started_at_unix, ended_at,
                                duration_ms, participants, frame_count, recovered, truncated, unreadable, indexed_mtime,
-                               speakers_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                               speakers_json, series_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(id) DO UPDATE SET
            folder = excluded.folder, title = excluded.title, title_source = excluded.title_source,
            app = excluded.app, call_id = excluded.call_id, started_at = excluded.started_at,
@@ -205,7 +205,7 @@ fn upsert_meeting_conn(
            duration_ms = excluded.duration_ms, participants = excluded.participants,
            frame_count = excluded.frame_count, recovered = excluded.recovered, truncated = excluded.truncated,
            unreadable = excluded.unreadable, indexed_mtime = excluded.indexed_mtime,
-           speakers_json = excluded.speakers_json",
+           speakers_json = excluded.speakers_json, series_id = excluded.series_id",
         params![
             m.id.as_str(),
             folder.as_str(),
@@ -224,6 +224,7 @@ fn upsert_meeting_conn(
             unreadable,
             indexed_mtime,
             speakers,
+            m.calendar.as_ref().and_then(|c| c.series_id.as_deref()),
         ],
     )?;
     let rowid: i64 = conn.query_row(
@@ -589,6 +590,22 @@ impl Index {
             .optional()?
             .map(|(s, _)| s)
             .ok_or_else(|| Error::MeetingNotFound(id.clone()))
+    }
+
+    /// The stored meetings of one recurring calendar series, newest first (auto-filing of repeated meetings).
+    pub fn meetings_in_series(&self, series_id: &str) -> Result<Vec<ipc::MeetingSummary>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLS} FROM meetings WHERE series_id = ?1 ORDER BY started_at_unix DESC, id DESC"
+        ))?;
+        let rows = stmt.query_map([series_id], summary_from_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            match r {
+                Ok((s, _)) => out.push(s),
+                Err(e) => tracing::warn!(error = %e, "index: skipping malformed meeting row"),
+            }
+        }
+        Ok(out)
     }
 
     /// The `SpeakerRecord`s stored with the row (for `get_meeting` without touching the folder).
@@ -1095,6 +1112,62 @@ mod tests {
         Utf8Path::new("/nonexistent/meetings/x")
     }
 
+    /// A database written by schema version 1 gains the series column, and meetings of one recurring calendar
+    /// series are found together.
+    #[test]
+    fn version_1_database_migrates_and_series_meetings_file_together() {
+        use crate::calendar::{CalendarLink, Confidence};
+        let mut idx = Index::open_memory().expect("open");
+        // Opening migrates to the current version; take the database back to what version 1 left behind.
+        idx.connection()
+            .execute_batch(
+                "DROP INDEX meetings_series; ALTER TABLE meetings DROP COLUMN series_id;
+                 UPDATE schema_version SET version = 1; PRAGMA user_version = 1;",
+            )
+            .expect("v1 database");
+        assert_eq!(idx.migrate().expect("migrate"), 2);
+        let now = Utc::now();
+        let link = |series: Option<&str>| CalendarLink {
+            event_id: "E".into(),
+            series_id: series.map(str::to_owned),
+            event_title: "AI Sync".into(),
+            start: now,
+            end: now,
+            organizer: None,
+            expected_attendees: Vec::new(),
+            join_kind: None,
+            confidence: Confidence::Confident,
+            matched_by: Vec::new(),
+        };
+        let mut ids = Vec::new();
+        for (days_ago, series) in [
+            (14, Some("S1")),
+            (7, Some("S1")),
+            (0, Some("S2")),
+            (1, None),
+        ] {
+            let started = now - chrono::Duration::days(days_ago);
+            let mut m = MeetingJson::new(
+                MeetingId::new(started),
+                ipc::App::Teams,
+                started,
+                None,
+                ipc::EngineKind::Orukeet,
+            );
+            m.calendar = Some(link(series));
+            idx.upsert_meeting(&m, folder(), false).expect("upsert");
+            ids.push(m.id);
+        }
+        let s1 = idx.meetings_in_series("S1").expect("series");
+        assert_eq!(
+            s1.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+            vec![ids[1].clone(), ids[0].clone()],
+            "newest first"
+        );
+        assert_eq!(idx.meetings_in_series("S2").expect("series").len(), 1);
+        assert!(idx.meetings_in_series("none").expect("series").is_empty());
+    }
+
     #[test]
     fn schema_creates_and_migrate_is_idempotent() {
         let mut idx = Index::open_memory().expect("open");
@@ -1102,7 +1175,10 @@ mod tests {
             idx.migrate().expect("migrate"),
             super::super::schema::SCHEMA_VERSION
         );
-        assert_eq!(idx.migrate().expect("migrate again"), 1);
+        assert_eq!(
+            idx.migrate().expect("migrate again"),
+            super::super::schema::SCHEMA_VERSION
+        );
         let n: i64 = idx
             .connection()
             .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))

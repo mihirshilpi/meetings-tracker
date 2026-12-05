@@ -5,6 +5,8 @@
   <key>NSMicrophoneUsageDescription</key><string>Meetings Tracker records your side of a meeting from the microphone.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Meetings Tracker captures the other participants' audio from Microsoft Teams.</string>
   <key>NSAccessibilityUsageDescription</key><string>Meetings Tracker reads participant names and the meeting title from the Microsoft Teams window.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Meetings Tracker reads your calendar to name recordings and list who was invited.</string>
+  <key>NSCalendarsUsageDescription</key><string>Meetings Tracker reads your calendar to name recordings and list who was invited.</string>
   <key>LSUIElement</key><false/>
   <key>LSMinimumSystemVersion</key><string>14.2</string>
   <key>NSSupportsAutomaticTermination</key><false/>

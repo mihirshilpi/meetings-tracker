@@ -10,6 +10,7 @@ use super::layout::MEETING_JSON;
 pub use super::speakers::SpeakerRecord;
 use super::speakers::SpeakerTable;
 use crate::Result;
+use crate::calendar::CalendarLink;
 use crate::ids::{CallId, MeetingId};
 use crate::ipc::{App, EngineKind};
 
@@ -74,15 +75,21 @@ pub struct MeetingJson {
     /// Free-form provenance lines ("recovered at launch 2026-…", "diarization failed: …").
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The calendar event this meeting was matched to (absent: none found, or no calendar access).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<CalendarLink>,
 }
 
-/// Where the title came from; once `user`, observer titles are ignored.
+/// Where the title came from. Precedence: `user` > `calendar` > `ax_window`; a lower source never replaces a
+/// higher one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleSource {
     #[default]
     None,
     AxWindow,
+    /// The title of the calendar event the meeting was confidently matched to.
+    Calendar,
     User,
 }
 
@@ -150,6 +157,7 @@ impl MeetingJson {
             diarization: DiarizationInfo::default(),
             resumed_count: 0,
             notes: Vec::new(),
+            calendar: None,
         }
     }
 
@@ -188,7 +196,9 @@ impl MeetingJson {
     /// Applies a title from the observer (`ax_window`) unless the user has set one. Returns whether it changed.
     pub fn apply_observed_title(&mut self, title: &str) -> bool {
         let title = title.trim();
-        if self.title_source == TitleSource::User || title.is_empty() {
+        if matches!(self.title_source, TitleSource::User | TitleSource::Calendar)
+            || title.is_empty()
+        {
             return false;
         }
         if self.title.as_deref() == Some(title) && self.title_source == TitleSource::AxWindow {
@@ -197,6 +207,33 @@ impl MeetingJson {
         self.title = Some(title.to_owned());
         self.title_source = TitleSource::AxWindow;
         true
+    }
+
+    /// Links the meeting to a calendar event. A confident match also gives the meeting the event's title, unless
+    /// the user set one. A weak match is stored for reference only, and never replaces a confident one. Returns
+    /// whether anything changed.
+    pub fn apply_calendar(&mut self, link: CalendarLink) -> bool {
+        use crate::calendar::Confidence;
+        let had_confident = self
+            .calendar
+            .as_ref()
+            .is_some_and(|c| c.confidence == Confidence::Confident);
+        if link.confidence == Confidence::Weak && had_confident {
+            return false;
+        }
+        let mut changed = self.calendar.as_ref() != Some(&link);
+        let title = link.event_title.trim();
+        if link.confidence == Confidence::Confident
+            && self.title_source != TitleSource::User
+            && !title.is_empty()
+            && (self.title.as_deref() != Some(title) || self.title_source != TitleSource::Calendar)
+        {
+            self.title = Some(title.to_owned());
+            self.title_source = TitleSource::Calendar;
+            changed = true;
+        }
+        self.calendar = Some(link);
+        changed
     }
 
     /// Adds AX roster names, cleaned by [`super::speakers::clean_participant_name`] and deduplicated
@@ -304,5 +341,78 @@ mod tests {
         let back = MeetingJson::read(dir).expect("read");
         assert_eq!(back.title.as_deref(), Some("Mine"));
         assert!(!back.to_summary(None).unreadable);
+    }
+
+    fn link(title: &str, confidence: crate::calendar::Confidence) -> CalendarLink {
+        CalendarLink {
+            event_id: "E1".into(),
+            series_id: Some("S1".into()),
+            event_title: title.into(),
+            start: Utc::now(),
+            end: Utc::now(),
+            organizer: None,
+            expected_attendees: vec![crate::calendar::CalendarPerson {
+                name: Some("Janet Jozwik".into()),
+                ..Default::default()
+            }],
+            join_kind: Some("teams".into()),
+            confidence,
+            matched_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn title_precedence_is_user_then_calendar_then_window() {
+        use crate::calendar::Confidence::{Confident, Weak};
+        let id = MeetingId::new(Utc::now());
+        let mut m = MeetingJson::new(id, App::Teams, Utc::now(), None, EngineKind::Orukeet);
+        assert!(m.apply_observed_title("RS Support Bot"));
+        // A weak match is stored but leaves the title alone.
+        assert!(m.apply_calendar(link("Lunch", Weak)));
+        assert_eq!(
+            (m.title.as_deref(), m.title_source),
+            (Some("RS Support Bot"), TitleSource::AxWindow)
+        );
+        // A confident match titles the meeting, and the window can no longer change it.
+        assert!(m.apply_calendar(link("AI Assisted PII removal", Confident)));
+        assert_eq!(m.title.as_deref(), Some("AI Assisted PII removal"));
+        assert_eq!(m.title_source, TitleSource::Calendar);
+        assert!(!m.apply_observed_title("RS Support Bot"));
+        assert!(
+            !m.apply_calendar(link("Lunch", Weak)),
+            "a weak match never replaces a confident one"
+        );
+        assert_eq!(
+            m.calendar.as_ref().map(|c| c.event_title.as_str()),
+            Some("AI Assisted PII removal")
+        );
+        // Expected attendees stay apart from the people seen in the call.
+        assert!(m.participants.is_empty() && m.roster.is_empty());
+        assert_eq!(
+            m.calendar.as_ref().map(|c| c.expected_attendees.len()),
+            Some(1)
+        );
+        // A user title wins over everything, also later calendar matches.
+        m.title = Some("My name for it".into());
+        m.title_source = TitleSource::User;
+        m.apply_calendar(link("Renamed event", Confident));
+        assert_eq!(
+            (m.title.as_deref(), m.title_source),
+            (Some("My name for it"), TitleSource::User)
+        );
+        assert_eq!(
+            m.calendar.as_ref().map(|c| c.event_title.as_str()),
+            Some("Renamed event")
+        );
+    }
+
+    #[test]
+    fn a_meeting_json_without_a_calendar_link_still_loads_and_omits_it() {
+        let id = MeetingId::new(Utc::now());
+        let m = MeetingJson::new(id, App::Teams, Utc::now(), None, EngineKind::Orukeet);
+        let v = serde_json::to_value(&m).expect("json");
+        assert!(v.get("calendar").is_none());
+        let back: MeetingJson = serde_json::from_value(v).expect("load");
+        assert!(back.calendar.is_none());
     }
 }

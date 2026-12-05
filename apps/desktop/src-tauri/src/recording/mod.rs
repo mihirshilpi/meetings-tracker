@@ -1531,6 +1531,8 @@ impl RecordingController {
             speakers: meta.speakers_ipc(),
             folder_path: dir.to_string(),
             has_audio: mt_core::store::has_audio(&dir),
+            calendar: meta.meeting.calendar.clone(),
+            series_meetings: 0,
         })
     }
 

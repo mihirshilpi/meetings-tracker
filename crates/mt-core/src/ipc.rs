@@ -67,6 +67,10 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub folder_path: String,
     pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<crate::calendar::CalendarLink>,   // the matched calendar event: its title, invitees, series
+    #[serde(default)]
+    pub series_meetings: u32,                     // other stored meetings of the same recurring series
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

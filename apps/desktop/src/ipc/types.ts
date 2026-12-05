@@ -33,10 +33,33 @@ export interface Speaker {
   speech_ms: number;
 }
 
+export interface CalendarPerson {
+  name: string | null;
+  email: string | null;
+  status: string | null; // "accepted" | "declined" | "tentative" | "pending" | "unknown"
+  is_self: boolean;
+}
+
+/** The calendar event a meeting was matched to. Invitees are kept apart from `participants` (people seen or heard). */
+export interface CalendarLink {
+  event_id: string;
+  series_id?: string | null; // meetings of one recurring series share it
+  event_title: string;
+  start: string;
+  end: string;
+  organizer?: CalendarPerson | null;
+  expected_attendees: CalendarPerson[];
+  join_kind?: string | null; // "teams" | "zoom" | "meet" | "slack"
+  confidence: "confident" | "weak";
+  matched_by: string[];
+}
+
 export interface MeetingDetail extends MeetingSummary {
   speakers: Speaker[];
   folder_path: string;
   has_audio: boolean;
+  calendar?: CalendarLink | null;
+  series_meetings?: number; // other stored meetings of the same recurring series
 }
 
 export interface Segment {

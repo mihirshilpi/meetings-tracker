@@ -287,16 +287,19 @@ pub const SIDECAR_AUDIO_TAP: &str = "macos-audio-tap";
 pub const SIDECAR_MIC_LISTENER: &str = "macos-mic-listener";
 pub const SIDECAR_SCREEN_KEYFRAMES: &str = "macos-screen-keyframes";
 pub const SIDECAR_MEETING_OBSERVER: &str = "macos-meeting-observer";
+/// One-shot EventKit reader (calendar linking).
+pub const SIDECAR_CALENDAR_EVENTS: &str = "macos-calendar-events";
 pub const SIDECAR_SHERPA_ONLINE_WS: &str = "sherpa-onnx-online-ws";
 pub const SIDECAR_SHERPA_OFFLINE_WS: &str = "sherpa-onnx-ws";
 pub const SIDECAR_SHERPA_DIARIZE: &str = "sherpa-onnx-diarize";
 pub const BIN_MEETINGS_MCP: &str = "meetings-mcp";
 
-pub const ALL_SIDECARS: [&str; 7] = [
+pub const ALL_SIDECARS: [&str; 8] = [
     SIDECAR_AUDIO_TAP,
     SIDECAR_MIC_LISTENER,
     SIDECAR_SCREEN_KEYFRAMES,
     SIDECAR_MEETING_OBSERVER,
+    SIDECAR_CALENDAR_EVENTS,
     SIDECAR_SHERPA_ONLINE_WS,
     SIDECAR_SHERPA_OFFLINE_WS,
     SIDECAR_SHERPA_DIARIZE,

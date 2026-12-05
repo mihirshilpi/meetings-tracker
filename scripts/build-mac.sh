@@ -37,7 +37,19 @@ xcrun --find swiftc >/dev/null || { echo "Xcode Command Line Tools missing: xcod
 rustup target list --installed 2>/dev/null | grep -q "$TRIPLE" || rustup target add "$TRIPLE"
 
 step "import OpenWhispr assets"
-"$ROOT/scripts/import-openwhispr-assets.sh"
+OW_BIN="${OPENWHISPR_DIR:-$HOME/Documents/GitHub/dev-agent-workspace/openwhispr}/resources/bin"
+if [[ -d "$OW_BIN" ]]; then
+  "$ROOT/scripts/import-openwhispr-assets.sh"
+elif [[ -f "$BIN/sherpa-onnx-online-ws-$TRIPLE" && -f "$BIN/sherpa-onnx-diarize-$TRIPLE" \
+     && -f "$BIN/sherpa-onnx-ws-$TRIPLE" && -f "$BIN/libonnxruntime.dylib" ]]; then
+  # The OpenWhispr checkout is gone from this Mac; the copies already in apps/desktop/binaries are used as they
+  # are, and the models in Application Support are left alone.
+  echo "[build-mac] OpenWhispr checkout not found; using the sherpa-onnx binaries already in $BIN"
+else
+  echo "[build-mac] no OpenWhispr checkout at $OW_BIN and no sherpa-onnx binaries in $BIN" >&2
+  echo "[build-mac] copy sherpa-onnx-{online-ws,diarize,ws}-$TRIPLE and libonnxruntime.dylib there first" >&2
+  exit 1
+fi
 
 step "native helpers"
 "$ROOT/scripts/build-native.sh"

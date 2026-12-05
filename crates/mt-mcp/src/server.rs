@@ -1,4 +1,5 @@
-//! `MeetingsServer`: rmcp `ServerHandler` with the five tools and the `meeting://` resources (BACKEND-SPEC 1.4).
+//! `MeetingsServer`: rmcp `ServerHandler` with the tools, the `meeting://` resources and the prompts
+//! (BACKEND-SPEC 1.4, extended; see docs/MCP.md).
 
 use std::sync::Arc;
 
@@ -7,34 +8,46 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::IntoCallToolResult;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ContentBlock, Implementation, ListResourceTemplatesResult,
-    ListResourcesResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
-    ServerCapabilities, ServerConfig,
+    CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult, ContentBlock,
+    GetPromptRequestParams, GetPromptResponse, Implementation, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ResourceListChangedNotification,
+    ServerCapabilities, ServerConfig, ServerNotification, SubscriptionFilter,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{NotificationContext, RequestContext, SubscriptionContext};
 use rmcp::{
     ErrorData, Json, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router,
 };
 
 use crate::catalog::{Catalog, internal};
 use crate::tools::{
-    GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION, GetFrameParams,
-    GetFramesParams, GetMeetingParams, LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame,
-    McpMeetingSummary, McpSearchHit, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
+    FramesPage, GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION,
+    GetFrameParams, GetFramesParams, GetMeetingParams, HitsPage, LIST_MEETINGS_DESCRIPTION,
+    ListMeetingsParams, MeetingsPage, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
     is_caller_error,
 };
+use crate::watcher::Watcher;
 
 /// Server instructions (BACKEND-SPEC 1.4 `get_info`), followed by a short usage guide for the model.
 pub const INSTRUCTIONS: &str = "Read-only access to meetings recorded on this Mac by Meetings Tracker. Transcripts are plain text with speaker names and [mm:ss] offsets; frames are screen-share snapshots aligned to the same clock. \
 Typical use: find meetings with list_meetings (by date, title or participant) or search_transcripts (by what was said), \
 read one with get_meeting (markdown by default; use from_ms/to_ms for part of a long meeting), and look at what was \
-shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC.";
+shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC. \
+For \"today\", \"my last meeting\" or \"am I recording\" start with get_recent_activity, which also gives the current \
+time and this Mac's time zone; dates you pass without an offset are read in that zone. For a question about a moment \
+(a search hit, a mention) use get_transcript_context rather than reading the whole meeting; for a long meeting ask \
+get_meeting for format \"outline\" first. list_speakers resolves people's names, and find_mentions returns the lines \
+with commitment, request, deadline and decision wording so you can extract action items yourself. List results are \
+pages: follow next_cursor until it is null before saying something was not found. The app does not summarise; \
+everything returned is verbatim speech recognition, so quote times and flag doubtful names or numbers.";
 
 /// The MCP server: a read-only catalog over one storage root plus the tool router.
 pub struct MeetingsServer {
     root: Utf8PathBuf,
     /// Read-only index (opened lazily, `None` while `meetings.sqlite` is missing) and folder readers.
     catalog: Arc<Catalog>,
+    /// Tells listening clients when the meeting list changes.
+    watcher: Arc<Watcher>,
     tool_router: ToolRouter<MeetingsServer>,
 }
 
@@ -65,11 +78,23 @@ impl MeetingsServer {
         if !root.is_dir() {
             tracing::warn!(%root, "storage root does not exist; no meetings will be found until it does");
         }
+        let catalog = Arc::new(Catalog::open(root.clone()));
         Ok(Self {
-            catalog: Arc::new(Catalog::open(root.clone())),
+            watcher: Arc::new(Watcher::new(Arc::clone(&catalog))),
+            catalog,
             root,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::extra_tool_router(),
         })
+    }
+
+    /// Another handle on the same catalog and watcher (one per HTTP session or request).
+    pub fn share(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            catalog: Arc::clone(&self.catalog),
+            watcher: Arc::clone(&self.watcher),
+            tool_router: self.tool_router.clone(),
+        }
     }
 
     /// The storage root this server reads.
@@ -77,15 +102,20 @@ impl MeetingsServer {
         &self.root
     }
 
-    /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`), all
-    /// `read_only_hint = true, open_world_hint = false`.
-    pub fn tool_names() -> [&'static str; 5] {
+    /// Every tool this server offers, all `read_only_hint = true, open_world_hint = false`: the five of
+    /// BACKEND-SPEC 1.4 and the five of `extra.rs`.
+    pub fn tool_names() -> [&'static str; 10] {
         [
             "list_meetings",
             "get_meeting",
             "search_transcripts",
             "get_frames",
             "get_frame",
+            "get_transcript_context",
+            "list_speakers",
+            "find_mentions",
+            "get_recent_activity",
+            "get_status",
         ]
     }
 
@@ -117,7 +147,7 @@ impl MeetingsServer {
     async fn list_meetings_tool(
         &self,
         params: Parameters<ListMeetingsParams>,
-    ) -> Result<Json<Vec<McpMeetingSummary>>, ToolFailure> {
+    ) -> Result<Json<MeetingsPage>, ToolFailure> {
         Ok(Json(self.list_meetings(params.0).await?))
     }
 
@@ -141,20 +171,21 @@ impl MeetingsServer {
     async fn search_transcripts_tool(
         &self,
         params: Parameters<SearchTranscriptsParams>,
-    ) -> Result<Json<Vec<McpSearchHit>>, ToolFailure> {
+    ) -> Result<Json<HitsPage>, ToolFailure> {
         Ok(Json(self.search_transcripts(params.0).await?))
     }
 
     #[tool(
         name = "get_frames",
         description = GET_FRAMES_DESCRIPTION,
+        output_schema = rmcp::handler::server::tool::schema_for_output::<FramesPage>(),
         annotations(title = "List screen snapshots", read_only_hint = true, open_world_hint = false)
     )]
     async fn get_frames_tool(
         &self,
         params: Parameters<GetFramesParams>,
-    ) -> Result<Json<Vec<McpFrame>>, ToolFailure> {
-        Ok(Json(self.get_frames(params.0).await?))
+    ) -> Result<CallToolResult, ToolFailure> {
+        Ok(self.get_frames(params.0).await?)
     }
 
     #[tool(
@@ -177,6 +208,9 @@ impl ServerHandler for MeetingsServer {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_resources_list_changed()
+                .enable_prompts()
+                .enable_completions()
                 .build(),
         )
         .with_server_info(Implementation::new(
@@ -188,10 +222,11 @@ impl ServerHandler for MeetingsServer {
 
     async fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        self.list_resources_impl().await
+        self.list_resources_impl(request.and_then(|r| r.cursor))
+            .await
     }
 
     async fn list_resource_templates(
@@ -209,10 +244,84 @@ impl ServerHandler for MeetingsServer {
     ) -> Result<ReadResourceResponse, ErrorData> {
         self.read_resource_impl(&request.uri).await.map(Into::into)
     }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Ok(self.list_prompts_impl())
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        self.get_prompt_impl(request.name, request.arguments.unwrap_or_default())
+            .await
+            .map(Into::into)
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        self.complete_impl(request).await
+    }
+
+    /// Clients that connect with the `initialize` handshake get `notifications/resources/list_changed` on their
+    /// connection for as long as it lasts.
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        tracing::info!("client initialized");
+        let mut changes = self.watcher.subscribe();
+        let peer = context.peer;
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let notice = ServerNotification::ResourceListChangedNotification(
+                    ResourceListChangedNotification {
+                        method: Default::default(),
+                        extensions: Default::default(),
+                    },
+                );
+                if peer.is_transport_closed() || peer.send_notification(notice).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// `subscriptions/listen` (protocol 2026-07-28): only the resource list can change here.
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        let mut accepted = SubscriptionFilter::new();
+        accepted.resources_list_changed = requested.resources_list_changed;
+        Some(accepted)
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let mut changes = self.watcher.subscribe();
+        loop {
+            tokio::select! {
+                () = context.cancelled() => return Ok(()),
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return Ok(());
+                    }
+                    if context.sink().notify_resource_list_changed().await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Resolves when the process is asked to stop (Ctrl-C, or SIGTERM on Unix).
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             tracing::warn!(error = %e, "cannot listen for Ctrl-C");
@@ -347,7 +456,7 @@ mod tests {
             .filter(|t| t.output_schema.is_some())
             .map(|t| t.name.as_ref())
             .collect();
-        assert_eq!(with_output.len(), 3, "{with_output:?}");
+        assert_eq!(with_output.len(), 7, "{with_output:?}");
     }
 
     #[test]

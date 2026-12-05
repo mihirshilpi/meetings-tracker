@@ -3,10 +3,347 @@
     "annotations": {
       "openWorldHint": false,
       "readOnlyHint": true,
+      "title": "Find action wording"
+    },
+    "description": "Find transcript lines whose wording usually marks something to act on, without reading whole meetings: commitment (\"I will\", \"let me\", \"we need to\"), request (\"can you\", \"could you\"), deadline (\"by Friday\", \"end of week\", \"due\"), decision (\"we agreed\", \"let's go with\"), follow_up (\"action item\", \"next steps\", \"circle back\") and question (a line ending in \"?\" or \"not sure\", \"need to check\"). This is a plain phrase filter, not a summary: it returns the lines verbatim with the speaker, the time and which phrases matched, and you judge which are real action items, who owns them and what is still open. Scope it with meeting_id (one meeting) or from/to (meetings started in that range; default the last 7 days), `speaker` (only one person's lines, e.g. \"me\" for what the user promised) and `kinds`. `phrases` adds your own words or phrases to look for (\"budget\", \"sign off\"); with phrases and no kinds, only those are matched. context_lines (0 to 5, default 1) adds the lines around each match. English phrasing only; speech recognition errors can hide a match, so for a thorough pass read the meeting with get_meeting. Newest meeting first. `total` counts all matches and `next_cursor` continues the list. Read-only.",
+    "inputSchema": {
+      "$defs": {
+        "MentionKind": {
+          "description": "What kind of wording a `find_mentions` line matched.",
+          "oneOf": [
+            {
+              "const": "commitment",
+              "description": "Someone says they or the group will do something.",
+              "type": "string"
+            },
+            {
+              "const": "request",
+              "description": "Someone asks another person to do something.",
+              "type": "string"
+            },
+            {
+              "const": "deadline",
+              "description": "A date or time limit is named.",
+              "type": "string"
+            },
+            {
+              "const": "decision",
+              "description": "Something is agreed or chosen.",
+              "type": "string"
+            },
+            {
+              "const": "follow_up",
+              "description": "Follow-up wording: action items, next steps, circling back.",
+              "type": "string"
+            },
+            {
+              "const": "question",
+              "description": "A question, or something said to be unknown.",
+              "type": "string"
+            },
+            {
+              "const": "custom",
+              "description": "One of the caller's own `phrases` matched.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "context_lines": {
+          "description": "Transcript lines to include before and after each match. Default 1, max 5.",
+          "format": "uint32",
+          "maximum": 5,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "next_cursor of the previous page (same filters) to continue the list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Only meetings that started at or after this time (ISO 8601 or \"YYYY-MM-DD\"; local time without an offset).\nDefault: 7 days ago, unless meeting_id is given.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "description": "Kinds of wording to look for. Default: all six built-in kinds (or none when `phrases` is given).",
+          "items": {
+            "$ref": "#/$defs/MentionKind"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Maximum number of matching lines per page. Default 40, max 200.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "meeting_id": {
+          "description": "Only this meeting (an id from list_meetings). Omit to look across meetings in from/to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phrases": {
+          "description": "Extra words or phrases to look for, case-insensitive, matched as whole words (\"budget\", \"sign off\").",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "speaker": {
+          "description": "Only this person's lines: a name or part of one, case-insensitive (\"me\", \"priya\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Only meetings that started before this time (ISO 8601, or \"YYYY-MM-DD\" meaning the end of that day).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "find_mentions",
+    "outputSchema": {
+      "$defs": {
+        "ContextLine": {
+          "description": "A transcript line shown as context around a hit.",
+          "properties": {
+            "mm_ss": {
+              "type": "string"
+            },
+            "offset_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "speaker": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "offset_ms",
+            "mm_ss",
+            "speaker",
+            "text"
+          ],
+          "type": "object"
+        },
+        "McpMention": {
+          "description": "One matching line of `find_mentions`.",
+          "properties": {
+            "context_after": {
+              "items": {
+                "$ref": "#/$defs/ContextLine"
+              },
+              "type": "array"
+            },
+            "context_before": {
+              "items": {
+                "$ref": "#/$defs/ContextLine"
+              },
+              "type": "array"
+            },
+            "kinds": {
+              "description": "Kinds of wording found in the line.",
+              "items": {
+                "$ref": "#/$defs/MentionKind"
+              },
+              "type": "array"
+            },
+            "matched": {
+              "description": "The phrases that matched.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "meeting_id": {
+              "$ref": "#/$defs/MeetingId"
+            },
+            "mm_ss": {
+              "type": "string"
+            },
+            "offset_ms": {
+              "description": "Where the line is, in milliseconds from the start of the meeting.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "speaker": {
+              "description": "Who said it.",
+              "type": "string"
+            },
+            "started_at": {
+              "description": "When the meeting started (UTC).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "text": {
+              "description": "The line, verbatim (automatic speech recognition).",
+              "type": "string"
+            },
+            "title": {
+              "description": "Meeting title; null when untitled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "meeting_id",
+            "started_at",
+            "offset_ms",
+            "mm_ss",
+            "speaker",
+            "text",
+            "kinds",
+            "matched"
+          ],
+          "type": "object"
+        },
+        "MeetingId": {
+          "description": "Folder name under meetings/. Format: \"2026-10-31T14-02-11Z-k7m2qz\". Validated on parse (no path separators, no \"..\").\n\nDeserialisation runs the same validation as [`MeetingId::parse`], so an id that arrives over IPC or MCP can never\nescape the meetings directory when joined onto it.",
+          "type": "string"
+        },
+        "MentionKind": {
+          "description": "What kind of wording a `find_mentions` line matched.",
+          "oneOf": [
+            {
+              "const": "commitment",
+              "description": "Someone says they or the group will do something.",
+              "type": "string"
+            },
+            {
+              "const": "request",
+              "description": "Someone asks another person to do something.",
+              "type": "string"
+            },
+            {
+              "const": "deadline",
+              "description": "A date or time limit is named.",
+              "type": "string"
+            },
+            {
+              "const": "decision",
+              "description": "Something is agreed or chosen.",
+              "type": "string"
+            },
+            {
+              "const": "follow_up",
+              "description": "Follow-up wording: action items, next steps, circling back.",
+              "type": "string"
+            },
+            {
+              "const": "question",
+              "description": "A question, or something said to be unknown.",
+              "type": "string"
+            },
+            {
+              "const": "custom",
+              "description": "One of the caller's own `phrases` matched.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "items": {
+          "description": "Matching lines of this page, newest meeting first, in time order within a meeting.",
+          "items": {
+            "$ref": "#/$defs/McpMention"
+          },
+          "type": "array"
+        },
+        "meetings_scanned": {
+          "description": "Meetings whose transcripts were read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_cursor": {
+          "description": "Pass as `cursor` for the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scan_capped": {
+          "description": "True when more than 200 meetings were in range and only the newest 200 were read; narrow from/to.",
+          "type": "boolean"
+        },
+        "total": {
+          "description": "Number of matching lines across all pages.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "meetings_scanned",
+        "scan_capped"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
       "title": "View a screen snapshot"
     },
-    "description": "Return one screen snapshot of a meeting as a JPEG image (up to 1920 px wide, typically 150–400 KB) plus a caption with its time and window title. Use it to read what was shared during the call — slides, dashboards, documents, tickets, code, diagrams — details that are often missing from the spoken transcript. frame is the index from get_frames, or the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's markdown. Images are large: fetch only the frames you need. Read-only.",
+    "description": "Return one screen snapshot of a meeting as a JPEG image plus a caption with its time and window title. Use it to read what was shared during the call — slides, dashboards, documents, tickets, code, diagrams — details that are often missing from the spoken transcript. frame is the index from get_frames, or the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's markdown. size \"full\" (default) is up to 1920 px wide, typically 150–400 KB, and is what you need to read text; size \"preview\" is 512 px wide, about 30 KB, enough to tell slides apart. Full images are large: fetch only the frames you need. Read-only.",
     "inputSchema": {
+      "$defs": {
+        "FrameSize": {
+          "description": "Image size of `get_frame`.",
+          "oneOf": [
+            {
+              "const": "full",
+              "description": "The stored JPEG, up to 1920 px wide.",
+              "type": "string"
+            },
+            {
+              "const": "preview",
+              "description": "512 px wide.",
+              "type": "string"
+            }
+          ]
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "frame": {
@@ -18,6 +355,17 @@
         "id": {
           "description": "Meeting id from list_meetings or search_transcripts.",
           "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "\"full\" (default) to read what is on screen, \"preview\" for a small image."
         }
       },
       "required": [
@@ -34,10 +382,17 @@
       "readOnlyHint": true,
       "title": "List screen snapshots"
     },
-    "description": "List the screen snapshots of one meeting: captures of the Teams call window or the shared screen, kept whenever the picture changed (a new slide, a different shared document) and at least every 5 minutes. Each entry has the index to pass to get_frame, offset_ms and mm:ss on the same clock as the transcript, the window title, the pixel size and the JPEG's path on this Mac. Use from_ms/to_ms to find what was on screen while a topic was discussed. Returns an empty list when nothing was captured. Read-only.",
+    "description": "List the screen snapshots of one meeting: captures of the Teams call window or the shared screen, kept whenever the picture changed (a new slide, a different shared document) and at least every 5 minutes. Each item has the index to pass to get_frame, offset_ms and mm:ss on the same clock as the transcript, the window title, the pixel size and the JPEG's path on this Mac. Use from_ms/to_ms to find what was on screen while a topic was discussed. Set previews=true to also receive small images (512 px wide, about 30 KB each) of up to 12 snapshots of the page, a contact sheet for choosing which ones to open at full size with get_frame. `total` counts the snapshots in the range and `next_cursor` continues the list. Returns no items when nothing was captured. Read-only.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "cursor": {
+          "description": "next_cursor of the previous page (same filters) to continue the list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from_ms": {
           "description": "Only snapshots taken at or after this offset (milliseconds from the start of the meeting).",
           "format": "uint64",
@@ -50,6 +405,23 @@
         "id": {
           "description": "Meeting id from list_meetings or search_transcripts.",
           "type": "string"
+        },
+        "limit": {
+          "description": "Maximum number of snapshots per page, in time order. Default 100, max 500.",
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "previews": {
+          "description": "Also return small preview images of up to 12 snapshots of this page, spread evenly. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "to_ms": {
           "description": "Only snapshots taken before this offset (milliseconds from the start of the meeting).",
@@ -124,10 +496,42 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "items": {
-        "$ref": "#/$defs/McpFrame"
+      "properties": {
+        "items": {
+          "description": "Snapshots of this page, in time order.",
+          "items": {
+            "$ref": "#/$defs/McpFrame"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Pass as `cursor` for the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview_indexes": {
+          "description": "Indexes of the snapshots whose preview images follow (when previews=true), in the order of the images.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "Number of snapshots in the requested range, across all pages.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
       },
-      "type": "array"
+      "required": [
+        "items",
+        "total"
+      ],
+      "type": "object"
     }
   },
   {
@@ -136,7 +540,7 @@
       "readOnlyHint": true,
       "title": "Read a meeting transcript"
     },
-    "description": "Read one meeting's transcript. The default format \"markdown\" returns a header (title, date and time, duration, participants, snapshot and segment counts) followed by the transcript grouped into speaker paragraphs, each stamped [mm:ss] from the start of the meeting, with an image marker ![mm:ss](meeting://<id>/frames/<n>.jpg) wherever the shared screen changed (call get_frame with that n to see the slide or document). This is the best input for summarising a meeting, extracting decisions, open questions, action items and their owners, and turning them into a task plan or follow-up message. For long meetings, read a window with from_ms/to_ms (milliseconds from the meeting start; e.g. a search_transcripts hit's offset_ms minus 60000 to plus 120000). format \"json\" returns structured data instead: the summary, the speakers with talk time, and every segment with exact offset_ms, duration_ms, speaker and text. Speaker names come from the Teams roster or voice clustering; unidentified voices appear as \"Speaker N\" and \"Me\" is the person who recorded. The text is automatic speech recognition: expect occasional misheard words, especially names and jargon, and a \"partial\" marker where transcription was cut off. Read-only.",
+    "description": "Read one meeting's transcript. The default format \"markdown\" returns a header (title, date and time, duration, participants, snapshot and segment counts) followed by the transcript grouped into speaker paragraphs, each stamped [mm:ss] from the start of the meeting, with an image marker ![mm:ss](meeting://<id>/frames/<n>.jpg) wherever the shared screen changed (call get_frame with that n to see the slide or document). This is the best input for summarising a meeting, extracting decisions, open questions, action items and their owners, and turning them into a task plan or follow-up message. A reply holds at most max_chars of speech (default 40000, about 6,000 words): a longer meeting stops at a speaker turn and says which from_ms continues it, so read on until no continuation is given. Read a window with from_ms/to_ms (milliseconds from the meeting start) and one person's lines with `speaker`. format \"outline\" is the cheap first look at a long meeting: speakers with talk time, snapshot times, and a table of who spoke and how much in each five minutes (each minute for meetings under 20 minutes), with no transcript text beyond each section's opening words. format \"json\" returns structured data: the summary, the speakers with talk time, and every segment with exact offset_ms, duration_ms, speaker and text. Speaker names come from the Teams roster or voice clustering; unidentified voices appear as \"Speaker N\" and \"Me\" is the person who recorded. The text is automatic speech recognition: expect occasional misheard words, especially names and jargon, and a \"partial\" marker where transcription was cut off. Read-only.",
     "inputSchema": {
       "$defs": {
         "MeetingFormat": {
@@ -150,6 +554,11 @@
             {
               "const": "markdown",
               "description": "Readable transcript with header, speaker paragraphs, `[mm:ss]` stamps and snapshot markers.",
+              "type": "string"
+            },
+            {
+              "const": "outline",
+              "description": "Speakers, snapshot times and a five-minute table of who spoke, without the transcript text.",
               "type": "string"
             }
           ]
@@ -166,7 +575,7 @@
               "type": "null"
             }
           ],
-          "description": "\"markdown\" (default): readable transcript. \"json\": structured speakers and segments."
+          "description": "\"markdown\" (default): readable transcript. \"json\": structured speakers and segments. \"outline\": who spoke\nwhen, without the text."
         },
         "from_ms": {
           "description": "Start of the window to read, in ms from the start of the meeting (inclusive). Omit to read from the beginning.",
@@ -180,6 +589,23 @@
         "id": {
           "description": "Meeting id from list_meetings or search_transcripts, e.g. \"2026-10-31T14-02-11Z-k7m2qz\".",
           "type": "string"
+        },
+        "max_chars": {
+          "description": "Size budget in characters of speech. Default 40000, max 400000. When the meeting is longer the reply stops at\na speaker turn and names the from_ms that continues it.",
+          "format": "uint32",
+          "maximum": 400000,
+          "minimum": 500,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "speaker": {
+          "description": "Only this person's lines: a name or part of one, case-insensitive (\"priya\", \"me\", \"Speaker 2\").",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "to_ms": {
           "description": "End of the window to read, in milliseconds from the start of the meeting (exclusive). Omit to read to the end.",
@@ -202,26 +628,350 @@
     "annotations": {
       "openWorldHint": false,
       "readOnlyHint": true,
-      "title": "List meetings"
+      "title": "Recent and current meetings"
     },
-    "description": "List meetings recorded on this Mac by Meetings Tracker (Microsoft Teams calls and manual recordings), newest first. Each entry has the meeting `id` that every other tool needs, the title, start/end time (UTC, ISO 8601), duration, participants (speaker names, then silent attendees, then \"Me\" = the person who recorded) and the number of screen snapshots. Start here to find a meeting: use `from`/`to` for a date range (\"yesterday's standup\", \"all meetings this week\" when planning a sprint) and `query` to match words in the title or participant names (prefix match, every word must match, e.g. \"priya q4\"). To find meetings by what was said, use search_transcripts instead. `ended_at: null` means the meeting is still being recorded. Read-only.",
+    "description": "What is being recorded right now and which meetings finished recently. Returns `recording` (meetings in progress: the transcript so far can be read with get_meeting and grows as people speak), `finished` (meetings that ended at or after `since`, newest first) and `unfinished` (recordings with no end time that are no longer being written, usually after a crash). `since` defaults to 24 hours ago; pass a date or time for \"what happened today\" or \"since Monday\" (local time unless an offset is given). Also returns the current time and this Mac's time zone, which you need to interpret words like today and yesterday. Start here for \"catch me up\", \"what was my last meeting\" and \"am I recording\". Read-only.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "limit": {
+          "description": "Maximum number of finished meetings. Default 20, max 100.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "Report meetings that ended at or after this time (ISO 8601 or \"YYYY-MM-DD\"; local time without an offset).\nDefault: 24 hours ago.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_recent_activity",
+    "outputSchema": {
+      "$defs": {
+        "App": {
+          "enum": [
+            "teams",
+            "manual"
+          ],
+          "type": "string"
+        },
+        "McpMeetingSummary": {
+          "description": "One meeting in `list_meetings`.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App",
+              "description": "\"teams\" (detected Teams call) or \"manual\" (recorded by hand)."
+            },
+            "duration_ms": {
+              "description": "Length of the recording in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ended_at": {
+              "description": "When recording ended (UTC); null while the meeting is still being recorded.",
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "frame_count": {
+              "description": "Number of screen snapshots.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "$ref": "#/$defs/MeetingId",
+              "description": "Meeting id (pass to get_meeting, get_frames, get_frame)."
+            },
+            "participants": {
+              "description": "Display names: named speakers by talk time, unnamed \"Speaker N\", silent attendees, then \"Me\".",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "recovered": {
+              "description": "The app crashed during the meeting and the recording was recovered; the end may be missing.",
+              "type": "boolean"
+            },
+            "started_at": {
+              "description": "When recording started (UTC).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "started_at_local": {
+              "default": "",
+              "description": "The same instant in this Mac's time zone, e.g. \"2026-10-31T10:02:11-04:00\".",
+              "type": "string"
+            },
+            "title": {
+              "description": "Title from the Teams window or the user; null when untitled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "started_at",
+            "duration_ms",
+            "participants",
+            "frame_count",
+            "app",
+            "recovered"
+          ],
+          "type": "object"
+        },
+        "MeetingId": {
+          "description": "Folder name under meetings/. Format: \"2026-10-31T14-02-11Z-k7m2qz\". Validated on parse (no path separators, no \"..\").\n\nDeserialisation runs the same validation as [`MeetingId::parse`], so an id that arrives over IPC or MCP can never\nescape the meetings directory when joined onto it.",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "finished": {
+          "description": "Meetings that ended in the period, newest first.",
+          "items": {
+            "$ref": "#/$defs/McpMeetingSummary"
+          },
+          "type": "array"
+        },
+        "finished_truncated": {
+          "description": "True when more meetings finished in the period than `limit`.",
+          "type": "boolean"
+        },
+        "now": {
+          "description": "The current time (UTC).",
+          "format": "date-time",
+          "type": "string"
+        },
+        "now_local": {
+          "description": "The current time in this Mac's time zone.",
+          "type": "string"
+        },
+        "recording": {
+          "description": "Meetings being recorded right now.",
+          "items": {
+            "$ref": "#/$defs/McpMeetingSummary"
+          },
+          "type": "array"
+        },
+        "since": {
+          "description": "Start of the reported period (UTC).",
+          "format": "date-time",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "This Mac's UTC offset, e.g. \"-05:00\".",
+          "type": "string"
+        },
+        "unfinished": {
+          "description": "Recordings without an end time that are no longer being written (started in the period).",
+          "items": {
+            "$ref": "#/$defs/McpMeetingSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "now",
+        "now_local",
+        "timezone",
+        "since",
+        "recording",
+        "finished",
+        "finished_truncated",
+        "unfinished"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Server status"
+    },
+    "description": "Report the state of this server: version, the storage folder it reads, how many meetings it holds, the start time of the newest one, whether the search index is usable (without it searches still work, by scanning folders, only slower), the current time and this Mac's time zone. Call it when a tool finds nothing and you need to tell the user why (wrong folder, no recordings yet, app never opened), or to confirm the connection works. Read-only.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_status",
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "error": {
+          "description": "What is wrong, when ok is false.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "\"ok\", \"missing\" (the app has not built it yet; folders are scanned instead) or \"unusable\".",
+          "type": "string"
+        },
+        "meetings": {
+          "description": "Number of meetings found.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "newest_meeting_started_at": {
+          "description": "Start of the newest meeting (UTC); null when there is none.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "now": {
+          "description": "The current time (UTC).",
+          "format": "date-time",
+          "type": "string"
+        },
+        "now_local": {
+          "description": "The current time in this Mac's time zone.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "False when the storage folder cannot be read.",
+          "type": "boolean"
+        },
+        "root": {
+          "description": "The storage folder this server reads.",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "This Mac's UTC offset, e.g. \"-05:00\".",
+          "type": "string"
+        },
+        "version": {
+          "description": "Server version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "version",
+        "root",
+        "meetings",
+        "index",
+        "now",
+        "now_local",
+        "timezone"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read around a moment"
+    },
+    "description": "Read the transcript around one moment of a meeting: everything said from before_s seconds before offset_ms to after_s seconds after it (defaults 60 and 120), as the same markdown get_meeting returns, with [mm:ss] stamps, speaker names and snapshot markers. This is the follow-up to a search_transcripts or find_mentions hit: pass the hit's meeting_id and offset_ms to see who said what around it, how the point was answered and what was agreed. Set include_snapshot=true to also receive a small image of what was on screen at that moment (the slide or document being discussed). Read-only.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "after_s": {
+          "description": "Seconds of transcript after the moment. Default 120, max 1800.",
+          "format": "uint32",
+          "maximum": 1800,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "before_s": {
+          "description": "Seconds of transcript before the moment. Default 60, max 1800.",
+          "format": "uint32",
+          "maximum": 1800,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Meeting id from list_meetings, search_transcripts or find_mentions.",
+          "type": "string"
+        },
+        "include_snapshot": {
+          "description": "Also return a small image of what was on screen at that moment. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "offset_ms": {
+          "description": "The moment to read around, in milliseconds from the start of the meeting (a hit's offset_ms).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "offset_ms"
+      ],
+      "type": "object"
+    },
+    "name": "get_transcript_context"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List meetings"
+    },
+    "description": "List meetings recorded on this Mac by Meetings Tracker (Microsoft Teams calls and manual recordings), newest first. Each item has the meeting `id` that every other tool needs, the title, start/end time (UTC, ISO 8601, plus started_at_local in this Mac's time zone), duration, participants (speaker names, then silent attendees, then \"Me\" = the person who recorded) and the number of screen snapshots. Start here to find a meeting: use `from`/`to` for a date range (\"yesterday's standup\", \"all meetings this week\" when planning a sprint; a date or time without an offset is in this Mac's local time, reported as `timezone`), `query` to match words in the title or participant names (prefix match, every word must match, e.g. \"priya q4\") and `participant` to keep only meetings a person was in. To find meetings by what was said, use search_transcripts instead. The result is one page: `items`, `total` (all matches) and `next_cursor`; pass next_cursor back as `cursor` with the same filters for the next page. `ended_at: null` means the meeting is still being recorded. Read-only.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "description": "next_cursor of the previous page (same filters) to continue the list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "Only meetings that started at or after this time. ISO 8601: \"2026-10-31T14:00:00Z\", or a date\n\"2026-10-31\" (start of that day, UTC). A time without an offset is taken as UTC.",
+          "description": "Only meetings that started at or after this time. ISO 8601: \"2026-10-31T14:00:00Z\", or a date\n\"2026-10-31\" (start of that day). Without an offset the time is in this Mac's local time zone.",
           "type": [
             "string",
             "null"
           ]
         },
         "limit": {
-          "description": "Maximum number of meetings to return, newest first. Default 50, max 500.",
+          "description": "Maximum number of meetings per page, newest first. Default 50, max 500.",
           "format": "uint32",
           "maximum": 500,
           "minimum": 1,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "participant": {
+          "description": "Only meetings this person took part in: a name or part of one, case-insensitive (\"priya\", \"Jonas Weber\").\nNames come from list_speakers.",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -299,6 +1049,11 @@
               "format": "date-time",
               "type": "string"
             },
+            "started_at_local": {
+              "default": "",
+              "description": "The same instant in this Mac's time zone, e.g. \"2026-10-31T10:02:11-04:00\".",
+              "type": "string"
+            },
             "title": {
               "description": "Title from the Teams window or the user; null when untitled.",
               "type": [
@@ -324,10 +1079,206 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "items": {
-        "$ref": "#/$defs/McpMeetingSummary"
+      "properties": {
+        "items": {
+          "description": "Meetings of this page, newest first.",
+          "items": {
+            "$ref": "#/$defs/McpMeetingSummary"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Pass as `cursor` for the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timezone": {
+          "description": "This Mac's UTC offset now, e.g. \"-05:00\". Dates without an offset are read in this zone.",
+          "type": "string"
+        },
+        "total": {
+          "description": "Number of meetings that match the filters, across all pages.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
       },
-      "type": "array"
+      "required": [
+        "items",
+        "total",
+        "timezone"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List people"
+    },
+    "description": "List the people heard or present in recorded meetings, with how many meetings each was in, total talk time, when they were first and last seen and their most recent meeting. Use it to resolve a name before filtering (\"what did Priya say last week\" → find the exact name, then search_transcripts or get_meeting with speaker), to see who the user meets most, or to check how a name is spelled in transcripts. `query` matches part of a name; from/to restrict to meetings started in that range (local time unless an offset is given). \"Me\" is the person who recorded. Unidentified voices (\"Speaker N\") are left out unless include_unnamed=true, because the same label in two meetings is not the same person. Sorted by number of meetings, then talk time. `total` counts all people and `next_cursor` continues the list. Read-only.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "description": "next_cursor of the previous page (same filters) to continue the list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Only meetings that started at or after this time (ISO 8601 or \"YYYY-MM-DD\"; local time without an offset).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "include_unnamed": {
+          "description": "Include unidentified voices (\"Speaker 1\"). Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Maximum number of people per page. Default 50, max 500.",
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Part of a name, case-insensitive (\"priya\", \"weber jonas\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Only meetings that started before this time (ISO 8601, or \"YYYY-MM-DD\" meaning the end of that day).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_speakers",
+    "outputSchema": {
+      "$defs": {
+        "McpPerson": {
+          "description": "One person in `list_speakers`.",
+          "properties": {
+            "first_seen": {
+              "description": "Start of the earliest meeting with this person (UTC).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "last_meeting_id": {
+              "$ref": "#/$defs/MeetingId",
+              "description": "Id of the latest meeting with this person."
+            },
+            "last_meeting_title": {
+              "description": "Title of that meeting; null when untitled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "last_seen": {
+              "description": "Start of the latest meeting with this person (UTC).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "meetings": {
+              "description": "Meetings this person was in (spoke, or was on the roster).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "meetings_spoken": {
+              "description": "Meetings in which this person spoke.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "Display name as it appears in transcripts; pass to `speaker` or `participant` filters.",
+              "type": "string"
+            },
+            "segment_count": {
+              "description": "Number of transcript segments.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "speech_ms": {
+              "description": "Total talk time in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "meetings",
+            "meetings_spoken",
+            "speech_ms",
+            "segment_count",
+            "first_seen",
+            "last_seen",
+            "last_meeting_id"
+          ],
+          "type": "object"
+        },
+        "MeetingId": {
+          "description": "Folder name under meetings/. Format: \"2026-10-31T14-02-11Z-k7m2qz\". Validated on parse (no path separators, no \"..\").\n\nDeserialisation runs the same validation as [`MeetingId::parse`], so an id that arrives over IPC or MCP can never\nescape the meetings directory when joined onto it.",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "items": {
+          "description": "People of this page, most meetings first.",
+          "items": {
+            "$ref": "#/$defs/McpPerson"
+          },
+          "type": "array"
+        },
+        "meetings_scanned": {
+          "description": "Meetings that were read to build the list.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_cursor": {
+          "description": "Pass as `cursor` for the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Number of people that match, across all pages.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "meetings_scanned"
+      ],
+      "type": "object"
     }
   },
   {
@@ -336,19 +1287,36 @@
       "readOnlyHint": true,
       "title": "Search meetings"
     },
-    "description": "Full-text search across every meeting: spoken transcript text, meeting titles and participant names, and the window titles of screen snapshots. All words must match, each as a prefix (\"deploy\" also finds \"deployment\"); no quotes or boolean operators needed. Returns hits grouped by meeting, newest meeting first, each with meeting_id, the meeting title and started_at, offset_ms (milliseconds from that meeting's start), speaker, and a short snippet with the matched words in **bold**. kind is \"segment\" (something said), \"title\" (the meeting title or a participant matched; offset 0) or \"frame\" (a screen snapshot's window title; use get_frames/get_frame to see it). Use it to find where a project, customer, decision, deadline or person came up across meetings, then call get_meeting with from_ms/to_ms around a hit's offset_ms for the full context. Optional from/to restrict hits to meetings started in that range. Read-only.",
+    "description": "Full-text search across every meeting: spoken transcript text, meeting titles and participant names, and the window titles of screen snapshots. All words must match, each as a prefix (\"deploy\" also finds \"deployment\"); no quotes or boolean operators needed. Returns one page of hits grouped by meeting, newest meeting first, each with meeting_id, the meeting title and started_at, offset_ms (milliseconds from that meeting's start) and mm_ss, speaker, and a short snippet with the matched words in **bold**. kind is \"segment\" (something said), \"title\" (the meeting title or a participant matched; offset 0) or \"frame\" (a screen snapshot's window title; use get_frames/get_frame to see it). Use it to find where a project, customer, decision, deadline or person came up across meetings. Narrow with `speaker` (only what one person said), `meeting_id` (one meeting) and from/to (meetings started in that range; local time unless an offset is given). context_lines (0 to 5) adds the transcript lines before and after each spoken hit, which is usually enough to answer without another call; for more, call get_transcript_context with the hit's meeting_id and offset_ms. `total` counts all hits (at most 1000 are computed) and `next_cursor` continues the list. Read-only.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "context_lines": {
+          "description": "Transcript lines to include before and after each spoken hit. Default 0, max 5.",
+          "format": "uint32",
+          "maximum": 5,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "next_cursor of the previous page (same query and filters) to continue the list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "Only meetings that started at or after this time (ISO 8601 or \"YYYY-MM-DD\", UTC).",
+          "description": "Only meetings that started at or after this time (ISO 8601 or \"YYYY-MM-DD\"; local time without an offset).",
           "type": [
             "string",
             "null"
           ]
         },
         "limit": {
-          "description": "Maximum number of hits, newest meeting first. Default 20, max 100.",
+          "description": "Maximum number of hits per page, newest meeting first. Default 20, max 100.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 1,
@@ -357,12 +1325,26 @@
             "null"
           ]
         },
+        "meeting_id": {
+          "description": "Only hits in this meeting (an id from list_meetings).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "query": {
           "description": "Words to search for; every word must match (prefix match, case- and accent-insensitive).",
           "type": "string"
         },
+        "speaker": {
+          "description": "Only things this person said: a name or part of one, case-insensitive. Title and snapshot hits are dropped.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "to": {
-          "description": "Only meetings that started before this time (ISO 8601, or \"YYYY-MM-DD\" meaning the end of that day, UTC).",
+          "description": "Only meetings that started before this time (ISO 8601, or \"YYYY-MM-DD\" meaning the end of that day).",
           "type": [
             "string",
             "null"
@@ -377,9 +1359,49 @@
     "name": "search_transcripts",
     "outputSchema": {
       "$defs": {
+        "ContextLine": {
+          "description": "A transcript line shown as context around a hit.",
+          "properties": {
+            "mm_ss": {
+              "type": "string"
+            },
+            "offset_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "speaker": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "offset_ms",
+            "mm_ss",
+            "speaker",
+            "text"
+          ],
+          "type": "object"
+        },
         "McpSearchHit": {
           "description": "One `search_transcripts` hit.",
           "properties": {
+            "context_after": {
+              "description": "Lines just after a spoken hit (when context_lines > 0).",
+              "items": {
+                "$ref": "#/$defs/ContextLine"
+              },
+              "type": "array"
+            },
+            "context_before": {
+              "description": "Lines just before a spoken hit (when context_lines > 0).",
+              "items": {
+                "$ref": "#/$defs/ContextLine"
+              },
+              "type": "array"
+            },
             "kind": {
               "$ref": "#/$defs/SearchHitKind",
               "description": "\"segment\", \"title\" or \"frame\"."
@@ -387,6 +1409,11 @@
             "meeting_id": {
               "$ref": "#/$defs/MeetingId",
               "description": "Meeting id."
+            },
+            "mm_ss": {
+              "default": "",
+              "description": "The same offset as \"mm:ss\".",
+              "type": "string"
             },
             "offset_ms": {
               "description": "Where the hit is, in milliseconds from the start of the meeting (0 for title hits).",
@@ -439,10 +1466,33 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "items": {
-        "$ref": "#/$defs/McpSearchHit"
+      "properties": {
+        "items": {
+          "description": "Hits of this page, newest meeting first, in time order within a meeting.",
+          "items": {
+            "$ref": "#/$defs/McpSearchHit"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Pass as `cursor` for the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Number of hits across all pages (at most 1000 are computed).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
       },
-      "type": "array"
+      "required": [
+        "items",
+        "total"
+      ],
+      "type": "object"
     }
   }
 ]

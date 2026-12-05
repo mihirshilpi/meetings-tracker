@@ -23,6 +23,8 @@ import type {
   ListMeetingsResult,
   McpCheck,
   McpConfig,
+  McpInstall,
+  McpInstallTarget,
   MeetingDetail,
   ModelsInfo,
   PermissionKind,
@@ -152,6 +154,7 @@ export const startTestRecording = (): Promise<void> => invoke("start_test_record
 export const reportIssue = (code: string): Promise<void> => invoke("report_issue", { code });
 export const openLogs = (): Promise<void> => invoke("open_logs", undefined);
 export const reinstallMcp = (): Promise<McpConfig> => invoke("reinstall_mcp", undefined);
+export const installMcp = (target: McpInstallTarget): Promise<McpInstall> => invoke("install_mcp", { target });
 export const getAppInfo = (): Promise<AppInfo> => invoke("get_app_info", undefined);
 export const openSettings = (pane?: SettingsPaneId): Promise<void> => invoke("open_settings", pane === undefined ? {} : { pane });
 export const openOnboarding = (): Promise<void> => invoke("open_onboarding", undefined);

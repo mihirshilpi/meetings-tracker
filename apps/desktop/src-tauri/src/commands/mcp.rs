@@ -99,6 +99,86 @@ pub async fn check_mcp(state: State<'_, AppState>) -> CmdResult<McpCheck> {
     })
 }
 
+/// `meetings-mcp install` budget (`claude mcp add` starts Node, which can be slow on a cold start).
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Result of `install_mcp`: the JSON line of `meetings-mcp install <client> --json`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct McpInstall {
+    pub ok: bool,
+    /// "claude-code" or "claude-desktop".
+    pub target: String,
+    /// One or two plain sentences for the user.
+    pub message: String,
+    /// The command to run by hand when `ok` is false, or the command that was run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The extension file that was written (Claude Desktop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Parses the last JSON object line of `meetings-mcp install … --json` output.
+pub fn parse_install(stdout: &str) -> Option<McpInstall> {
+    stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| l.starts_with('{'))
+        .find_map(|l| serde_json::from_str::<McpInstall>(l).ok())
+}
+
+/// One-click connect: runs `meetings-mcp install <target> --json`. `target` is "claude-code" (registers the server
+/// with the `claude` CLI for every project) or "claude-desktop" (builds the extension and opens it, so Claude
+/// Desktop shows its install sheet). Failures come back as `ok: false` with a sentence for the pane.
+#[tauri::command]
+pub async fn install_mcp(target: String) -> CmdResult<McpInstall> {
+    let fail = |message: String| McpInstall {
+        ok: false,
+        target: target.clone(),
+        message,
+        command: None,
+        path: None,
+    };
+    if target != "claude-code" && target != "claude-desktop" {
+        return Ok(fail(format!("unknown client {target:?}")));
+    }
+    let bin = binary_path();
+    if !bin.is_file() {
+        return Ok(fail(format!("{bin} is missing")));
+    }
+    let mut cmd = tokio::process::Command::new(bin.as_std_path());
+    cmd.arg("install")
+        .arg(&target)
+        .arg("--json")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = match tokio::time::timeout(INSTALL_TIMEOUT, cmd.output()).await {
+        Err(_) => {
+            return Ok(fail(
+                "meetings-mcp install did not finish within a minute".into(),
+            ));
+        }
+        Ok(Err(e)) => return Ok(fail(format!("could not start meetings-mcp: {e}"))),
+        Ok(Ok(o)) => o,
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(match parse_install(&stdout) {
+        Some(result) => {
+            tracing::info!(%target, ok = result.ok, "meetings-mcp install");
+            result
+        }
+        None => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!(status = ?out.status, %stderr, "meetings-mcp install printed no result line");
+            fail(format!(
+                "meetings-mcp exited with {} and no result",
+                out.status
+            ))
+        }
+    })
+}
+
 /// Copies `meetings-mcp` from the bundle resources back to `binary_path` (chmod +x) and returns the fresh config.
 #[tauri::command]
 pub async fn reinstall_mcp(app: AppHandle) -> CmdResult<McpConfig> {
@@ -168,5 +248,16 @@ mod tests {
         assert!(c.ok);
         assert_eq!(c.meetings, Some(3));
         assert!(parse_check("no json").is_none());
+    }
+
+    #[test]
+    fn install_line_is_found() {
+        let out = "log\n{\"ok\":false,\"target\":\"claude-code\",\"message\":\"Claude Code was not found.\",\"command\":\"claude mcp add x\"}\n";
+        let r = parse_install(out).expect("parsed");
+        assert!(!r.ok);
+        assert_eq!(r.target, "claude-code");
+        assert_eq!(r.command.as_deref(), Some("claude mcp add x"));
+        assert_eq!(r.path, None);
+        assert!(parse_install("{\"ok\":true}").is_none());
     }
 }

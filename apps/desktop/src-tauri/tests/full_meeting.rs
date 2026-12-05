@@ -993,7 +993,24 @@ async fn teams_call_end_to_end() {
                 .any(|(s, i)| *s == l.source && *i == l.id)
         })
         .collect();
-    assert!(!new_lines.is_empty(), "the resumed part added segments");
+    assert!(
+        !new_lines.is_empty(),
+        "the resumed part added segments; segment events after the resume: {:?}; lines before: {:?}; lines after: {:?}",
+        w.sink
+            .events
+            .lock()
+            .iter()
+            .filter(|e| e.1 == ipc::EVENT_TRANSCRIPT_SEGMENT)
+            .skip(before)
+            .map(|e| e.2.to_string())
+            .collect::<Vec<_>>(),
+        last_seq_before,
+        loaded2
+            .lines
+            .iter()
+            .map(|l| (l.source, l.id.clone(), l.offset_ms))
+            .collect::<Vec<_>>()
+    );
     assert!(
         new_lines.iter().all(|l| l.offset_ms >= last_offset_before),
         "resumed offsets continue after the first part"

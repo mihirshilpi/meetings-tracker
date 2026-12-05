@@ -354,19 +354,22 @@ pub struct UiState {
     pub scope: SidebarScope,
     pub selected_id: Option<MeetingId>,
     pub scroll: std::collections::BTreeMap<String, f64>,
+    /// The group the library is narrowed to, if any. Groups revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty", default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 impl Default for UiState {
     fn default() -> Self {
         Self { sidebar_collapsed: false, sidebar_width: 220, list_width: 320, scope: SidebarScope::Week,
-               selected_id: None, scroll: Default::default(), extra: Default::default() }
+               selected_id: None, scroll: Default::default(), group_id: None, extra: Default::default() }
     }
 }
 
 // ───────────────────────── 10.2 / 10.3 command arguments ─────────────────────────
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct ListMeetingsArgs { pub scope: SidebarScope }
+#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct ListMeetingsArgs { pub scope: SidebarScope, #[serde(default)] pub group_id: Option<String> }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct IdArgs { pub id: MeetingId }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct GetTranscriptArgs { pub id: MeetingId, pub from_ms: Option<u64>, pub to_ms: Option<u64> }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SearchArgs { pub query: String, pub scope: SearchScope, pub limit: Option<u32> }

@@ -33,6 +33,8 @@ import type {
   Mark,
   McpCheck,
   McpConfig,
+  McpInstall,
+  McpInstallTarget,
   MeetingDetail,
   ModelsInfo,
   PermissionKind,
@@ -190,6 +192,7 @@ export const openLogs = (): Promise<void> => invoke("open_logs", undefined);
 export const reinstallMcp = (): Promise<McpConfig> => invoke("reinstall_mcp", undefined);
 export const getClaudeDesktopStatus = (): Promise<ClaudeDesktopStatus> => invoke("get_claude_desktop_status", undefined);
 export const connectClaudeDesktop = (): Promise<ClaudeDesktopStatus> => invoke("connect_claude_desktop", undefined);
+export const installMcp = (target: McpInstallTarget): Promise<McpInstall> => invoke("install_mcp", { target });
 export const getAppInfo = (): Promise<AppInfo> => invoke("get_app_info", undefined);
 export const openSettings = (pane?: SettingsPaneId): Promise<void> => invoke("open_settings", pane === undefined ? {} : { pane });
 export const openOnboarding = (): Promise<void> => invoke("open_onboarding", undefined);

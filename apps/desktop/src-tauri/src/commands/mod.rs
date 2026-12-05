@@ -134,5 +134,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         groups::set_meeting_group,
         groups::apply_group_rules,
         groups::add_starter_groups,
+        mcp::install_mcp,
     ]
 }

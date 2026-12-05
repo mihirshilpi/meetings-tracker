@@ -797,6 +797,13 @@ export function createMockBackend(): Backend {
       case "reinstall_mcp":
         await sleep(400);
         return mcpConfig();
+      case "install_mcp": {
+        const { target } = args as CommandArgs<"install_mcp">;
+        await sleep(700);
+        return target === "claude-code"
+          ? { ok: true, target, message: "Claude Code can now read your meetings. Start a new Claude Code session to use it." }
+          : { ok: true, target, message: "Claude Desktop is showing the extension. Press Install there.", path: "/mock/meetings-tracker.mcpb" };
+      }
       case "get_app_info":
         return { name: "Meetings Tracker", version: "0.1.0", build: "mock" };
       case "download_model": {

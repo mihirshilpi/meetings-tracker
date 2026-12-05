@@ -128,6 +128,32 @@ pub(crate) struct Catalog {
     db_path: Utf8PathBuf,
     store: MeetingStore,
     index: Mutex<IndexSlot>,
+    /// Per-meeting speaker statistics, valid while the folder's mtime is unchanged.
+    people: Mutex<HashMap<MeetingId, CachedPeople>>,
+}
+
+/// Folder mtime the statistics were computed at, and the statistics.
+type CachedPeople = (i64, std::sync::Arc<Vec<PersonStat>>);
+
+/// How long after the last write an unfinished meeting still counts as being recorded.
+pub(crate) const RECORDING_FRESH: Duration = Duration::from_secs(10 * 60);
+
+/// One speaker of one meeting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PersonStat {
+    pub name: String,
+    /// False for an unidentified voice ("Speaker N").
+    pub named: bool,
+    pub segments: u32,
+    pub speech_ms: u64,
+}
+
+/// What `get_status` reports about the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IndexState {
+    Ok,
+    Missing,
+    Unusable,
 }
 
 impl Catalog {
@@ -140,6 +166,7 @@ impl Catalog {
             store: MeetingStore::new(AppPaths::for_root(&root)),
             root,
             index: Mutex::new(IndexSlot::default()),
+            people: Mutex::new(HashMap::new()),
         };
         let has_index = catalog.slot().index.is_some();
         tracing::info!(root = %catalog.root, has_index, "catalog opened");
@@ -389,6 +416,83 @@ impl Catalog {
         sort_newest_first(&mut out);
         out.truncate(filter.limit);
         Ok(out)
+    }
+
+    /// The storage root.
+    pub(crate) fn root(&self) -> &Utf8Path {
+        &self.root
+    }
+
+    /// Whether the search index can be used right now.
+    pub(crate) fn index_state(&self) -> IndexState {
+        if !self.db_path.is_file() {
+            return IndexState::Missing;
+        }
+        if self.indexed_rows().is_some() {
+            IndexState::Ok
+        } else {
+            IndexState::Unusable
+        }
+    }
+
+    /// True when the meeting has no end time and its folder was written to in the last ten minutes.
+    pub(crate) fn is_recording(&self, m: &McpMeetingSummary) -> bool {
+        if m.ended_at.is_some() {
+            return false;
+        }
+        let dir = self.meetings_dir.join(m.id.as_str());
+        let mtime_ns = folder_mtime_ns(&dir);
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let fresh_ns = i64::try_from(RECORDING_FRESH.as_nanos()).unwrap_or(i64::MAX);
+        now_ns.saturating_sub(mtime_ns) <= fresh_ns
+    }
+
+    /// The speakers of one meeting with their talk time, then the silent attendees of its roster. Cached until the
+    /// folder changes. `None` when the meeting cannot be read.
+    pub(crate) fn people(&self, id: &MeetingId) -> Option<std::sync::Arc<Vec<PersonStat>>> {
+        let dir = self.meetings_dir.join(id.as_str());
+        let mtime = folder_mtime_ns(&dir);
+        if let Some((cached_at, people)) = self
+            .people
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            && *cached_at == mtime
+        {
+            return Some(std::sync::Arc::clone(people));
+        }
+        let loaded = self.store.open(id).ok()?;
+        let stats = loaded.stats();
+        let mut out: Vec<PersonStat> = loaded
+            .speakers
+            .to_ipc(&stats)
+            .into_iter()
+            .map(|s| PersonStat {
+                name: loaded.speakers.display_name(&s.key),
+                named: s.name.is_some() || s.key.as_str() == "me",
+                segments: s.segment_count,
+                speech_ms: s.speech_ms,
+            })
+            .collect();
+        for name in &loaded.meeting.participants {
+            if !out.iter().any(|p| &p.name == name) {
+                out.push(PersonStat {
+                    name: name.clone(),
+                    named: true,
+                    segments: 0,
+                    speech_ms: 0,
+                });
+            }
+        }
+        let out = std::sync::Arc::new(out);
+        self.people
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), (mtime, std::sync::Arc::clone(&out)));
+        Some(out)
     }
 
     /// Absolute folder of an existing meeting, or "no such meeting".
@@ -668,6 +772,9 @@ impl Catalog {
                     speaker: h.speaker,
                     snippet: text::html_snippet_to_plain(&h.snippet_html),
                     kind: h.kind,
+                    mm_ss: String::new(),
+                    context_before: Vec::new(),
+                    context_after: Vec::new(),
                 })
                 .collect();
             if !hits.is_empty() {
@@ -757,6 +864,7 @@ pub(crate) fn summary_from_ipc(s: &ipc::MeetingSummary, groups: &GroupsFile) -> 
         ended_at: s.ended_at,
         duration_ms: s.duration_ms,
         participants: s.participants.clone(),
+        started_at_local: crate::tools::to_local_string(s.started_at),
         frame_count: s.frame_count,
         app: s.app,
         recovered: s.recovered,
@@ -802,6 +910,9 @@ fn scan_folder(
             speaker,
             snippet,
             kind,
+            mm_ss: String::new(),
+            context_before: Vec::new(),
+            context_after: Vec::new(),
         };
     let mut hits = Vec::new();
     let title = m.title.clone().unwrap_or_default();

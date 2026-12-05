@@ -199,14 +199,16 @@ impl MeetingJson {
         true
     }
 
-    /// Adds AX roster names (deduplicated case/space-insensitively, first spelling wins). Returns whether it changed.
+    /// Adds AX roster names, cleaned by [`super::speakers::clean_participant_name`] and deduplicated
+    /// case/space-insensitively (first spelling wins). Returns whether it changed.
     pub fn add_roster_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) -> bool {
         let mut changed = false;
         for name in names {
-            let name = name.trim();
-            if name.is_empty() {
+            // Section headers and window parts are dropped, status suffixes cut ("Name, Available, Accepted").
+            let Some(name) = super::speakers::clean_participant_name(name) else {
                 continue;
-            }
+            };
+            let name = name.as_str();
             let norm = super::speakers::normalise_name(name);
             if !self
                 .roster

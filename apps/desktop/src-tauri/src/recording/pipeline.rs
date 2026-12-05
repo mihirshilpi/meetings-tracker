@@ -1449,6 +1449,10 @@ impl PipelineTask {
             O::ActiveSpeaker {
                 name, available, ..
             } => {
+                // "Shared content view" and the like are parts of the window, not a person speaking.
+                let name = name
+                    .as_deref()
+                    .and_then(mt_core::store::speakers::clean_participant_name);
                 let at = self.now_ms();
                 self.ctx
                     .meta

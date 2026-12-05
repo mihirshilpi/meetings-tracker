@@ -9,6 +9,11 @@
 //! - **observer** and **mic listener** (app-lifetime, shared): initial snapshot, then forwarded events; the
 //!   observer's `windows.sharing` drives the frames helper's `presenting` mode.
 //!
+//! With echo cancellation on (`CaptureConfig::echo_cancellation`, docs/ECHO-CANCELLATION.md) the mic pump does not
+//! emit `Pcm` itself: mic chunks and a copy of the system chunks go to the **echo stage** task, which removes the
+//! speakers' audio from the microphone and emits the cleaned chunk, about 150 ms later, with its original offset.
+//! Levels, activity and stats see the cleaned microphone.
+//!
 //! A 1 s ticker drives the tap watchdog and the [`ActivityMonitor`] (`Activity` on change). PCM offsets are on the
 //! meeting clock (`t0`): `max(t0.elapsed() - chunk duration, end of the previous chunk)`, so a source stays contiguous
 //! under delivery jitter and jumps forward over real gaps (tap restarts).
@@ -32,11 +37,16 @@ use tokio_util::sync::CancellationToken;
 use crate::Result;
 use crate::activity::{Activity, ActivityMonitor};
 use crate::audio_tap::{AudioTapClient, AudioTapOutput};
-use crate::constants::{CAPTURE_EVENT_CHANNEL_CAPACITY, MIC_CHANNEL_CAPACITY, TAP_SAMPLE_RATE};
+use crate::constants::{
+    CAPTURE_EVENT_CHANNEL_CAPACITY, ECHO_ROUTE_POLL_MS, ECHO_STAGE_CHANNEL_CAPACITY,
+    ECHO_STAGE_TICK_MS, MIC_CHANNEL_CAPACITY, TAP_SAMPLE_RATE,
+};
+use crate::echo::{EchoCancellation, EchoCanceller};
 use crate::levels::LevelsMeter;
 use crate::mic::{MicError, MicHandle, MicSource, default_mic};
 use crate::mic_listener::{ExternalMicState, MicListenerShared};
 use crate::observer::{ObservedWindows, ObserverEvent, ObserverShared};
+use crate::output_route::{self, OutputRoute};
 use crate::permissions::TapInUse;
 use crate::screen_frames::{FramesEvent, PresentingMode, ScreenFramesClient, ScreenFramesProtocol};
 use crate::supervisor::SupervisorEvent;
@@ -65,6 +75,8 @@ pub struct CaptureConfig {
     pub keep_mic_wav: bool,
     /// Our bundle id (excluded from screen capture).
     pub own_bundle_id: String,
+    /// Remove the speakers' audio from the microphone stream before it is emitted.
+    pub echo_cancellation: EchoCancellation,
 }
 
 /// What the session reports to the recording controller.
@@ -165,12 +177,48 @@ impl Shared {
         }
     }
 
-    /// Meters, activity, stats and the `Pcm` event for one chunk.
-    async fn pcm(&self, source: Source, clock: &mut SourceClock, samples: Vec<i16>) {
+    /// One chunk from a source: stamped on the meeting clock, then delivered, for the microphone by way of the
+    /// echo stage when there is one.
+    async fn pcm(
+        &self,
+        source: Source,
+        clock: &mut SourceClock,
+        samples: Vec<i16>,
+        echo: Option<&mpsc::Sender<EchoInput>>,
+    ) {
         if samples.is_empty() {
             return;
         }
-        let offset_ms = clock.offset(self.t0.elapsed(), samples.len());
+        let start = clock.start(self.t0.elapsed(), samples.len());
+        let Some(echo) = echo else {
+            return self.deliver(source, start, samples).await;
+        };
+        match source {
+            Source::System => {
+                // The reference is best effort: a stalled stage must never hold up the system stream.
+                let reference = EchoInput::Reference {
+                    start,
+                    samples: samples.clone(),
+                };
+                if echo.try_send(reference).is_err() {
+                    tracing::debug!("echo stage busy: reference chunk skipped");
+                }
+                self.deliver(source, start, samples).await;
+            }
+            Source::Mic => {
+                if let Err(mpsc::error::SendError(input)) =
+                    echo.send(EchoInput::Mic { start, samples }).await
+                    && let EchoInput::Mic { start, samples } = input
+                {
+                    self.deliver(source, start, samples).await;
+                }
+            }
+        }
+    }
+
+    /// Meters, activity, stats and the `Pcm` event for one chunk starting at meeting-clock sample `start`.
+    async fn deliver(&self, source: Source, start: u64, samples: Vec<i16>) {
+        let offset_ms = start * 1000 / u64::from(TAP_SAMPLE_RATE);
         self.levels.lock().push(source, &samples);
         self.activity.lock().record_chunk(source, &samples);
         {
@@ -198,13 +246,22 @@ struct SourceClock {
 }
 
 impl SourceClock {
-    fn offset(&mut self, elapsed: Duration, len: usize) -> u64 {
+    /// Position of the chunk's first sample, in samples since t0.
+    fn start(&mut self, elapsed: Duration, len: usize) -> u64 {
         let rate = u64::from(TAP_SAMPLE_RATE);
         let wall_end = (elapsed.as_micros() as u64).saturating_mul(rate) / 1_000_000;
         let start = wall_end.saturating_sub(len as u64).max(self.next_sample);
         self.next_sample = start + len as u64;
-        start * 1000 / rate
+        start
     }
+}
+
+/// What the pumps hand to the echo stage.
+enum EchoInput {
+    /// System audio: what the speakers play.
+    Reference { start: u64, samples: Vec<i16> },
+    /// A microphone chunk to clean and emit.
+    Mic { start: u64, samples: Vec<i16> },
 }
 
 /// A per-meeting capture session.
@@ -218,6 +275,9 @@ pub struct CaptureSession {
     tap_in_use: Option<TapInUse>,
     frames: Arc<tokio::sync::Mutex<Option<ScreenFramesClient>>>,
     mic: Option<MicHandle>,
+    /// Input of the echo stage; `None` when cancellation is off. Dropped on stop so the stage drains and ends
+    /// once the pumps are done.
+    echo: Option<mpsc::Sender<EchoInput>>,
     /// Ends the ticker and the observer / mic-listener forwarders.
     background: CancellationToken,
     meeting_id: MeetingId,
@@ -262,9 +322,16 @@ impl CaptureSession {
             tap_in_use: None,
             frames: Arc::new(tokio::sync::Mutex::new(None)),
             mic: None,
+            echo: None,
             background: CancellationToken::new(),
             meeting_id: cfg.meeting_id,
         };
+
+        // Without a microphone there is nothing to clean. System audio may still come up later (permission
+        // re-grant), so the stage does not depend on it: until then it passes the microphone straight through.
+        if cfg.mic.is_some() && cfg.echo_cancellation != EchoCancellation::Off {
+            session.spawn_echo_stage(cfg.echo_cancellation);
+        }
 
         if cfg.system_audio {
             session.start_tap().await;
@@ -369,6 +436,7 @@ impl CaptureSession {
         let started = Instant::now();
         self.shared.stopping.cancel();
         self.background.cancel();
+        self.echo = None;
         if let Some(mic) = self.mic.take() {
             mic.stop();
         }
@@ -427,7 +495,20 @@ impl CaptureSession {
         let (client, rx) = AudioTapClient::start(self.sidecars.clone());
         *self.tap.lock() = Some(client);
         let shared = self.shared.clone();
-        self.tasks.push(tokio::spawn(tap_pump(shared, rx)));
+        self.tasks
+            .push(tokio::spawn(tap_pump(shared, rx, self.echo.clone())));
+    }
+
+    fn spawn_echo_stage(&mut self, mode: EchoCancellation) {
+        let (tx, rx) = mpsc::channel(ECHO_STAGE_CHANNEL_CAPACITY);
+        self.echo = Some(tx);
+        let shared = self.shared.clone();
+        self.tasks.push(tokio::spawn(echo_stage(
+            shared,
+            rx,
+            mode,
+            output_route::current,
+        )));
     }
 
     async fn start_mic(&mut self, mic: Box<dyn MicSource>) {
@@ -437,7 +518,8 @@ impl CaptureSession {
             Ok(handle) => {
                 self.mic = Some(handle);
                 let shared = self.shared.clone();
-                self.tasks.push(tokio::spawn(mic_pump(shared, rx, erx)));
+                self.tasks
+                    .push(tokio::spawn(mic_pump(shared, rx, erx, self.echo.clone())));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "mic failed to start");
@@ -612,12 +694,80 @@ fn tap_problem(reason: &str) -> ProblemCode {
     }
 }
 
-async fn tap_pump(shared: Arc<Shared>, mut rx: mpsc::Receiver<AudioTapOutput>) {
+/// Owns the [`EchoCanceller`]: takes system audio as reference, cleans microphone chunks and delivers them.
+/// Ends, after releasing what it still holds, when every sender is gone (the pumps ended and the session stopped).
+async fn echo_stage(
+    shared: Arc<Shared>,
+    mut rx: mpsc::Receiver<EchoInput>,
+    mode: EchoCancellation,
+    probe: fn() -> OutputRoute,
+) {
+    let mut route = probe();
+    let mut aec = EchoCanceller::new(mode.enabled_for(route));
+    tracing::info!(?mode, ?route, enabled = aec.enabled(), "echo cancellation");
+    let mut tick = tokio::time::interval(Duration::from_millis(ECHO_STAGE_TICK_MS));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut route_checked = Instant::now();
+    let mut ready = Vec::new();
+    loop {
+        let input = tokio::select! {
+            input = rx.recv() => match input {
+                Some(input) => Some(input),
+                None => break,
+            },
+            // Releases chunks whose reference never came, and follows the output device.
+            _ = tick.tick() => None,
+        };
+        let now_ms = shared.t0.elapsed().as_millis() as u64;
+        match input {
+            Some(EchoInput::Reference { start, samples }) => {
+                aec.push_reference(now_ms, start, &samples);
+            }
+            Some(EchoInput::Mic { start, samples }) => aec.push_mic(now_ms, start, samples),
+            None => {
+                if mode == EchoCancellation::Auto
+                    && route_checked.elapsed() >= Duration::from_millis(ECHO_ROUTE_POLL_MS)
+                {
+                    route_checked = Instant::now();
+                    let now = probe();
+                    if now != route {
+                        route = now;
+                        aec.set_enabled(mode.enabled_for(route));
+                        tracing::info!(?route, enabled = aec.enabled(), "output device changed");
+                    }
+                }
+            }
+        }
+        aec.drain(now_ms, &mut ready);
+        for chunk in ready.drain(..) {
+            shared
+                .deliver(Source::Mic, chunk.start, chunk.samples)
+                .await;
+        }
+    }
+    aec.flush(&mut ready);
+    for chunk in ready.drain(..) {
+        shared
+            .deliver(Source::Mic, chunk.start, chunk.samples)
+            .await;
+    }
+    tracing::info!(stats = ?aec.stats(), "echo stage ended");
+}
+
+async fn tap_pump(
+    shared: Arc<Shared>,
+    mut rx: mpsc::Receiver<AudioTapOutput>,
+    echo: Option<mpsc::Sender<EchoInput>>,
+) {
     let mut clock = SourceClock::default();
     let mut permanent_down = false;
     while let Some(out) = rx.recv().await {
         match out {
-            AudioTapOutput::Pcm(samples) => shared.pcm(Source::System, &mut clock, samples).await,
+            AudioTapOutput::Pcm(samples) => {
+                shared
+                    .pcm(Source::System, &mut clock, samples, echo.as_ref())
+                    .await
+            }
             AudioTapOutput::Started | AudioTapOutput::Recovered => {
                 shared.mark_seen(StreamKind::System);
                 shared
@@ -669,6 +819,7 @@ async fn mic_pump(
     shared: Arc<Shared>,
     mut rx: mpsc::Receiver<Vec<i16>>,
     mut errs: mpsc::Receiver<MicError>,
+    echo: Option<mpsc::Sender<EchoInput>>,
 ) {
     let mut clock = SourceClock::default();
     let mut up = false;
@@ -682,7 +833,7 @@ async fn mic_pump(
                     shared.mark_seen(StreamKind::Mic);
                     shared.emit(CaptureEvent::StreamUp(StreamKind::Mic)).await;
                 }
-                shared.pcm(Source::Mic, &mut clock, samples).await;
+                shared.pcm(Source::Mic, &mut clock, samples, echo.as_ref()).await;
             }
             err = errs.recv(), if errs_open => {
                 let Some(err) = err else {
@@ -921,15 +1072,15 @@ mod tests {
     #[test]
     fn source_clock_is_contiguous_under_jitter_and_jumps_over_gaps() {
         let mut c = SourceClock::default();
-        // First 100 ms chunk arrives at 100 ms → offset 0.
-        assert_eq!(c.offset(Duration::from_millis(100), 1600), 0);
+        // First 100 ms chunk arrives at 100 ms → sample 0.
+        assert_eq!(c.start(Duration::from_millis(100), 1600), 0);
         // Arrives early (jitter): stays contiguous.
-        assert_eq!(c.offset(Duration::from_millis(150), 1600), 100);
+        assert_eq!(c.start(Duration::from_millis(150), 1600), 1_600);
         // Arrives late but within the stream: contiguous only if wall time is not ahead.
-        assert_eq!(c.offset(Duration::from_millis(300), 1600), 200);
+        assert_eq!(c.start(Duration::from_millis(300), 1600), 3_200);
         // A 5 s gap (tap restart) jumps forward.
-        assert_eq!(c.offset(Duration::from_millis(5_400), 1600), 5_300);
-        assert_eq!(c.offset(Duration::from_millis(5_400), 1600), 5_400);
+        assert_eq!(c.start(Duration::from_millis(5_400), 1600), 84_800);
+        assert_eq!(c.start(Duration::from_millis(5_400), 1600), 86_400);
     }
 
     #[test]

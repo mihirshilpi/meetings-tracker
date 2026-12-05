@@ -26,6 +26,7 @@ bytes.workspace = true
 bytemuck.workspace = true
 nix.workspace = true
 hound.workspace = true
+sonora.workspace = true
 cpal = { workspace = true, optional = true }
 rubato = { workspace = true, optional = true }
 
@@ -35,3 +36,6 @@ pretty_assertions = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# Default output device lookup (output_route.rs); same versions cpal already brings in.
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }

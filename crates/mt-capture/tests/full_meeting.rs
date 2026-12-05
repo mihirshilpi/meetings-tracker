@@ -124,6 +124,7 @@ async fn ten_minute_teams_call_capture() {
                         system_audio: true,
                         keep_mic_wav: false,
                         own_bundle_id: "com.mihirshilpi.meetingstracker".into(),
+                        echo_cancellation: Default::default(),
                     };
                     let (s, rx) =
                         CaptureSession::start(cfg, Some(listener.clone()), Some(observer.clone()))

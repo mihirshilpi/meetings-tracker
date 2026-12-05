@@ -88,6 +88,7 @@ async fn thirty_second_session_with_every_stream() {
         system_audio: true,
         keep_mic_wav: false,
         own_bundle_id: "com.mihirshilpi.meetingstracker".into(),
+        echo_cancellation: Default::default(),
     };
     let (session, rx) = CaptureSession::start(cfg, Some(listener.clone()), Some(observer.clone()))
         .await
@@ -229,6 +230,7 @@ async fn missing_sidecars_degrade_to_problems_not_errors() {
         system_audio: true,
         keep_mic_wav: false,
         own_bundle_id: "x".into(),
+        echo_cancellation: Default::default(),
     };
     let (session, rx) = CaptureSession::start(cfg, None, None)
         .await
@@ -298,6 +300,7 @@ async fn snapshots_pause_and_resume_without_a_problem() {
         system_audio: true,
         keep_mic_wav: false,
         own_bundle_id: "com.mihirshilpi.meetingstracker".into(),
+        echo_cancellation: Default::default(),
     };
     let (mut session, rx) = CaptureSession::start(cfg, None, None).await.expect("start");
     let events = collect(rx);

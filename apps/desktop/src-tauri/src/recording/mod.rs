@@ -23,6 +23,7 @@ use camino::Utf8PathBuf;
 use chrono::{DateTime, Utc};
 use mt_capture::activity::Activity;
 use mt_capture::auto_end::{AutoEndController, BeginArgs, StopReason};
+use mt_capture::echo::EchoCancellation;
 use mt_capture::mic::MicSource;
 use mt_capture::screen_frames::ScreenFramesProtocol;
 use mt_capture::session::{CaptureConfig, StreamKind};
@@ -660,6 +661,12 @@ impl RecordingController {
             system_audio,
             keep_mic_wav: settings.keep_audio,
             own_bundle_id: cfg.own_bundle_id.clone(),
+            // The onboarding microphone test has no remote side to cancel.
+            echo_cancellation: if l.test {
+                EchoCancellation::Off
+            } else {
+                EchoCancellation::from_env()
+            },
         };
         let (handle, capture_rx) = deps.capture.start(cap_cfg).await?;
         if l.test {

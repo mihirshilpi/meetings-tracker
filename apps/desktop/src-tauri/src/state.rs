@@ -518,6 +518,7 @@ mod desktop {
                 observer.clone(),
                 events.clone(),
             ));
+            detection.set_timeline_dir(paths.read().support_dir.join("diagnostics").as_std_path());
 
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());

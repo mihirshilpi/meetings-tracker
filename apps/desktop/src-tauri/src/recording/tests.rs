@@ -852,6 +852,58 @@ async fn always_record_switches_to_a_new_call_detected_during_grace() {
     h.ctrl.wait_processing_idle().await;
 }
 
+/// 3 Dec 16:46Z: a call ran straight into the next meeting. The detector ends the first call and detects the second
+/// in one step; the pair must finish the first meeting and record the second as its own, with the signal timeline
+/// of the step written to the diagnostics file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_split_finishes_the_first_meeting_and_records_the_next() {
+    use crate::detection::{DetectionContext, DetectionService};
+    use mt_capture::detector::{DetectorConfig, DetectorOutput, TeamsDetector};
+
+    let h = harness();
+    let mut settings = Settings::defaults(&h.paths);
+    settings.on_call = ipc::OnCall::Always;
+    let detection = Arc::new(DetectionService::new(
+        TeamsDetector::new(DetectorConfig::default()),
+        None,
+        None,
+        h.sink.clone(),
+    ));
+    detection.attach(DetectionContext {
+        settings: Arc::new(RwLock::new(settings)),
+        permissions: Arc::new(StaticPermissions::ALL),
+        hooks: Arc::new(NoopHooks),
+        controller: Arc::downgrade(&h.ctrl),
+    });
+    detection.bind(&detection);
+
+    let first = CallId::new();
+    let a = h
+        .ctrl
+        .start(StartArgs::Teams { call: call(&first) })
+        .await
+        .expect("start");
+    assert!(matches!(h.ctrl.state(), ControllerState::Recording { .. }));
+
+    let second = CallId::new();
+    let mut next = call(&second);
+    next.title = Some("ARR reconciliation".into());
+    detection.route_all(vec![
+        DetectorOutput::CallEnded {
+            call_id: first.clone(),
+        },
+        DetectorOutput::CallDetected(next),
+    ]);
+    wait_for(&h.sink, ipc::EVENT_RECORDING_STARTED, 2).await;
+    let (live, live_call) = h.ctrl.live_meeting().expect("recording the new call");
+    assert_ne!(live, a.meeting_id);
+    assert_eq!(live_call, Some(second));
+    assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_FINISHED), 1);
+    assert_eq!(count(&h.sink, ipc::EVENT_CALL_ENDED), 1);
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+}
+
 /// An engine whose first system stream dies for good (its in-stream reconnect already spent).
 struct FlakyEngine {
     opens: Arc<Mutex<Vec<Source>>>,

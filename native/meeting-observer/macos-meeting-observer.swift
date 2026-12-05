@@ -981,6 +981,9 @@ struct WalkResult {
     var truncated = false
     var timedOut = false
     var hasLeaveControl = false
+    var hasJoinControl = false
+    var hasHoldControl = false
+    var hasStopSharing = false
 }
 
 /// Breadth-first walk of one AX subtree collecting tiles and People-pane rows.
@@ -1033,6 +1036,15 @@ func walkMeetingTree(root: AXUIElement, rootPath: String, parser: LabelParser, m
         if node.role == "AXButton", let text = ownText,
            adapter.leaveLabels.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) {
             result.hasLeaveControl = true
+        }
+        // Other call-state buttons, matched by exact label. "Stop sharing" is in the presenting dumps of
+        // 2026-12-03 (Teams hides Leave while the user shares); "Join now" and "Resume" are Teams' English labels
+        // for the pre-join screen and a held call and have not been seen in a dump yet.
+        if node.role == "AXButton", let text = ownText {
+            let lower = text.lowercased()
+            if lower == "join now" { result.hasJoinControl = true }
+            if lower == "resume" { result.hasHoldControl = true }
+            if lower == "stop sharing" { result.hasStopSharing = true }
         }
 
         let isRosterContainer = ["AXOutline", "AXList", "AXTable"].contains(node.role)
@@ -1143,6 +1155,7 @@ final class AXController: @unchecked Sendable {
     private var tileLabels: [String: (key: String, changedAt: Date)] = [:]
     private var lastTick = Date.distantPast
     private var lastRosterWalk = Date.distantPast
+    private var lastControlsKey = ""
     private var forceRoster = false
     private var hadCallWindow = false
     private var dumpedCallWindows: Set<CGWindowID> = []  // one diagnostics dump per call window
@@ -1282,6 +1295,7 @@ final class AXController: @unchecked Sendable {
             if hadCallWindow {
                 hadCallWindow = false
                 emptyPolls = 0
+                lastControlsKey = ""
                 tileLabels.removeAll()
                 knownNames.removeAll()
                 layoutDumps.removeAll()
@@ -1335,6 +1349,20 @@ final class AXController: @unchecked Sendable {
                 if !hadWebArea && result.foundWebArea && webAreaPid == nil { webAreaPid = pid }
                 if !result.tiles.isEmpty || !result.rosterRows.isEmpty
                     || result.records.contains(where: { !Set(parser.adapter.speakingClasses).isDisjoint(with: $0.domClasses) }) { break }
+            }
+        }
+
+        // What the call window's buttons say about the call's state; the detector uses it to tell the pre-join
+        // screen from the call when window titles alone cannot. Sent on change only.
+        if result.foundWindow && !result.timedOut {
+            let controls: [String: Any] = [
+                "type": "call_controls", "leave": result.hasLeaveControl, "join": result.hasJoinControl,
+                "hold": result.hasHoldControl, "presenting": result.hasStopSharing,
+            ]
+            let key = "\(result.hasLeaveControl)\(result.hasJoinControl)\(result.hasHoldControl)\(result.hasStopSharing)"
+            if key != lastControlsKey {
+                lastControlsKey = key
+                emit(controls)
             }
         }
 

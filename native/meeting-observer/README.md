@@ -76,6 +76,7 @@ Startup order in serve mode: `hello`, `apps`, one `windows` per watched app, the
 // false when AX is untrusted, disabled, or produced nothing (participants is then []).
 {"type":"roster","v":1,"ts":…,"source":"tiles","participants":[{"name":"Priya Natarajan","muted":true,"speaking":false,"role":null},{"name":"Jon Doe","muted":false,"speaking":true,"role":"Organizer"}],"count":2,"truncated":false,"available":true}
 {"type":"roster","v":1,"ts":…,"source":"tiles","participants":[],"count":0,"truncated":false,"available":false}
+{"type":"call_controls","v":1,"ts":…,"leave":true,"join":false,"hold":false,"presenting":false}
 
 // On change only, at most 1 Hz.
 {"type":"active_speaker","v":1,"ts":…,"name":"Jon Doe","confidence":"ax_speaking_suffix","available":true}

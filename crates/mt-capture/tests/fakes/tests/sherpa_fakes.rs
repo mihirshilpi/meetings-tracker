@@ -208,7 +208,7 @@ fn diarize(args: &[&str]) -> std::process::Output {
             "--segmentation.pyannote-model=/m/model.onnx",
             "--embedding.model=/m/emb.onnx",
             "--clustering.num-clusters=-1",
-            "--clustering.cluster-threshold=0.55",
+            "--clustering.cluster-threshold=0.8",
             "--min-duration-on=0.2",
             "--min-duration-off=0.5",
             "--num-threads=2",

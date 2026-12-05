@@ -398,6 +398,75 @@ impl SpeakerStats {
     }
 }
 
+/// Accessibility labels of the meeting window that sit where a participant's name is looked for but are not people
+/// (normalised). Teams wraps the whole stage in a landmark called "Shared content view"; it was read as the name of
+/// whoever was talking and credited with hundreds of lines in real meetings (2026-11-19, 2026-12-03).
+pub const NON_PERSON_NAMES: &[&str] = &[
+    "shared content view",
+    "shared content",
+    "content view",
+    "meeting stage",
+    "meeting content",
+    "meeting chat",
+    "together mode",
+    "gallery",
+    "participants",
+    "people",
+    "unknown",
+    "unknown user",
+];
+
+/// Whether `name` is a label of the meeting window rather than a participant. An empty name is not a person either.
+pub fn is_non_person_name(name: &str) -> bool {
+    let n = normalise_name(name);
+    n.is_empty() || NON_PERSON_NAMES.contains(&n.as_str())
+}
+
+/// Presence and status words Teams appends to a name in some lists ("Nesa Kumar In a call", "+1 203-252-1269
+/// External unfamiliar"); lower case, longest first.
+pub const NAME_STATUS_SUFFIXES: &[&str] = &[
+    "external unfamiliar",
+    "do not disturb",
+    "out of office",
+    "be right back",
+    "in a meeting",
+    "appear away",
+    "presenting",
+    "in a call",
+    "available",
+    "unfamiliar",
+    "external",
+    "offline",
+    "focusing",
+    "(guest)",
+    "busy",
+    "away",
+];
+
+/// `name` without trailing presence words and surrounding space. A name that is nothing but such words is returned
+/// as it came.
+pub fn clean_person_name(name: &str) -> String {
+    let original = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = original.as_str();
+    loop {
+        let lower = rest.to_lowercase();
+        let Some(suffix) = NAME_STATUS_SUFFIXES.iter().find(|s| {
+            lower.len() > s.len()
+                && lower.ends_with(**s)
+                && lower[..lower.len() - s.len()].ends_with(' ')
+        }) else {
+            break;
+        };
+        // Suffixes are ASCII, so byte lengths agree between `rest` and `lower`.
+        rest = rest[..rest.len() - suffix.len()].trim_end();
+    }
+    if rest.is_empty() {
+        original
+    } else {
+        rest.to_owned()
+    }
+}
+
 /// Case- and whitespace-insensitive comparison key for names.
 pub fn normalise_name(name: &str) -> String {
     name.split_whitespace()
@@ -409,6 +478,22 @@ pub fn normalise_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_words_are_not_part_of_a_name() {
+        assert_eq!(clean_person_name("Nesa Kumar In a call"), "Nesa Kumar");
+        assert_eq!(
+            clean_person_name("+1 203-252-1269  External unfamiliar"),
+            "+1 203-252-1269"
+        );
+        assert_eq!(clean_person_name(" Jason  Huang "), "Jason Huang");
+        assert_eq!(clean_person_name("Tom R. (Guest)"), "Tom R.");
+        // Not a suffix of its own word, and never an empty result.
+        assert_eq!(clean_person_name("Faraway"), "Faraway");
+        assert_eq!(clean_person_name("Busy"), "Busy");
+        assert!(is_non_person_name("Shared content view"));
+        assert!(!is_non_person_name("Shared Jones"));
+    }
     use crate::ids::SegmentId;
     use crate::ipc::Source;
 

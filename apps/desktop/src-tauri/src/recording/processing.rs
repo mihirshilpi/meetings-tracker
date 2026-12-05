@@ -25,11 +25,12 @@ use mt_core::store::layout::AUDIO_DIR;
 use mt_core::store::meeting_json::DiarizationStatus;
 use mt_core::store::transcript::{rewrite_transcript, sort_lines};
 use mt_core::store::{LoadedMeeting, MeetingStore};
+use mt_transcribe::attribution::{drop_non_person_speakers, tidy_attribution};
 use mt_transcribe::diarize::{DiarizeOutcome, Diarizer};
 use mt_transcribe::engine::Engine;
 use mt_transcribe::merge::{
-    MergeOptions, attribute_to_sole_named_speaker, cap_speaker_clusters, merge_clusters,
-    mic_echo_lines, prune_unused_speakers, reconcile_ax_names,
+    MergeOptions, cap_speaker_clusters, merge_clusters, mic_echo_lines, prune_unused_speakers,
+    reconcile_ax_names,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{Notify, mpsc};
@@ -57,17 +58,47 @@ fn note_sole_speaker(notes: &mut Vec<String>, name: &str) {
     ));
 }
 
-/// Sole-named-speaker rule plus removal of unused speaker records. Returns whether any line changed.
-fn tidy_speakers(loaded: &mut LoadedMeeting) -> bool {
-    let changed = match attribute_to_sole_named_speaker(&mut loaded.lines, &mut loaded.speakers) {
-        Some(name) => {
-            note_sole_speaker(&mut loaded.meeting.notes, &name);
-            true
-        }
-        None => false,
-    };
+/// Voice clusters as the diarizer returned them, kept next to the transcript (`{threshold, clusters:[{start_ms,
+/// end_ms, speaker}]}`): the only record of what the clustering did once the audio is deleted.
+pub const DIARIZATION_JSON: &str = "diarization.json";
+
+/// Removes window labels that were read as people ("Shared content view") from the roster and from the speakers.
+/// Their lines become unnamed, for the clusters and [`tidy_speakers`] to place. Returns whether any line changed.
+fn drop_non_people(loaded: &mut LoadedMeeting) -> bool {
+    loaded
+        .meeting
+        .roster
+        .retain(|n| !mt_core::store::speakers::is_non_person_name(n));
+    let (moved, labels) = drop_non_person_speakers(&mut loaded.lines, &mut loaded.speakers);
+    if moved > 0 {
+        tracing::info!(meeting_id = %loaded.id, moved, ?labels, "window labels removed from the speakers");
+    }
     prune_unused_speakers(&loaded.lines, &mut loaded.speakers);
-    changed
+    moved > 0
+}
+
+/// The speaker rules that need the whole meeting ([`tidy_attribution`]): the one-remote-person rule, short unnamed
+/// stretches inside one person's turn, one record for the leftovers, removal of unused records. `clusters_ran`
+/// says whether voice clusters were applied first. Returns whether any line changed.
+fn tidy_speakers(loaded: &mut LoadedMeeting, clusters_ran: bool) -> bool {
+    loaded
+        .meeting
+        .roster
+        .retain(|n| !mt_core::store::speakers::is_non_person_name(n));
+    let roster = loaded.meeting.roster.clone();
+    let report = tidy_attribution(
+        &mut loaded.lines,
+        &mut loaded.speakers,
+        &roster,
+        clusters_ran,
+    );
+    if let Some(name) = &report.sole {
+        note_sole_speaker(&mut loaded.meeting.notes, name);
+    }
+    if report != Default::default() {
+        tracing::info!(meeting_id = %loaded.id, ?report, clusters_ran, "speakers tidied");
+    }
+    report.changed_lines()
 }
 
 /// Minimum system audio for diarization (BACKEND-SPEC 4.3 "system.wav duration ≥ 20 s").
@@ -461,8 +492,17 @@ impl<'a> StageCtx<'a> {
         );
         if stage == ProcessingStage::Diarizing {
             loaded.meeting.diarization.status = DiarizationStatus::Failed;
+            self.tidy_without_clusters(&mut loaded)?;
         }
         self.save(&mut loaded)
+    }
+
+    /// The speaker rules for a meeting that got no voice clusters (diarization off, skipped or failed).
+    fn tidy_without_clusters(&self, loaded: &mut LoadedMeeting) -> crate::Result<()> {
+        if tidy_speakers(loaded, false) {
+            rewrite_transcript(&loaded.dir, &loaded.lines)?;
+        }
+        Ok(())
     }
 
     /// Moves mic lines that are the other side's voice (speakers, no headphones) out of the transcript into
@@ -559,8 +599,9 @@ impl<'a> StageCtx<'a> {
         }
         self.set_aside_after_call(&mut loaded)?;
         self.set_aside_mic_echo(&mut loaded)?;
-        // Without diarization (off, too short, no models) this is the only place the speaker list is tidied.
-        if tidy_speakers(&mut loaded) {
+        // The rules that need the whole meeting run in the diarizing stage, after the voice clusters (or once it
+        // is known there are none). Here only what is never a person goes.
+        if drop_non_people(&mut loaded) {
             rewrite_transcript(&loaded.dir, &loaded.lines)?;
         }
         // After a crash meeting.json can lag frames.json (frames are saved as they arrive); the folder is the truth.
@@ -614,6 +655,7 @@ impl<'a> StageCtx<'a> {
                 .meeting
                 .notes
                 .push(format!("diarization skipped: {reason}"));
+            self.tidy_without_clusters(&mut loaded)?;
             return self.save(&mut loaded);
         }
 
@@ -665,6 +707,7 @@ impl<'a> StageCtx<'a> {
                 "diarization skipped: {}",
                 outcome.stderr_tail.trim()
             ));
+            self.tidy_without_clusters(&mut loaded)?;
             return self.save(&mut loaded);
         }
 
@@ -673,6 +716,7 @@ impl<'a> StageCtx<'a> {
             .iter()
             .map(|l| (l.id.clone(), l.speaker_key.clone()))
             .collect();
+        write_diarization_json(&loaded.dir, &outcome.clusters);
         let clusters = cap_speaker_clusters(outcome.clusters, crate::consts::MAX_SPEAKER_COUNT);
         let merged = merge_clusters(
             &loaded.lines,
@@ -682,9 +726,9 @@ impl<'a> StageCtx<'a> {
         );
         let mut lines = merged.lines;
         reconcile_ax_names(&mut lines, &mut loaded.speakers);
-        if let Some(name) = attribute_to_sole_named_speaker(&mut lines, &mut loaded.speakers) {
-            note_sole_speaker(&mut loaded.meeting.notes, &name);
-        }
+        loaded.lines = lines;
+        tidy_speakers(&mut loaded, true);
+        let mut lines = std::mem::take(&mut loaded.lines);
         // Speaker assignments the user made by hand win over what diarization just decided.
         match mt_core::store::edits::read_edits(&loaded.dir).and_then(|records| {
             mt_core::store::edits::replay(
@@ -876,6 +920,7 @@ impl<'a> StageCtx<'a> {
             .meeting
             .notes
             .push(format!("diarization failed: {why}"));
+        self.tidy_without_clusters(&mut loaded)?;
         self.save(&mut loaded)?;
         let ev = self
             .deps
@@ -928,6 +973,20 @@ impl<'a> StageCtx<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// Best effort: a meeting is not failed over its diagnostics.
+fn write_diarization_json(dir: &camino::Utf8Path, clusters: &[mt_transcribe::diarize::Cluster]) {
+    let body = serde_json::json!({
+        "threshold": mt_transcribe::consts::DIARIZE_THRESHOLD,
+        "clusters": clusters
+            .iter()
+            .map(|c| serde_json::json!({ "start_ms": c.start_ms, "end_ms": c.end_ms, "speaker": c.speaker }))
+            .collect::<Vec<_>>(),
+    });
+    if let Err(e) = std::fs::write(dir.join(DIARIZATION_JSON), body.to_string()) {
+        tracing::warn!(%dir, error = %e, "diarization.json not written");
     }
 }
 

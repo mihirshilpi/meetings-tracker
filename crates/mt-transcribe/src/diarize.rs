@@ -36,7 +36,7 @@ pub struct DiarizeConfig {
     pub sidecars: SidecarPaths,
     /// -1
     pub num_clusters: i32,
-    /// 0.55
+    /// 0.8
     pub threshold: f32,
     /// 0.2
     pub min_on: f32,
@@ -45,7 +45,7 @@ pub struct DiarizeConfig {
 }
 
 impl DiarizeConfig {
-    /// The 4.1 defaults (`-1` clusters, threshold 0.55, min-on 0.2 s, min-off 0.5 s).
+    /// The 4.1 defaults (`-1` clusters, threshold 0.8, min-on 0.2 s, min-off 0.5 s).
     pub fn new(models: ModelPaths, sidecars: SidecarPaths) -> Self {
         Self {
             models,

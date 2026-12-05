@@ -49,8 +49,8 @@ pub struct MergeResult {
 /// speaker_source == diarization from an earlier run are re-evaluated (rerun_diarization).
 ///
 /// AX/cluster reconciliation by overlap happens here, because only here are both the clusters and the per-line AX
-/// labels known: when at least 60 % of a cluster's speech (ms) is on lines already labelled with one AX name, the
-/// cluster *is* that person and its unlabelled lines take the AX key (the AX record gains the cluster id) instead
+/// labels known: when one AX name holds at least 70 % of a cluster's named speech (ms) and that is at least 20 % of
+/// the cluster, the cluster *is* that person and its unlabelled lines take the AX key (the AX record gains the cluster id) instead
 /// of a new "Speaker N" record.
 pub fn merge_clusters(
     lines: &[TranscriptLine],
@@ -92,10 +92,13 @@ pub fn merge_clusters(
     let mut cluster_key: BTreeMap<&str, SpeakerKey> = BTreeMap::new();
     for (c, per_key) in &ax_ms {
         let total = total_ms.get(c).copied().unwrap_or(0).max(1);
+        let labelled: u64 = per_key.values().sum::<u64>().max(1);
         if let Some((key, ms)) = per_key
             .iter()
             .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.as_str().cmp(a.0.as_str())))
-            && *ms as f64 / total as f64 >= AX_RECONCILE_SHARE
+            && *ms as f64 / labelled as f64 >= AX_RECONCILE_SHARE
+            && *ms as f64 / total as f64 >= AX_RECONCILE_COVERAGE
+            && *ms >= AX_RECONCILE_MIN_MS
             && speakers.contains(key)
         {
             if let Some(r) = speakers.get_mut(key)
@@ -374,8 +377,18 @@ pub fn suggestions(
     out
 }
 
-/// Share of a cluster's speech that one AX name must cover for the cluster to be that person.
-pub const AX_RECONCILE_SHARE: f64 = 0.60;
+/// Share of a cluster's *named* speech that one AX name must hold for the cluster to be that person.
+///
+/// Until 2026-12 the share was taken of all the cluster's speech, named or not. Teams' speaking mark flickers off
+/// in pauses and is missing while the user presents, so a voice that was named for 40 % of its speech and never
+/// called anything else stayed a separate "Speaker N". Now one name has to dominate what was named
+/// ([`AX_RECONCILE_SHARE`]) and the named part has to be a real sample of the cluster ([`AX_RECONCILE_COVERAGE`],
+/// [`AX_RECONCILE_MIN_MS`]).
+pub const AX_RECONCILE_SHARE: f64 = 0.70;
+/// Least share of a cluster's speech that must carry the winning name.
+pub const AX_RECONCILE_COVERAGE: f64 = 0.20;
+/// Least speech (ms) that must carry the winning name.
+pub const AX_RECONCILE_MIN_MS: u64 = 3_000;
 
 /// Drops speaker records no transcript line uses (never "me"). Returns how many were removed.
 ///
@@ -978,12 +991,9 @@ mod tests {
             );
         }
         lines.retain(|l| !echo.contains(&l.id));
-        let who = attribute_to_sole_named_speaker(&mut lines, &mut t);
-        let pruned = prune_unused_speakers(&lines, &mut t);
+        let report =
+            crate::attribution::tidy_attribution(&mut lines, &mut t, &meeting.roster, false);
         let names: Vec<String> = t.records().iter().map(|r| t.display_name(&r.key)).collect();
-        println!(
-            "speakers {before} -> {} {names:?}; sole named {who:?}; pruned {pruned}",
-            names.len()
-        );
+        println!("speakers {before} -> {} {names:?}; {report:?}", names.len());
     }
 }

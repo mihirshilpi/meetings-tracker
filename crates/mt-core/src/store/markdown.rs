@@ -8,6 +8,7 @@ use super::frames::{FrameEntry, FrameIndex};
 use super::meeting_json::{DiarizationStatus, MeetingJson};
 use super::speakers::SpeakerTable;
 use super::transcript::TranscriptLine;
+use crate::health::Gap;
 use crate::ipc::{App, SpeakerSource};
 
 /// Rendering switches for [`render_transcript_md`].
@@ -61,7 +62,8 @@ pub fn render_transcript_md_in(
     let mut out =
         String::with_capacity(256 + lines.iter().map(|l| l.text.len() + 32).sum::<usize>());
     render_header(&mut out, meeting, speakers, lines, frames, folder);
-    render_body(&mut out, speakers, lines, frames, opts);
+    let gaps: Vec<&Gap> = meeting.health.transcript_gaps().collect();
+    render_body(&mut out, speakers, lines, frames, opts, &gaps);
     finish(out)
 }
 
@@ -73,7 +75,7 @@ pub fn render_transcript_body(
     opts: &MarkdownOptions,
 ) -> String {
     let mut out = String::new();
-    render_body(&mut out, speakers, lines, frames, opts);
+    render_body(&mut out, speakers, lines, frames, opts, &[]);
     finish(out)
 }
 
@@ -191,6 +193,9 @@ fn render_header(
             "- **Truncated:** transcription was cut off before the end"
         );
     }
+    if let Some(summary) = meeting.health.summary() {
+        let _ = writeln!(out, "- **Capture:** {summary}");
+    }
     out.push('\n');
 }
 
@@ -251,6 +256,7 @@ fn render_body(
     lines: &[TranscriptLine],
     frames: &FrameIndex,
     opts: &MarkdownOptions,
+    gaps: &[&Gap],
 ) {
     out.push_str("## Transcript\n\n");
     let groups = groups(lines, opts.group_same_speaker_within_ms);
@@ -259,7 +265,16 @@ fn render_body(
         out.push_str("\n\n");
     }
     let mut last_frame: Option<usize> = None;
+    // Each gap is written once, before the first group that starts at or after the point capture stopped.
+    let mut next_gap = 0;
     for g in &groups {
+        while let Some(gap) = gaps
+            .get(next_gap)
+            .filter(|gap| gap.from_ms <= g.first.offset_ms)
+        {
+            push_gap(out, gap);
+            next_gap += 1;
+        }
         if opts.inline_frames
             && let Some((i, f)) = frames.frame_at(g.first.offset_ms)
             && last_frame != Some(i)
@@ -280,6 +295,9 @@ fn render_body(
         }
         out.push_str("\n\n");
     }
+    for gap in gaps.iter().skip(next_gap) {
+        push_gap(out, gap);
+    }
     if opts.inline_frames {
         let last_group_offset = groups.last().map(|g| g.first.offset_ms);
         let later: Vec<(usize, &FrameEntry)> = frames
@@ -298,6 +316,11 @@ fn render_body(
             }
         }
     }
+}
+
+/// `*[12:04] 2 min 10 s not captured (call audio restarted)*`
+fn push_gap(out: &mut String, gap: &Gap) {
+    let _ = writeln!(out, "*[{}] {}*\n", format_offset(gap.from_ms), gap.label());
 }
 
 fn push_frame(out: &mut String, opts: &MarkdownOptions, f: &FrameEntry) {

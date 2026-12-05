@@ -17,6 +17,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 use mt_capture::levels::LevelsMeter;
 use mt_capture::screen_frames::{FramesEvent, PresentingMode};
 use mt_capture::session::{CaptureEvent, StreamKind};
+use mt_core::health::{
+    AudioSource, Expected, FindingCode, FinishFacts, GapCause, HealthAction, HealthMonitor,
+    HealthStream, NoticeKind, PcmLevel, Severity,
+};
 use mt_core::ids::{MeetingId, SegmentId, SpeakerKey};
 use mt_core::index::Index;
 use mt_core::ipc::{self, ProblemCode, Source};
@@ -55,6 +59,8 @@ const STREAM_REOPEN_BACKOFF_MS: [u64; 5] = [50, 50, 100, 100, 200];
 /// Audio kept per source while the engine is still starting (the sherpa server may take up to a minute to load
 /// its models); past this the oldest audio is dropped and the meeting is marked truncated.
 const ENGINE_WAIT_BUFFER_MS: u64 = 90_000;
+/// Audio kept per source for replay after a recogniser restart.
+const HEALTH_REPLAY_MS: u64 = 60_000;
 /// At finish, how long the pipeline still waits for an engine that is starting (or catching up on buffered audio).
 const FINISH_ENGINE_WAIT_MS: u64 = 20_000;
 
@@ -71,6 +77,8 @@ pub enum PipelineEvent {
     StreamLost(mt_core::ipc::Source),
     Activity(mt_capture::activity::Activity),
     ExternalMic(mt_capture::mic_listener::ExternalMicState),
+    /// The health monitor asks for one restart of a capture stream that went quiet.
+    RestartStream(StreamKind),
 }
 
 /// Everything about the live meeting that the pipeline and the controller both read or change.
@@ -101,6 +109,10 @@ pub struct LiveMeta {
     pub window_title: Option<String>,
     /// Some engine stream lost audio (meeting.json `truncated`).
     pub truncated: bool,
+    /// The state dot (`RecordingState.health`).
+    pub health_status: Option<ipc::HealthStatus>,
+    /// Live transcription could not be recovered: processing must not delete this meeting's audio.
+    pub keep_audio_for_fallback: bool,
 }
 
 impl LiveMeta {
@@ -129,6 +141,8 @@ impl LiveMeta {
             mic_wav_bytes: 0,
             window_title: None,
             truncated: false,
+            health_status: None,
+            keep_audio_for_fallback: false,
         }
     }
 
@@ -211,6 +225,15 @@ pub enum PipelineCmd {
     Finish(oneshot::Sender<PipelineStats>),
     /// (Re)open the engine stream for a source at the current offset (permission re-grant, wake from sleep).
     OpenStream(Source),
+    /// The Mac woke from a sleep of this length.
+    Slept(Duration),
+    /// The controller's disk check changed level (`low`: snapshots paused; `full`: about to stop).
+    Disk {
+        /// Under the low limit.
+        low: bool,
+        /// Under the full limit.
+        full: bool,
+    },
     /// Rename on the live meeting (the writer must be reopened after the rewrite).
     Rename {
         /// Speaker to rename (ignored when `segment_ids` is not empty).
@@ -275,6 +298,16 @@ impl Pipeline {
         }
         let (eng_tx, eng_rx) = mpsc::channel(ENGINE_EVENT_CAPACITY);
         let (open_tx, open_rx) = mpsc::channel(4);
+        // Sources are expected from their first `StreamUp`; a resumed meeting keeps its earlier gaps and findings.
+        let health = HealthMonitor::new(
+            Expected {
+                mic: false,
+                system: false,
+                transcription: false,
+            },
+            ctx.source_start_ms,
+        )
+        .resume_from(ctx.meta.lock().meeting.health.clone());
         let mut task = PipelineTask {
             meeting_id,
             dir,
@@ -303,6 +336,12 @@ impl Pipeline {
                 PendingPcm::new(ENGINE_WAIT_BUFFER_MS * SAMPLES_PER_MS),
                 PendingPcm::new(ENGINE_WAIT_BUFFER_MS * SAMPLES_PER_MS),
             ],
+            health,
+            recent: [
+                PendingPcm::new(HEALTH_REPLAY_MS * SAMPLES_PER_MS),
+                PendingPcm::new(HEALTH_REPLAY_MS * SAMPLES_PER_MS),
+            ],
+            last_text_end_ms: [0, 0],
         };
         task.spawn_initial_open();
         let handle = tokio::spawn(task.run(capture, eng_rx, cmd_rx, open_rx));
@@ -372,6 +411,72 @@ fn forwardable(ev: &CaptureEvent) -> Option<PipelineEvent> {
         },
         _ => None,
     }
+}
+
+fn health_source(s: Source) -> AudioSource {
+    match s {
+        Source::Mic => AudioSource::Mic,
+        Source::System => AudioSource::System,
+    }
+}
+
+fn health_stream(k: StreamKind) -> HealthStream {
+    match k {
+        StreamKind::Mic => HealthStream::Mic,
+        StreamKind::System => HealthStream::System,
+        StreamKind::Snapshots => HealthStream::Snapshots,
+        StreamKind::Names => HealthStream::Names,
+    }
+}
+
+/// Maps the session's machine-readable `StreamDown` reason to a gap cause.
+fn gap_cause(reason: &str) -> GapCause {
+    let r = reason.to_ascii_lowercase();
+    if r.contains("permission") || r.contains("revoked") || r.contains("denied") {
+        GapCause::PermissionRevoked
+    } else if r.contains("exit") || r.contains("crash") || r.contains("died") {
+        GapCause::HelperExited
+    } else if r.contains("no_audio") || r.contains("stall") || r.contains("timeout") {
+        GapCause::NoData
+    } else if r.contains("disk") || r.contains("paused") {
+        GapCause::DiskLow
+    } else {
+        GapCause::Other
+    }
+}
+
+fn pcm_level(samples: &[i16]) -> PcmLevel {
+    if samples.iter().all(|s| *s == 0) {
+        PcmLevel::Zero
+    } else if mt_core::audio::rms_i16(samples) >= mt_capture::constants::AUDIBLE_RMS {
+        PcmLevel::Audible
+    } else {
+        PcmLevel::Quiet
+    }
+}
+
+/// Interval of the health tick. Tests shorten it with `MT_HEALTH_TICK_MS`.
+fn health_tick_ms() -> u64 {
+    std::env::var("MT_HEALTH_TICK_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(mt_core::health::TICK_MS)
+}
+
+/// Notices the panel shows. Lost streams, a dead engine and missing snapshots already have their own problem
+/// banners (docs/NOTIFICATIONS.md), so the monitor does not announce those a second time.
+fn notice_is_shown(code: FindingCode) -> bool {
+    use FindingCode as C;
+    matches!(
+        code,
+        C::RecogniserStalled
+            | C::CallAudioSilent
+            | C::MicSilent
+            | C::CallAudioStopped
+            | C::MicStopped
+            | C::WriteFailed
+    )
 }
 
 fn send_lossy(tx: &mpsc::Sender<PipelineEvent>, ev: PipelineEvent) {
@@ -604,6 +709,12 @@ struct PipelineTask {
     awaiting_open: [bool; 2],
     /// Audio waiting for its stream, per source (oldest first).
     pending: [PendingPcm; 2],
+    /// Capture health: rules, gaps and findings of this recording.
+    health: HealthMonitor,
+    /// The last minute of audio per source, replayed into a recogniser stream that had to be restarted.
+    recent: [PendingPcm; 2],
+    /// End of the newest segment per source (where a replay starts).
+    last_text_end_ms: [u64; 2],
 }
 
 /// A stream opened in the background.
@@ -857,6 +968,10 @@ impl PipelineTask {
         self.reopen_at[i] = None;
         self.reopen_failures[i] = 0;
         self.awaiting_open[i] = false;
+        let now = self.now_ms();
+        self.health
+            .set_transcribing(health_source(source), true, now);
+        self.health.text(health_source(source), now);
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 if eng_tx.send((generation, ev)).await.is_err() {
@@ -950,11 +1065,159 @@ impl PipelineTask {
         self.raise_engine_problem_variant(mt_core::problem::ProblemVariant::EngineCrashed);
     }
 
+    fn on_health_tick(&mut self) {
+        let now = self.now_ms();
+        let actions = self.health.tick(now);
+        self.apply_health(actions);
+        // Keep the gaps on disk as they grow, so a crash still leaves them in meeting.json.
+        let block = self.health.snapshot(now);
+        let mut meta = self.ctx.meta.lock();
+        if meta.meeting.health != block {
+            meta.meeting.health = block;
+            if let Err(e) = meta.write_meeting_json() {
+                tracing::warn!(error = %e, "meeting.json health write failed");
+            }
+        }
+    }
+
+    fn apply_health_pending(&mut self) {
+        let actions = self.health.drain();
+        if !actions.is_empty() {
+            self.apply_health(actions);
+        }
+    }
+
+    fn apply_health(&mut self, actions: Vec<HealthAction>) {
+        for action in actions {
+            match action {
+                HealthAction::RestartRecogniser(source) => {
+                    let source = match source {
+                        AudioSource::Mic => Source::Mic,
+                        AudioSource::System => Source::System,
+                    };
+                    self.restart_recogniser(source);
+                }
+                HealthAction::RestartHelper(HealthStream::Mic) => {
+                    tracing::warn!(meeting_id = %self.meeting_id, "health: microphone went quiet; asking for a restart");
+                    send_lossy(&self.out, PipelineEvent::RestartStream(StreamKind::Mic));
+                }
+                // The capture session supervises the snapshots and names helpers itself.
+                HealthAction::RestartHelper(_) => {}
+                HealthAction::KeepAudioForFallback => {
+                    tracing::warn!(meeting_id = %self.meeting_id, "health: live transcription lost; keeping this meeting's audio");
+                    self.ctx.meta.lock().keep_audio_for_fallback = true;
+                }
+                HealthAction::Notify {
+                    code,
+                    severity,
+                    kind,
+                } => {
+                    tracing::warn!(meeting_id = %self.meeting_id, ?code, ?severity, ?kind, "health notice");
+                    if !notice_is_shown(code) {
+                        continue;
+                    }
+                    let (text, recovered) = match kind {
+                        NoticeKind::Raised => (code.line().to_owned(), false),
+                        NoticeKind::Recovered { lost_ms } => {
+                            (mt_core::health::recovered_line(code, lost_ms), true)
+                        }
+                    };
+                    let ev = ipc::HealthNoticeEvent {
+                        meeting_id: self.meeting_id.clone(),
+                        severity,
+                        text,
+                        recovered,
+                    };
+                    events::emit_health_notice(self.ctx.events.as_ref(), &ev);
+                    self.ctx.hooks.health_notice(&ev);
+                }
+                HealthAction::StateChanged(state) => {
+                    let status = ipc::HealthStatus {
+                        state,
+                        headline: self.health.headline().map(str::to_owned),
+                    };
+                    tracing::info!(meeting_id = %self.meeting_id, ?state, headline = ?status.headline, "health state changed");
+                    self.ctx.meta.lock().health_status = Some(status.clone());
+                    events::emit_health_changed(
+                        self.ctx.events.as_ref(),
+                        &ipc::HealthChangedEvent {
+                            meeting_id: self.meeting_id.clone(),
+                            status,
+                        },
+                    );
+                    self.ctx.hooks.state_changed();
+                }
+            }
+        }
+    }
+
+    /// The stream of `source` is open but silent while audio is audible: replace it. Audio since the last
+    /// segment (up to a minute) is replayed into the new stream, and audio arriving meanwhile is held, so a
+    /// restart that works loses nothing.
+    fn restart_recogniser(&mut self, source: Source) {
+        let (Some(engine), Some(tx)) = (self.ctx.engine.clone(), self.open_tx.clone()) else {
+            return;
+        };
+        let i = src_idx(source);
+        if self.eng_tx.is_none() || self.awaiting_open[i] || self.reopen_inflight[i] {
+            return;
+        }
+        tracing::warn!(meeting_id = %self.meeting_id, ?source, "health: recogniser stalled; restarting its stream");
+        if let Some(old) = self.streams[i].take() {
+            old.abort();
+        }
+        self.reopen_at[i] = None;
+        let from_ms = self.last_text_end_ms[i];
+        let replay: Vec<(u64, Vec<i16>)> = self.recent[i]
+            .chunks
+            .iter()
+            .filter(|(offset, _)| *offset >= from_ms)
+            .cloned()
+            .collect();
+        self.pending[i].clear();
+        for (offset, samples) in &replay {
+            self.pending[i].push(*offset, samples);
+        }
+        self.awaiting_open[i] = true;
+        let req = SourceStream {
+            source,
+            source_start_ms: self.pending[i]
+                .first_offset_ms()
+                .unwrap_or_else(|| self.now_ms()),
+            next_seq: self.next_seq(source),
+        };
+        tokio::spawn(async move {
+            let result = engine.open(req).await;
+            let msg = OpenResult {
+                source,
+                initial: true,
+                unready: false,
+                result,
+            };
+            if let Err(mpsc::error::SendError(msg)) = tx.send(msg).await
+                && let Ok((h, _)) = msg.result
+            {
+                h.abort();
+            }
+        });
+    }
+
     fn raise_engine_problem_variant(&mut self, variant: mt_core::problem::ProblemVariant) {
         if self.engine_failed {
             return;
         }
         self.engine_failed = true;
+        let now = self.now_ms();
+        if variant == mt_core::problem::ProblemVariant::Default {
+            // No speech model: there is nothing to fall back to after the call either.
+            self.health.set_transcribing(AudioSource::Mic, false, now);
+            self.health
+                .set_transcribing(AudioSource::System, false, now);
+            self.health
+                .note(FindingCode::ModelMissing, Severity::Amber, now, None);
+        } else {
+            self.health.engine_unavailable(now, "speech engine failed");
+        }
         let ev = self.ctx.problems.lock().raise_variant(
             ProblemCode::ModelMissing,
             variant,
@@ -978,20 +1241,42 @@ impl PipelineTask {
         let level_ms = 1000 / u64::from(crate::consts::LEVELS_HZ.max(1));
         let mut levels_tick = tokio::time::interval(Duration::from_millis(level_ms));
         levels_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut health_tick = tokio::time::interval(Duration::from_millis(health_tick_ms()));
+        health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut capture_open = true;
         let finish_reply = loop {
             tokio::select! {
                 ev = capture.recv(), if capture_open => match ev {
-                    Some(ev) => self.on_capture(ev).await,
+                    Some(ev) => {
+                        self.on_capture(ev).await;
+                        self.apply_health_pending();
+                    }
                     None => capture_open = false,
                 },
-                Some((generation, ev)) = eng_rx.recv() => self.on_engine(generation, ev),
-                Some(msg) = open_rx.recv() => self.on_opened(msg),
+                Some((generation, ev)) = eng_rx.recv() => {
+                    self.on_engine(generation, ev);
+                    self.apply_health_pending();
+                }
+                Some(msg) = open_rx.recv() => {
+                    self.on_opened(msg);
+                    self.apply_health_pending();
+                }
+                _ = health_tick.tick() => self.on_health_tick(),
                 cmd = cmd_rx.recv() => match cmd {
                     Some(PipelineCmd::Finish(reply)) => break Some(reply),
                     Some(PipelineCmd::OpenStream(source)) => {
                         let at = self.now_ms();
                         self.open_stream(source, at).await;
+                    }
+                    Some(PipelineCmd::Slept(dur)) => {
+                        let at = self.now_ms();
+                        self.health.slept(at, dur.as_millis() as u64);
+                        self.apply_health_pending();
+                    }
+                    Some(PipelineCmd::Disk { low, full }) => {
+                        let at = self.now_ms();
+                        self.health.disk(at, low, full);
+                        self.apply_health_pending();
                     }
                     Some(PipelineCmd::Rename { key, name, segment_ids, reply }) => {
                         let r = self.rename(&key, &name, &segment_ids);
@@ -1091,6 +1376,27 @@ impl PipelineTask {
             truncated: self.truncated,
             ..Default::default()
         };
+        // Capture report: close open gaps at the end of the recording and derive the verdict.
+        {
+            let now = self.now_ms();
+            let pending = self.health.drain();
+            self.apply_health(pending);
+            let monitor = std::mem::replace(
+                &mut self.health,
+                HealthMonitor::new(Expected::default(), now),
+            );
+            let mut meta = self.ctx.meta.lock();
+            let facts = FinishFacts {
+                segments: meta.lines.len() as u32,
+                frames: meta.frames.len() as u32,
+            };
+            meta.meeting.health = monitor.finish(now, facts);
+            meta.health_status = None;
+            tracing::info!(meeting_id = %self.meeting_id, verdict = ?meta.meeting.health.verdict, summary = ?meta.meeting.health.summary(), "capture report");
+            if let Err(e) = meta.write_meeting_json() {
+                tracing::warn!(error = %e, "meeting.json health write failed");
+            }
+        }
         // Padding still queued (a resume after a long gap) is written on the blocking pool, not on this task.
         let wavs = (self.wav_system.take(), self.wav_mic.take());
         let finished = tokio::task::spawn_blocking(move || {
@@ -1185,15 +1491,31 @@ impl PipelineTask {
                 samples,
             } => self.on_pcm(source, offset_ms, &samples),
             CaptureEvent::FrameKept { entry_raw } => self.on_frame(entry_raw).await,
-            CaptureEvent::StreamUp(kind) => self.set_stream(kind, true),
+            CaptureEvent::StreamUp(kind) => {
+                let now = self.now_ms();
+                match kind {
+                    StreamKind::Mic => self.health.expect(AudioSource::Mic, now),
+                    StreamKind::System => self.health.expect(AudioSource::System, now),
+                    StreamKind::Snapshots | StreamKind::Names => {}
+                }
+                self.health.stream_up(health_stream(kind), now);
+                self.set_stream(kind, true)
+            }
             CaptureEvent::StreamDown {
                 kind,
                 reason,
                 permanent,
             } => {
                 tracing::info!(meeting_id = %self.meeting_id, ?kind, %reason, permanent, "stream down");
+                let now = self.now_ms();
+                let cause = gap_cause(&reason);
                 if permanent {
+                    self.health
+                        .stream_lost(health_stream(kind), now, cause, &reason);
                     self.set_stream(kind, false);
+                } else {
+                    self.health
+                        .stream_down(health_stream(kind), now, cause, &reason);
                 }
             }
             CaptureEvent::Observer(ev) => self.on_observer(ev),
@@ -1267,6 +1589,13 @@ impl PipelineTask {
     }
 
     fn on_pcm(&mut self, source: Source, offset_ms: u64, samples: &[i16]) {
+        self.health.pcm(
+            health_source(source),
+            self.ctx.t0.elapsed().as_millis() as u64,
+            samples.len() as u64 / SAMPLES_PER_MS,
+            pcm_level(samples),
+        );
+        self.recent[src_idx(source)].push(offset_ms, samples);
         let wav = match source {
             Source::System => self.wav_system.as_mut(),
             Source::Mic => self.wav_mic.as_mut(),
@@ -1277,6 +1606,8 @@ impl PipelineTask {
                     send_lossy(&self.out, PipelineEvent::DiskFull);
                 } else {
                     tracing::error!(?source, error = %e, "wav write failed");
+                    self.health
+                        .write_failed(offset_ms, &format!("{source:?} audio: {e}"));
                 }
             }
             let bytes = w.data_bytes();
@@ -1508,6 +1839,17 @@ impl PipelineTask {
     }
 
     fn on_engine(&mut self, generation: u64, ev: EngineEvent) {
+        // Any answer from the live stream of a source (a partial, even an empty one, or a segment) shows the
+        // recogniser is working. A replaced stream finishing in the background does not count.
+        let alive = match &ev {
+            EngineEvent::Partial { source, .. } => Some(*source),
+            EngineEvent::Segment(line) => Some(line.source),
+            _ => None,
+        };
+        if let Some(source) = alive.filter(|s| generation == self.stream_gen[src_idx(*s)]) {
+            let now = self.now_ms();
+            self.health.text(health_source(source), now);
+        }
         match ev {
             EngineEvent::Partial { source, text } => {
                 let now = self.now_ms();
@@ -1583,6 +1925,8 @@ impl PipelineTask {
             resolver.resolve(&mut line, speakers);
             meta.lines.push(line.clone());
             meta.last_segment_end_ms = meta.last_segment_end_ms.max(line.end_ms());
+            let i = src_idx(line.source);
+            self.last_text_end_ms[i] = self.last_text_end_ms[i].max(line.end_ms());
             meta.truncated |= line.truncated;
             meta.speakers.records().len() != before
         };
@@ -1591,6 +1935,9 @@ impl PipelineTask {
         {
             if is_disk_full(&e) {
                 send_lossy(&self.out, PipelineEvent::DiskFull);
+            } else {
+                self.health
+                    .write_failed(line.offset_ms, &format!("transcript: {e}"));
             }
             tracing::error!(segment = %line.id, error = %e, "transcript append failed");
         }

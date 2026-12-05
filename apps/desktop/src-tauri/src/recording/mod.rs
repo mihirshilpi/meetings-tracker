@@ -1249,9 +1249,12 @@ impl RecordingController {
     pub fn snapshot(&self) -> ipc::RecordingState {
         let st = self.state();
         let info = self.info.lock().clone();
-        let streams = info
+        let (streams, health) = info
             .as_ref()
-            .map(|i| i.meta.lock().streams)
+            .map(|i| {
+                let meta = i.meta.lock();
+                (meta.streams, meta.health_status.clone())
+            })
             .unwrap_or_default();
         let mut out = ipc::RecordingState {
             state: ipc::RecordingStateKind::Idle,
@@ -1261,6 +1264,7 @@ impl RecordingController {
             grace_ends_at: None,
             streams,
             problem: None,
+            health,
         };
         match st {
             ControllerState::Idle | ControllerState::Starting => {}
@@ -1439,6 +1443,7 @@ impl RecordingController {
             }
         }
         if let Some(cmd) = self.info.lock().as_ref().and_then(|i| i.cmd.clone()) {
+            let _ = cmd.try_send(PipelineCmd::Slept(slept_for));
             for s in [Source::Mic, Source::System] {
                 let _ = cmd.try_send(PipelineCmd::OpenStream(s));
             }
@@ -1485,6 +1490,7 @@ impl RecordingController {
             speakers: meta.speakers_ipc(),
             folder_path: dir.to_string(),
             has_audio: mt_core::store::has_audio(&dir),
+            health: meta.meeting.health.report(),
         })
     }
 
@@ -1664,6 +1670,7 @@ impl RecordingController {
         live.last_tick = now;
         let mut stop: Option<StopCause> = None;
         let mut grace_reason: Option<StopReason> = None;
+        let mut restart_stream: Option<StreamKind> = None;
 
         while let Ok(ev) = live.pipe_events.try_recv() {
             match ev {
@@ -1671,6 +1678,7 @@ impl RecordingController {
                 PipelineEvent::StreamLost(source) => {
                     tracing::warn!(meeting_id = %live.meeting_id, ?source, "stream lost for the rest of the meeting");
                 }
+                PipelineEvent::RestartStream(kind) => restart_stream = Some(kind),
                 PipelineEvent::Activity(a) => {
                     live.activity = a;
                     if live.auto_end_on {
@@ -1743,6 +1751,12 @@ impl RecordingController {
                     let level = disk_level(free, live.disk);
                     if level != live.disk {
                         tracing::warn!(free, ?level, "disk level changed");
+                        if let Some(cmd) = self.info.lock().as_ref().and_then(|i| i.cmd.clone()) {
+                            let _ = cmd.try_send(PipelineCmd::Disk {
+                                low: level != DiskLevel::Ok,
+                                full: level == DiskLevel::Full,
+                            });
+                        }
                     }
                     match (live.disk, level) {
                         (_, DiskLevel::Full) => stop = stop.or(Some(StopCause::DiskFull)),
@@ -1777,6 +1791,9 @@ impl RecordingController {
         }
         if let Some(paused) = snapshots_paused {
             self.set_snapshots_paused(paused).await;
+        }
+        if let Some(kind) = restart_stream {
+            self.resume_stream(kind).await;
         }
         if let Some(gap) = wake {
             self.on_sleep_wake(gap).await;

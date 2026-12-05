@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use futures::future::BoxFuture;
+use mt_core::health::FindingCode;
 use mt_core::ids::MeetingId;
 use mt_core::index::Index;
 use mt_core::ipc::{self, ProblemCode, ProcessingStage};
@@ -571,7 +572,7 @@ impl<'a> StageCtx<'a> {
         loaded.meeting.frame_count = u32::try_from(loaded.frames.len()).unwrap_or(u32::MAX);
         self.save(&mut loaded)?;
         self.store.render_markdown(&loaded)?;
-        if !self.deps.settings.read().keep_audio {
+        if !self.deps.settings.read().keep_audio && !loaded.meeting.health.needs_audio_kept() {
             remove_file_logged(&loaded.dir.join(AUDIO_DIR).join("mic.wav"));
         }
         let mut index = self.deps.index.lock();
@@ -601,6 +602,15 @@ impl<'a> StageCtx<'a> {
         if let Some(reason) = skip_reason {
             tracing::info!(meeting_id = %self.id, %reason, "diarization skipped");
             loaded.meeting.diarization.status = DiarizationStatus::Skipped;
+            // Missing models are a setup fault worth reporting; "off" and "too short" are not.
+            if enabled && !self.deps.diarizer.available() && wav_ms >= DIARIZE_MIN_WAV_MS {
+                let at = loaded.meeting.duration_ms;
+                loaded.meeting.health.add_after_call(
+                    FindingCode::DiarizationFailed,
+                    at,
+                    Some(reason.clone()),
+                );
+            }
             loaded
                 .meeting
                 .notes
@@ -706,6 +716,10 @@ impl<'a> StageCtx<'a> {
         rewrite_transcript(&loaded.dir, &lines)?;
         loaded.lines = lines;
         loaded.meeting.diarization.status = DiarizationStatus::Done;
+        loaded
+            .meeting
+            .health
+            .clear_after_call(FindingCode::DiarizationFailed);
         loaded.meeting.diarization.clusters = merged.clusters_used;
         loaded.meeting.diarization.ran_at = Some(Utc::now());
         loaded.meeting.diarization.elapsed_ms = Some(outcome.elapsed.as_millis() as u64);
@@ -725,6 +739,12 @@ impl<'a> StageCtx<'a> {
 
     fn diarization_failed(&self, mut loaded: LoadedMeeting, why: &str) -> crate::Result<()> {
         loaded.meeting.diarization.status = DiarizationStatus::Failed;
+        let at = loaded.meeting.duration_ms;
+        loaded.meeting.health.add_after_call(
+            FindingCode::DiarizationFailed,
+            at,
+            Some(why.to_owned()),
+        );
         loaded
             .meeting
             .notes
@@ -746,7 +766,8 @@ impl<'a> StageCtx<'a> {
     fn index(&self, disk_full: bool) -> crate::Result<()> {
         let loaded = self.open()?;
         self.store.render_markdown(&loaded)?;
-        if !self.deps.settings.read().keep_audio {
+        // Live transcription that could not be recovered leaves the audio as the only record: keep it.
+        if !self.deps.settings.read().keep_audio && !loaded.meeting.health.needs_audio_kept() {
             for f in ["system.wav", "mic.wav"] {
                 remove_file_logged(&loaded.dir.join(AUDIO_DIR).join(f));
             }

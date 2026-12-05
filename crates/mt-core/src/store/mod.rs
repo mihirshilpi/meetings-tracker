@@ -128,6 +128,8 @@ impl MeetingStore {
             folder_path: loaded.dir.to_string(),
             has_audio: has_audio(&loaded.dir),
             health: loaded.meeting.health.report(),
+            audio: crate::kept_audio::detail_block(&loaded.dir, loaded.meeting.audio.as_ref()),
+            has_backup: crate::kept_audio::has_backup(&loaded.dir),
         }
     }
 

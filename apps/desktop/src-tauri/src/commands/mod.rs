@@ -1,6 +1,7 @@
 //! Command registration (BACKEND-SPEC 1.5.2: every invoke of UI-SPEC 10.2 / 10.3). Errors serialise as
 //! `{code, message}` (`mt_core::ipc::InvokeError`).
 
+pub mod audio;
 pub mod library;
 pub mod mcp;
 pub mod misc;
@@ -35,6 +36,11 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         library::set_title,
         library::rename_speaker,
         library::rerun_diarization,
+        audio::set_audio_pinned,
+        audio::delete_meeting_audio,
+        audio::preview_audio_cleanup,
+        audio::reprocess_meeting,
+        audio::restore_previous_transcript,
         library::delete_meeting,
         library::export_markdown,
         library::copy_transcript,

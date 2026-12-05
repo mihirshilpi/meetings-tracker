@@ -3,6 +3,7 @@
 //! macOS APIs live in `macos/` (WP7); `platform_stub` stands in for them elsewhere (WP5).
 
 pub mod appearance;
+pub mod audio_keep;
 pub mod consts;
 pub mod deeplink;
 pub mod detection;

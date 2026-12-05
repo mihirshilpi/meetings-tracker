@@ -12,6 +12,7 @@ pub mod capture;
 pub mod pipeline;
 pub mod processing;
 pub mod recovery;
+pub mod retranscribe;
 pub mod speakers;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1491,6 +1492,8 @@ impl RecordingController {
             folder_path: dir.to_string(),
             has_audio: mt_core::store::has_audio(&dir),
             health: meta.meeting.health.report(),
+            audio: mt_core::kept_audio::detail_block(&dir, None),
+            has_backup: false,
         })
     }
 

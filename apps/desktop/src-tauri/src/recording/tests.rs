@@ -256,7 +256,11 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
     let paths = AppPaths::for_root(&root);
     paths.ensure_dirs().expect("dirs");
-    let settings = Arc::new(RwLock::new(Settings::defaults(&paths)));
+    // These tests predate kept audio: they run with it off, as the old default was.
+    let mut defaults = Settings::defaults(&paths);
+    defaults.audio_retention = mt_core::kept_audio::AudioRetention::Off;
+    defaults.keep_audio = false;
+    let settings = Arc::new(RwLock::new(defaults));
     let mut index = Index::open_memory().expect("index");
     index.migrate().expect("migrate");
     let index = Arc::new(Mutex::new(index));
@@ -274,6 +278,8 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
         hooks: Arc::new(NoopHooks),
         diarizer,
         on_stage: Some(ctrl.stage_callback()),
+        encoder: None,
+        engine: None,
     });
     let cap = FakeCaptures::default();
     let free = Arc::new(Mutex::new(u64::MAX));
@@ -1418,4 +1424,227 @@ async fn a_call_end_stops_the_recording_at_once() {
     );
     let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
     assert!(m.ended_at.is_some());
+}
+
+/// Stand-in encoder: the "kept" file is the WAV's bytes, so the real decoder reads it back.
+struct CopyEncoder;
+
+impl mt_core::kept_audio::AudioEncoder for CopyEncoder {
+    fn encode(&self, wav: &camino::Utf8Path, dst: &camino::Utf8Path) -> std::io::Result<()> {
+        std::fs::copy(wav, dst).map(|_| ())
+    }
+    fn duration_ms(&self, encoded: &camino::Utf8Path) -> Option<u64> {
+        mt_core::audio::wav_duration_ms(encoded)
+    }
+}
+
+struct KeepHarness {
+    _tmp: tempfile::TempDir,
+    paths: AppPaths,
+    runner: Arc<ProcessingRunner>,
+    keep: crate::audio_keep::AudioKeep,
+    id: MeetingId,
+}
+
+/// A finished meeting on disk with both WAVs and three lines, and a runner that keeps audio.
+fn keep_harness() -> KeepHarness {
+    use mt_core::store::MeetingStore;
+    use mt_core::store::transcript::rewrite_transcript;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+    let paths = AppPaths::for_root(&root);
+    paths.ensure_dirs().expect("dirs");
+    let settings = Arc::new(RwLock::new(Settings::defaults(&paths)));
+    let mut index = Index::open_memory().expect("index");
+    index.migrate().expect("migrate");
+    let index = Arc::new(Mutex::new(index));
+    let sink = Arc::new(CollectingSink::default());
+    let paths_shared = Arc::new(RwLock::new(paths.clone()));
+    let runner = Arc::new(ProcessingRunner::new());
+    runner.configure(ProcessingDeps {
+        paths: paths_shared.clone(),
+        settings: settings.clone(),
+        index: index.clone(),
+        problems: Arc::new(Mutex::new(ProblemSet::new())),
+        events: sink.clone(),
+        hooks: Arc::new(NoopHooks),
+        diarizer: Arc::new(NoDiarizer),
+        on_stage: None,
+        encoder: Some(Arc::new(CopyEncoder)),
+        engine: Some(Arc::new(|| Some(Arc::new(FakeEngine) as Arc<dyn Engine>))),
+    });
+
+    let started = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let id = MeetingId::new(started);
+    let mut meeting = MeetingJson::new(
+        id.clone(),
+        ipc::App::Teams,
+        started,
+        None,
+        ipc::EngineKind::Orukeet,
+    );
+    meeting.ended_at = Some(started + chrono::Duration::seconds(2));
+    meeting.duration_ms = 2000;
+    meeting.streams.mic = true;
+    meeting.streams.system = true;
+    let store = MeetingStore::new(paths.clone());
+    let dir = store.create(&meeting).expect("create");
+    for wav in ["system.wav", "mic.wav"] {
+        let mut w =
+            mt_core::audio::WavWriter16k::create(&dir.join("audio").join(wav)).expect("wav");
+        w.write(&vec![100i16; 32_000]).expect("samples");
+        w.finalize().expect("finalize");
+    }
+    // The first pass: one line a person renamed, one the call named, one guess.
+    let mut loaded = store.open(&id).expect("open");
+    let renamed = loaded.speakers.key_for_user_name("Dan").expect("user");
+    let named = loaded.speakers.key_for_ax_name("Priya");
+    let guess = loaded
+        .speakers
+        .allocate(ipc::SpeakerSource::Diarization, None);
+    let old =
+        |seq: u32, offset_ms: u64, key: &SpeakerKey, source: ipc::SpeakerSource| TranscriptLine {
+            id: SegmentId::new(Source::System, seq),
+            offset_ms,
+            duration_ms: 500,
+            source: Source::System,
+            speaker_key: key.clone(),
+            speaker: None,
+            speaker_source: source,
+            text: format!("first pass {seq}"),
+            words: vec![],
+            engine: "old".into(),
+            truncated: false,
+        };
+    loaded.lines = vec![
+        old(0, 0, &renamed, ipc::SpeakerSource::User),
+        old(1, 500, &named, ipc::SpeakerSource::Ax),
+        old(2, 1000, &guess, ipc::SpeakerSource::Diarization),
+    ];
+    rewrite_transcript(&dir, &loaded.lines).expect("transcript");
+    let stats = loaded.stats();
+    store
+        .save_meeting_json(&dir, &mut loaded.meeting, &loaded.speakers, &stats)
+        .expect("save");
+    index
+        .lock()
+        .upsert_meeting(&loaded.meeting, &dir, false)
+        .expect("row");
+
+    let keep = crate::audio_keep::AudioKeep {
+        paths: paths_shared,
+        settings,
+        index,
+        events: sink,
+        processing: runner.clone(),
+    };
+    KeepHarness {
+        _tmp: tmp,
+        paths,
+        runner,
+        keep,
+        id,
+    }
+}
+
+fn audio_names(dir: &camino::Utf8Path) -> Vec<String> {
+    let mut v: Vec<String> = dir
+        .join("audio")
+        .read_dir_utf8()
+        .expect("audio dir")
+        .flatten()
+        .map(|e| e.file_name().to_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn processing_compresses_audio_and_reruns_start_from_the_kept_files() {
+    use crate::audio_keep::ReprocessMode;
+
+    let h = keep_harness();
+    let dir = h.paths.meeting_dir(&h.id);
+
+    // End of a normal processing run: both WAVs become kept files, recorded in meeting.json.
+    h.runner
+        .run(h.id.clone(), ProcessingStage::Finalising, false)
+        .await
+        .expect("queue");
+    h.runner.wait_idle().await;
+    assert_eq!(audio_names(&dir), ["mic.m4a", "system.m4a"]);
+    let m = MeetingJson::read(&dir).expect("meeting");
+    let block = m.audio.expect("audio block");
+    assert_eq!(block.files.len(), 2);
+    assert_eq!(block.duration_ms(), 2000);
+
+    // Transcribe Again: a backup first, then new text from the kept audio.
+    h.keep
+        .check_reprocess(&h.id, ReprocessMode::Transcript, None)
+        .expect("check");
+    assert!(mt_core::kept_audio::has_backup(&dir));
+    h.keep
+        .queue_reprocess(&h.id, ReprocessMode::Transcript)
+        .expect("queue");
+    h.runner.wait_idle().await;
+    let (lines, _) = read_transcript(&dir).expect("transcript");
+    assert!(
+        lines.iter().all(|l| l.text.starts_with("launch plan")),
+        "the text is the new pass"
+    );
+    assert!(lines.iter().any(|l| l.source == Source::Mic));
+    let m = MeetingJson::read(&dir).expect("meeting");
+    let name_at = |offset_ms: u64| {
+        let l = lines
+            .iter()
+            .find(|l| l.source == Source::System && l.offset_ms == offset_ms)
+            .expect("line");
+        m.speakers
+            .iter()
+            .find(|s| s.key == l.speaker_key)
+            .and_then(|s| s.name.clone())
+    };
+    assert_eq!(name_at(100).as_deref(), Some("Dan"), "a rename survives");
+    assert_eq!(
+        name_at(600).as_deref(),
+        Some("Priya"),
+        "a name from the call survives"
+    );
+    // What an unnamed line ends up as is the tidy-up rules' business (covered in `retranscribe`).
+    assert!(lines.iter().all(|l| !l.speaker_key.is_unresolved()));
+    assert_eq!(
+        audio_names(&dir),
+        ["mic.m4a", "system.m4a"],
+        "the working WAVs are gone again"
+    );
+    assert!(m.notes.iter().any(|n| n.starts_with("transcribed again")));
+
+    // Restore Previous Transcript puts the first pass back.
+    assert!(h.keep.restore_files(&h.id, None).expect("restore"));
+    h.keep.queue_reindex(&h.id).expect("queue");
+    h.runner.wait_idle().await;
+    let (lines, _) = read_transcript(&dir).expect("transcript");
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|l| l.text.starts_with("first pass")));
+    assert!(
+        MeetingJson::read(&dir).expect("meeting").audio.is_some(),
+        "the audio record is kept"
+    );
+
+    // Pin, then a sweep that would otherwise take it; unpin and delete by hand.
+    h.keep.set_pinned(&h.id, true).expect("pin");
+    h.keep.settings.write().audio_retention = mt_core::kept_audio::AudioRetention::Off;
+    assert!(
+        h.keep.sweep().purged.is_empty(),
+        "pinned audio is not swept"
+    );
+    h.keep.set_pinned(&h.id, false).expect("unpin");
+    assert_eq!(h.keep.sweep().purged, [h.id.clone()]);
+    assert!(audio_names(&dir).is_empty());
+    assert!(dir.join("transcript.jsonl").is_file());
+    assert!(matches!(
+        h.keep.check_reprocess(&h.id, ReprocessMode::Speakers, None),
+        Err(crate::Error::Internal(_))
+    ));
 }

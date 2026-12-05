@@ -4,6 +4,7 @@ use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 
 pub use crate::ipc::{EngineKind, OnCall, Settings, SnapshotInterval};
+use crate::kept_audio::AudioRetention;
 use crate::paths::AppPaths;
 use crate::store::atomic::{atomic_write_json, io_err};
 use crate::{Error, Result};
@@ -26,7 +27,7 @@ impl SettingsFile {
 }
 
 /// Every field name of `Settings`, in UI-SPEC 10.4 order; `merge_partial` reports changes with these.
-pub const FIELD_NAMES: [&str; 14] = [
+pub const FIELD_NAMES: [&str; 15] = [
     "on_call",
     "record_shortcut",
     "show_menu_bar_timer",
@@ -38,6 +39,7 @@ pub const FIELD_NAMES: [&str; 14] = [
     "diarize",
     "engine",
     "keep_audio",
+    "audio_retention",
     "storage_location",
     "onboarding_complete",
     "accessibility_nudge_dismissed",
@@ -143,7 +145,8 @@ impl Settings {
             read_speaker_names: true,
             diarize: true,
             engine: EngineKind::Orukeet,
-            keep_audio: false,
+            keep_audio: AudioRetention::default().keeps_audio(),
+            audio_retention: AudioRetention::default(),
             storage_location: paths.support_dir.to_string(),
             onboarding_complete: false,
             accessibility_nudge_dismissed: false,
@@ -178,6 +181,12 @@ impl Settings {
         };
         let mut merged = defaults;
         let mut file_version = SettingsFile::SCHEMA_VERSION;
+        // A file from before `audio_retention` existed carries only the old on/off switch.
+        let legacy_keep_audio = (!object.contains_key("audio_retention")).then(|| {
+            object
+                .get("keep_audio")
+                .and_then(serde_json::Value::as_bool)
+        });
         for (k, v) in object {
             if k == "schema_version" {
                 file_version = v.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
@@ -190,6 +199,10 @@ impl Settings {
                 }
             }
         }
+        if let Some(keep_audio) = legacy_keep_audio {
+            merged.audio_retention = AudioRetention::from_legacy_keep_audio(keep_audio);
+        }
+        merged.keep_audio = merged.audio_retention.keeps_audio();
         if merged.storage_location.trim().is_empty() {
             merged.storage_location = paths.support_dir.to_string();
         }
@@ -234,12 +247,27 @@ impl Settings {
             return Err(settings_err("settings patch must be a JSON object"));
         };
         let mut next = self.clone();
+        let sets_retention = patch.contains_key("audio_retention");
+        let sets_keep_audio = patch.contains_key("keep_audio");
         for (k, v) in patch {
             if !FIELD_NAMES.contains(&k.as_str()) {
                 return Err(settings_err(format!("unknown setting {k:?}")));
             }
             next = next.with_field(&k, v)?;
         }
+        // `keep_audio` mirrors `audio_retention`. A caller that still sends only the old switch gets the nearest
+        // retention: on keeps what was chosen (or everything, coming from off), off is off.
+        if !sets_retention
+            && sets_keep_audio
+            && next.keep_audio != next.audio_retention.keeps_audio()
+        {
+            next.audio_retention = if next.keep_audio {
+                AudioRetention::Forever
+            } else {
+                AudioRetention::Off
+            };
+        }
+        next.keep_audio = next.audio_retention.keeps_audio();
         if next.storage_location.trim().is_empty() {
             return Err(settings_err("storage_location must not be empty"));
         }
@@ -343,7 +371,8 @@ mod tests {
                 "read_speaker_names": true,
                 "diarize": true,
                 "engine": "orukeet",
-                "keep_audio": false,
+                "keep_audio": true,
+                "audio_retention": "30d",
                 "storage_location": p.support_dir.as_str(),
                 "onboarding_complete": false,
                 "accessibility_nudge_dismissed": false
@@ -428,9 +457,13 @@ mod tests {
         let (_d, p) = paths();
         let mut s = Settings::defaults(&p);
         let changed = s
-            .merge_partial(json!({"keep_audio": true, "diarize": true, "snapshot_interval_s": 10}))
+            .merge_partial(json!({"keep_audio": false, "diarize": true, "snapshot_interval_s": 10}))
             .expect("merge");
-        assert_eq!(changed, vec!["snapshot_interval_s", "keep_audio"]);
+        assert_eq!(
+            changed,
+            vec!["snapshot_interval_s", "keep_audio", "audio_retention"]
+        );
+        assert_eq!(s.audio_retention, AudioRetention::Off);
         assert_eq!(s.snapshot_interval_s, SnapshotInterval::S10);
 
         let before = s.clone();
@@ -487,5 +520,72 @@ mod tests {
         let mut s = Settings::defaults(&p);
         s.engine = EngineKind::Whisper;
         assert_eq!(s.effective_engine(), EngineKind::Orukeet);
+    }
+
+    fn load_json(raw: &str) -> Settings {
+        let (_d, p) = paths();
+        std::fs::create_dir_all(p.settings_path.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&p.settings_path, raw).expect("write");
+        Settings::load_or_default(&p).expect("load")
+    }
+
+    #[test]
+    fn old_keep_audio_switch_becomes_a_retention() {
+        // Switched on before retention existed: keep everything.
+        let s = load_json(r#"{"schema_version":1,"keep_audio":true}"#);
+        assert_eq!(
+            (s.audio_retention, s.keep_audio),
+            (AudioRetention::Forever, true)
+        );
+        // Never switched on (the old default): the new default.
+        let s = load_json(r#"{"schema_version":1,"keep_audio":false}"#);
+        assert_eq!(
+            (s.audio_retention, s.keep_audio),
+            (AudioRetention::Days30, true)
+        );
+        let s = load_json(r#"{"schema_version":1}"#);
+        assert_eq!(
+            (s.audio_retention, s.keep_audio),
+            (AudioRetention::Days30, true)
+        );
+        // Once the new field is in the file it alone decides, whatever the mirror says.
+        let s = load_json(r#"{"keep_audio":true,"audio_retention":"off"}"#);
+        assert_eq!(
+            (s.audio_retention, s.keep_audio),
+            (AudioRetention::Off, false)
+        );
+        let s = load_json(r#"{"keep_audio":false,"audio_retention":"7d"}"#);
+        assert_eq!(
+            (s.audio_retention, s.keep_audio),
+            (AudioRetention::Days7, true)
+        );
+        // A bad value falls back to the default without losing the rest of the file.
+        let s = load_json(r#"{"audio_retention":"2 weeks","diarize":false}"#);
+        assert_eq!(
+            (s.audio_retention, s.diarize),
+            (AudioRetention::Days30, false)
+        );
+    }
+
+    #[test]
+    fn retention_and_the_old_switch_stay_in_step_when_patched() {
+        let (_d, p) = paths();
+        let mut s = Settings::defaults(&p);
+        let changed = s
+            .merge_partial(json!({"audio_retention": "off"}))
+            .expect("ok");
+        assert_eq!(changed, vec!["keep_audio", "audio_retention"]);
+        assert!(!s.keep_audio);
+        s.merge_partial(json!({"audio_retention": "90d"}))
+            .expect("ok");
+        assert!(s.keep_audio);
+        // The old switch alone still works: on from off keeps everything, on when already on changes nothing.
+        s.merge_partial(json!({"keep_audio": true})).expect("ok");
+        assert_eq!(s.audio_retention, AudioRetention::Days90);
+        s.merge_partial(json!({"keep_audio": false})).expect("ok");
+        assert_eq!(s.audio_retention, AudioRetention::Off);
+        s.merge_partial(json!({"keep_audio": true})).expect("ok");
+        assert_eq!(s.audio_retention, AudioRetention::Forever);
+        assert!(s.merge_partial(json!({"audio_retention": "14d"})).is_err());
     }
 }

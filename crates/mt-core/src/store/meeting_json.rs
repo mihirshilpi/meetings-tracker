@@ -78,6 +78,9 @@ pub struct MeetingJson {
     /// Capture health: verdict, gaps and findings. Meetings recorded before health checks read as `not_checked`.
     #[serde(default)]
     pub health: HealthBlock,
+    /// Kept audio: files, pin, and when it was removed. Absent on meetings that never kept any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::kept_audio::AudioBlock>,
 }
 
 /// Where the title came from; once `user`, observer titles are ignored.
@@ -155,6 +158,7 @@ impl MeetingJson {
             resumed_count: 0,
             notes: Vec::new(),
             health: HealthBlock::default(),
+            audio: None,
         }
     }
 

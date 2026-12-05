@@ -592,7 +592,7 @@ impl RecordingController {
     }
 
     /// Builds the engine a recording would use and loads its models now, so the first meeting after launch does
-    /// not wait for them. Uses the same slot and factory as [`Self::engine`]; raises no problem when there is no
+    /// not wait for them. Uses the same slot and factory as `Self::engine`; raises no problem when there is no
     /// engine (a recording does that).
     pub async fn prewarm_engine(&self) -> Result<()> {
         let deps = self.deps()?;

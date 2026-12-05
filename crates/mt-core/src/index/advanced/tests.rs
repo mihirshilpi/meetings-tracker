@@ -320,22 +320,19 @@ fn date_app_and_kind_filters() {
 }
 
 #[test]
-fn group_filter_without_groups_matches_nothing_and_says_so() {
+fn group_filter_for_an_unknown_group_matches_nothing() {
+    // The groups tables are part of the schema (version 2), so there is no "no groups feature" note to give.
     let (idx, ..) = library();
     let r = run(&idx, "budget group:customers");
     assert!(r.groups.is_empty());
-    assert_eq!(r.info.expect("info").notes.len(), 1);
 }
 
 #[test]
 fn group_filter_uses_the_groups_tables_when_present() {
     let (idx, _, customer, _) = library();
-    // The shape the groups feature adds (see docs/SEARCH.md).
     idx.connection()
         .execute_batch(
-            "ALTER TABLE meetings ADD COLUMN group_id TEXT;
-             CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT NOT NULL);
-             INSERT INTO groups VALUES ('g-1', 'Customer calls');
+            "INSERT INTO groups (id, name, position) VALUES ('g-1', 'Customer calls', 0);
              UPDATE meetings SET group_id = 'g-1' WHERE id = 'm-customer';",
         )
         .expect("groups");

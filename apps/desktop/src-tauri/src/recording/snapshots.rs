@@ -6,7 +6,7 @@
 //! that cannot be read.
 //!
 //! Dropping deletes files, so it is narrow on purpose: a frame goes only when
-//! [`judge`](mt_core::store::ocr::judge) says it shows the same picture and the same words as the last frame that
+//! [`judge`] says it shows the same picture and the same words as the last frame that
 //! was kept, from the same source. The first frame of a meeting and frames the user asked for always stay.
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!((stats.read, stats.dropped, meetings), (3, 1, 1));
         assert_eq!(
             touched,
-            [dir.clone()],
+            std::slice::from_ref(&dir),
             "text was saved, so the index is refreshed"
         );
         assert_eq!(FrameIndex::load(&dir).expect("load").len(), 3);
@@ -644,7 +644,7 @@ mod tests {
         })
         .await;
         assert_eq!((stats.read, stats.dropped, meetings), (0, 1, 1));
-        assert_eq!(touched, [dir.clone()]);
+        assert_eq!(touched, std::slice::from_ref(&dir));
 
         // Text only (the launch backfill) has nothing left to do.
         let (stats, meetings) =

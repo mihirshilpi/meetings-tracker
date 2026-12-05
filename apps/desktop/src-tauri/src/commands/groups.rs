@@ -76,7 +76,13 @@ pub async fn create_group(
         let _guard = glue::edit_lock();
         let mut file = GroupsFile::load(&paths).map_err(crate::Error::from)?;
         let group = file
-            .create(&name, colour_index, icon, rules.unwrap_or_default(), Utc::now())
+            .create(
+                &name,
+                colour_index,
+                icon,
+                rules.unwrap_or_default(),
+                Utc::now(),
+            )
             .map_err(crate::Error::from)?;
         file.save(&paths).map_err(crate::Error::from)?;
         (file, group)
@@ -148,7 +154,11 @@ pub async fn delete_group(
             &format!("Delete the group \u{201c}{}\u{201d}?", group.name),
             &format!(
                 "{} stay{} in your library. Only the group is removed.",
-                if n == 1 { "Its meeting".to_owned() } else { format!("Its {n} meetings") },
+                if n == 1 {
+                    "Its meeting".to_owned()
+                } else {
+                    format!("Its {n} meetings")
+                },
                 if n == 1 { "s" } else { "" }
             ),
             "Delete Group",

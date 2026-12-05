@@ -1106,7 +1106,10 @@ mod tests {
             idx.migrate().expect("migrate"),
             super::super::schema::SCHEMA_VERSION
         );
-        assert_eq!(idx.migrate().expect("migrate again"), super::super::schema::SCHEMA_VERSION);
+        assert_eq!(
+            idx.migrate().expect("migrate again"),
+            super::super::schema::SCHEMA_VERSION
+        );
         let n: i64 = idx
             .connection()
             .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))

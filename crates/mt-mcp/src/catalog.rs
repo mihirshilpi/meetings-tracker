@@ -280,7 +280,9 @@ impl Catalog {
         let names: Vec<&str> = groups.groups.iter().map(|g| g.name.as_str()).collect();
         Err(ErrorData::invalid_params(
             if names.is_empty() {
-                format!("no group \"{wanted}\": no groups have been created in Meetings Tracker yet")
+                format!(
+                    "no group \"{wanted}\": no groups have been created in Meetings Tracker yet"
+                )
             } else {
                 format!(
                     "no group \"{wanted}\"; groups are: {} (or \"none\" for meetings in no group)",
@@ -310,7 +312,11 @@ impl Catalog {
             .collect();
         let mut ungrouped = 0u64;
         for m in &all {
-            match m.group.as_deref().and_then(|name| out.iter_mut().find(|g| g.name == name)) {
+            match m
+                .group
+                .as_deref()
+                .and_then(|name| out.iter_mut().find(|g| g.name == name))
+            {
                 Some(g) => g.meeting_count += 1,
                 None => ungrouped += 1,
             }

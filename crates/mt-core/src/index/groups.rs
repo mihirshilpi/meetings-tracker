@@ -148,17 +148,35 @@ mod tests {
         let mut file = GroupsFile::default();
         let rules = GroupRules {
             match_mode: MatchMode::Any,
-            conditions: vec![Condition::TitleContains { text: "standup".into() }],
+            conditions: vec![Condition::TitleContains {
+                text: "standup".into(),
+            }],
         };
-        let a = file.create("Standups", None, None, rules, Utc::now()).expect("a");
-        let b = file.create("Clients", None, None, GroupRules::default(), Utc::now()).expect("b");
+        let a = file
+            .create("Standups", None, None, rules, Utc::now())
+            .expect("a");
+        let b = file
+            .create("Clients", None, None, GroupRules::default(), Utc::now())
+            .expect("b");
         idx.sync_groups(&file).expect("sync");
 
         let dir = Utf8Path::new("/nonexistent");
-        let m1 = meeting("2026-10-31T14-02-11Z-aaaaaa", Some(&a.id), GroupSource::Rule);
-        let m2 = meeting("2026-10-31T14-02-12Z-bbbbbb", Some(&a.id), GroupSource::User);
+        let m1 = meeting(
+            "2026-10-31T14-02-11Z-aaaaaa",
+            Some(&a.id),
+            GroupSource::Rule,
+        );
+        let m2 = meeting(
+            "2026-10-31T14-02-12Z-bbbbbb",
+            Some(&a.id),
+            GroupSource::User,
+        );
         let m3 = meeting("2026-10-31T14-02-13Z-cccccc", None, GroupSource::None);
-        let m4 = meeting("2026-10-31T14-02-14Z-dddddd", Some("g-gone"), GroupSource::User);
+        let m4 = meeting(
+            "2026-10-31T14-02-14Z-dddddd",
+            Some("g-gone"),
+            GroupSource::User,
+        );
         for m in [&m1, &m2, &m3, &m4] {
             idx.upsert_meeting(m, dir, false).expect("upsert");
         }
@@ -170,15 +188,31 @@ mod tests {
         assert_eq!(list.groups[1].meeting_count, 0);
         assert_eq!(list.ungrouped, 2, "no group, and a group that is gone");
 
-        assert_eq!(idx.get_summary(&m1.id).expect("summary").group_id.as_deref(), Some(a.id.as_str()));
+        assert_eq!(
+            idx.get_summary(&m1.id)
+                .expect("summary")
+                .group_id
+                .as_deref(),
+            Some(a.id.as_str())
+        );
         assert_eq!(idx.get_summary(&m3.id).expect("summary").group_id, None);
-        assert_eq!(idx.meetings_in_group(&a.id).expect("ids"), vec![m2.id.clone(), m1.id.clone()]);
-        assert_eq!(idx.meeting_group(&m2.id).expect("g"), Some((Some(a.id.clone()), GroupSource::User)));
-        assert_eq!(idx.meeting_group(&m3.id).expect("g"), Some((None, GroupSource::None)));
+        assert_eq!(
+            idx.meetings_in_group(&a.id).expect("ids"),
+            vec![m2.id.clone(), m1.id.clone()]
+        );
+        assert_eq!(
+            idx.meeting_group(&m2.id).expect("g"),
+            Some((Some(a.id.clone()), GroupSource::User))
+        );
+        assert_eq!(
+            idx.meeting_group(&m3.id).expect("g"),
+            Some((None, GroupSource::None))
+        );
 
         // The mirror follows the file: order, rename, delete.
-        file.reorder(&[b.id.clone()]);
-        file.update(&a.id, Some("Dailies"), None, None, None).expect("rename");
+        file.reorder(std::slice::from_ref(&b.id));
+        file.update(&a.id, Some("Dailies"), None, None, None)
+            .expect("rename");
         idx.sync_groups(&file).expect("sync");
         let rows: Vec<(String, i64)> = idx
             .connection()
@@ -188,7 +222,10 @@ mod tests {
             .expect("query")
             .collect::<std::result::Result<_, _>>()
             .expect("rows");
-        assert_eq!(rows, vec![("Clients".to_owned(), 0), ("Dailies".to_owned(), 1)]);
+        assert_eq!(
+            rows,
+            vec![("Clients".to_owned(), 0), ("Dailies".to_owned(), 1)]
+        );
         let joined: i64 = idx
             .connection()
             .query_row(
@@ -203,10 +240,13 @@ mod tests {
     #[test]
     fn version_1_index_migrates_in_place() {
         let d = tempfile::tempdir().expect("tempdir");
-        let path = Utf8Path::from_path(d.path()).expect("utf8").join("index.sqlite");
+        let path = Utf8Path::from_path(d.path())
+            .expect("utf8")
+            .join("index.sqlite");
         {
             let conn = rusqlite::Connection::open(&path).expect("open");
-            conn.execute_batch(super::super::schema::SCHEMA_V1).expect("v1");
+            conn.execute_batch(super::super::schema::SCHEMA_V1)
+                .expect("v1");
             conn.execute_batch(
                 "INSERT INTO schema_version (version) VALUES (1); PRAGMA user_version = 1;
                  INSERT INTO meetings (id, folder, app, started_at, started_at_unix)
@@ -219,7 +259,10 @@ mod tests {
         let idx = Index::open_rw(&path).expect("migrates");
         let id = MeetingId::parse("2026-10-31T14-02-11Z-aaaaaa").expect("id");
         assert_eq!(idx.get_summary(&id).expect("row kept").group_id, None);
-        assert_eq!(idx.meeting_group(&id).expect("g"), Some((None, GroupSource::None)));
+        assert_eq!(
+            idx.meeting_group(&id).expect("g"),
+            Some((None, GroupSource::None))
+        );
         drop(idx);
         assert!(Index::open_ro(&path).is_ok());
     }

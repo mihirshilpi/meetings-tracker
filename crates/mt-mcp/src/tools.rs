@@ -514,10 +514,7 @@ impl MeetingsServer {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         check_ms_range(p.from_ms, p.to_ms)?;
         let id = p.id.clone();
-        let (loaded, groups) = match self
-            .blocking(move |c| Ok((c.load(&id)?, c.groups())))
-            .await
-        {
+        let (loaded, groups) = match self.blocking(move |c| Ok((c.load(&id)?, c.groups()))).await {
             Ok(l) => l,
             Err(e) => return tool_error_or(e),
         };
@@ -528,8 +525,9 @@ impl MeetingsServer {
                 render_meeting_markdown(&loaded, p.from_ms, p.to_ms),
             )])),
             MeetingFormat::Json => {
-                let value = serde_json::to_value(meeting_json(&loaded, p.from_ms, p.to_ms, &groups))
-                    .map_err(|e| internal("serialising meeting", e))?;
+                let value =
+                    serde_json::to_value(meeting_json(&loaded, p.from_ms, p.to_ms, &groups))
+                        .map_err(|e| internal("serialising meeting", e))?;
                 Ok(CallToolResult::structured(value))
             }
         }
@@ -728,17 +726,30 @@ pub(crate) mod tests {
             group: Some(group.to_owned()),
             ..Default::default()
         };
-        let err = server.list_meetings(by("Standups")).await.expect_err("no groups");
+        let err = server
+            .list_meetings(by("Standups"))
+            .await
+            .expect_err("no groups");
         assert!(is_caller_error(&err), "{err:?}");
 
-        add_folder_meeting(&root, "2026-11-01T09-00-00Z-abcdef", "Engine review", "2026-11-01T09:00:00Z");
+        add_folder_meeting(
+            &root,
+            "2026-11-01T09-00-00Z-abcdef",
+            "Engine review",
+            "2026-11-01T09:00:00Z",
+        );
         let mut file = GroupsFile::default();
         let rules = GroupRules {
             match_mode: MatchMode::Any,
-            conditions: vec![Condition::TitleContains { text: "review".into() }],
+            conditions: vec![Condition::TitleContains {
+                text: "review".into(),
+            }],
         };
-        let reviews = file.create("Reviews", None, None, rules, Utc::now()).expect("group");
-        file.create("Empty", None, None, GroupRules::default(), Utc::now()).expect("group");
+        let reviews = file
+            .create("Reviews", None, None, rules, Utc::now())
+            .expect("group");
+        file.create("Empty", None, None, GroupRules::default(), Utc::now())
+            .expect("group");
         std::fs::write(
             root.join(mt_core::groups::GROUPS_FILE),
             serde_json::to_vec(&file).expect("json"),
@@ -752,13 +763,23 @@ pub(crate) mod tests {
         m.write(&dir).expect("write");
 
         let list = server.list_groups().await.expect("groups");
-        let seen: Vec<(&str, u64)> = list.groups.iter().map(|g| (g.name.as_str(), g.meeting_count)).collect();
+        let seen: Vec<(&str, u64)> = list
+            .groups
+            .iter()
+            .map(|g| (g.name.as_str(), g.meeting_count))
+            .collect();
         assert_eq!(seen, vec![("Reviews", 1), ("Empty", 0)]);
-        assert_eq!(list.groups[0].rules.as_deref(), Some("title contains \"review\""));
+        assert_eq!(
+            list.groups[0].rules.as_deref(),
+            Some("title contains \"review\"")
+        );
         assert_eq!(list.groups[1].rules, None);
         assert_eq!(list.ungrouped, 1);
 
-        let all = server.list_meetings(ListMeetingsParams::default()).await.expect("list");
+        let all = server
+            .list_meetings(ListMeetingsParams::default())
+            .await
+            .expect("list");
         assert_eq!(all[0].group.as_deref(), Some("Reviews"));
         assert_eq!(all[1].group, None);
         for name in ["reviews", " REVIEWS ", reviews.id.as_str()] {
@@ -766,15 +787,27 @@ pub(crate) mod tests {
             assert_eq!(hits.len(), 1, "{name}");
             assert_eq!(hits[0].title.as_deref(), Some("Engine review"));
         }
-        assert!(server.list_meetings(by("Empty")).await.expect("empty").is_empty());
+        assert!(
+            server
+                .list_meetings(by("Empty"))
+                .await
+                .expect("empty")
+                .is_empty()
+        );
         let none = server.list_meetings(by("none")).await.expect("ungrouped");
         assert_eq!(none.len(), 1);
         assert_eq!(none[0].id.as_str(), FIXTURE_ID);
-        let err = server.list_meetings(by("Nope")).await.expect_err("unknown group");
-        assert!(err.message.contains("Reviews"), "the error names the groups: {}", err.message);
+        let err = server
+            .list_meetings(by("Nope"))
+            .await
+            .expect_err("unknown group");
+        assert!(
+            err.message.contains("Reviews"),
+            "the error names the groups: {}",
+            err.message
+        );
 
         // A meeting whose group was deleted reads as ungrouped.
-        let mut file = file;
         file.delete(&reviews.id);
         std::fs::write(
             root.join(mt_core::groups::GROUPS_FILE),
@@ -783,7 +816,10 @@ pub(crate) mod tests {
         .expect("groups.json");
         let list = server.list_groups().await.expect("groups");
         assert_eq!(list.ungrouped, 2);
-        let all = server.list_meetings(ListMeetingsParams::default()).await.expect("list");
+        let all = server
+            .list_meetings(ListMeetingsParams::default())
+            .await
+            .expect("list");
         assert!(all.iter().all(|m| m.group.is_none()));
     }
 

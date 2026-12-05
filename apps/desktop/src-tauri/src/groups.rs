@@ -126,10 +126,19 @@ mod tests {
 
     fn add_meeting(paths: &AppPaths, index: &Mutex<Index>, id: &str, title: &str) -> MeetingId {
         let id = MeetingId::parse(id).expect("id");
-        let mut m = MeetingJson::new(id.clone(), App::Teams, Utc::now(), None, EngineKind::Orukeet);
+        let mut m = MeetingJson::new(
+            id.clone(),
+            App::Teams,
+            Utc::now(),
+            None,
+            EngineKind::Orukeet,
+        );
         m.title = Some(title.to_owned());
         let dir = MeetingStore::new(paths.clone()).create(&m).expect("create");
-        index.lock().upsert_meeting(&m, &dir, false).expect("upsert");
+        index
+            .lock()
+            .upsert_meeting(&m, &dir, false)
+            .expect("upsert");
         id
     }
 
@@ -143,9 +152,24 @@ mod tests {
     #[test]
     fn refile_assign_and_delete_round_trip() {
         let (_d, paths, index) = setup();
-        let standup = add_meeting(&paths, &index, "2026-10-31T14-02-11Z-aaaaaa", "Daily standup");
-        let review = add_meeting(&paths, &index, "2026-10-31T15-02-11Z-bbbbbb", "Budget review");
-        let live = add_meeting(&paths, &index, "2026-10-31T16-02-11Z-cccccc", "Standup (live)");
+        let standup = add_meeting(
+            &paths,
+            &index,
+            "2026-10-31T14-02-11Z-aaaaaa",
+            "Daily standup",
+        );
+        let review = add_meeting(
+            &paths,
+            &index,
+            "2026-10-31T15-02-11Z-bbbbbb",
+            "Budget review",
+        );
+        let live = add_meeting(
+            &paths,
+            &index,
+            "2026-10-31T16-02-11Z-cccccc",
+            "Standup (live)",
+        );
 
         let mut file = GroupsFile::default();
         let g = file
@@ -164,19 +188,38 @@ mod tests {
         let on_disk = MeetingJson::read(&dir).expect("read");
         assert_eq!(on_disk.group_id.as_deref(), Some(g.id.as_str()));
         assert_eq!(on_disk.group_source, GroupSource::Rule);
-        assert!(refile_all(&paths, &index, &file, &|_| false).expect("again").contains(&live));
-        assert!(refile_all(&paths, &index, &file, &|_| false).expect("idempotent").is_empty());
+        assert!(
+            refile_all(&paths, &index, &file, &|_| false)
+                .expect("again")
+                .contains(&live)
+        );
+        assert!(
+            refile_all(&paths, &index, &file, &|_| false)
+                .expect("idempotent")
+                .is_empty()
+        );
 
         // A choice by hand is written to the folder and the index, and survives a re-file.
-        let s = set_stored_meeting_group(&paths, &index, &review, Some(manual.id.clone())).expect("set");
+        let s = set_stored_meeting_group(&paths, &index, &review, Some(manual.id.clone()))
+            .expect("set");
         assert_eq!(s.group_id.as_deref(), Some(manual.id.as_str()));
         let s = set_stored_meeting_group(&paths, &index, &standup, None).expect("clear");
         assert_eq!(s.group_id, None);
-        assert!(refile_all(&paths, &index, &file, &|_| false).expect("refile").is_empty());
+        assert!(
+            refile_all(&paths, &index, &file, &|_| false)
+                .expect("refile")
+                .is_empty()
+        );
         assert!(set_stored_meeting_group(&paths, &index, &review, Some("g-nope".into())).is_err());
 
         let list = group_list(&index.lock(), &paths).expect("list");
-        assert_eq!(list.groups.iter().map(|g| g.meeting_count).collect::<Vec<_>>(), vec![1, 1]);
+        assert_eq!(
+            list.groups
+                .iter()
+                .map(|g| g.meeting_count)
+                .collect::<Vec<_>>(),
+            vec![1, 1]
+        );
         assert_eq!(list.ungrouped, 1);
 
         // Deleting a group releases its meetings, including ones put there by hand.
@@ -185,7 +228,10 @@ mod tests {
         let changed = refile_all(&paths, &index, &file, &|_| false).expect("refile");
         assert_eq!(changed, vec![review.clone()]);
         let on_disk = MeetingJson::read(&paths.meeting_dir(&review)).expect("read");
-        assert_eq!((on_disk.group_id, on_disk.group_source), (None, GroupSource::None));
+        assert_eq!(
+            (on_disk.group_id, on_disk.group_source),
+            (None, GroupSource::None)
+        );
 
         // The index can be rebuilt from the folders and tells the same story.
         index.lock().rebuild(&paths.meetings_dir).expect("rebuild");
@@ -204,7 +250,9 @@ mod tests {
         assert!(!apply_rules_to(&mut m, &paths), "no groups yet");
 
         let mut file = GroupsFile::default();
-        let g = file.create("Clients", None, None, title_rule("client"), Utc::now()).expect("group");
+        let g = file
+            .create("Clients", None, None, title_rule("client"), Utc::now())
+            .expect("group");
         file.save(&paths).expect("save");
         assert!(apply_rules_to(&mut m, &paths));
         assert_eq!(m.group_id.as_deref(), Some(g.id.as_str()));
@@ -216,6 +264,9 @@ mod tests {
         other.group_id = None;
         other.group_source = GroupSource::None;
         assert!(!apply_rules_to(&mut other, &paths));
-        assert_eq!(std::fs::read_to_string(mt_core::groups::groups_path(&paths)).expect("read"), "{");
+        assert_eq!(
+            std::fs::read_to_string(mt_core::groups::groups_path(&paths)).expect("read"),
+            "{"
+        );
     }
 }

@@ -20,8 +20,8 @@ use crate::catalog::{Catalog, internal};
 use crate::tools::{
     GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION, GetFrameParams,
     GetFramesParams, GetMeetingParams, LIST_GROUPS_DESCRIPTION, LIST_MEETINGS_DESCRIPTION,
-    ListGroupsParams, ListMeetingsParams, McpFrame, McpGroupList, McpMeetingSummary, McpSearchHit, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
-    is_caller_error,
+    ListGroupsParams, ListMeetingsParams, McpFrame, McpGroupList, McpMeetingSummary, McpSearchHit,
+    SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams, is_caller_error,
 };
 
 /// Server instructions (BACKEND-SPEC 1.4 `get_info`), followed by a short usage guide for the model.

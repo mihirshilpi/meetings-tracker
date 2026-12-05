@@ -240,8 +240,12 @@ impl GroupRules {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Condition::App { app: crate::ipc::App::Teams } => "a Teams call".to_owned(),
-                Condition::App { app: crate::ipc::App::Manual } => "a manual recording".to_owned(),
+                Condition::App {
+                    app: crate::ipc::App::Teams,
+                } => "a Teams call".to_owned(),
+                Condition::App {
+                    app: crate::ipc::App::Manual,
+                } => "a manual recording".to_owned(),
             })
             .collect();
         Some(parts.join(match self.match_mode {
@@ -533,11 +537,7 @@ pub fn starter_groups() -> Vec<(&'static str, &'static str, GroupRules)> {
             "star.fill",
             any(vec![title("client"), title("customer")]),
         ),
-        (
-            "Interviews",
-            "person",
-            any(vec![title("interview")]),
-        ),
+        ("Interviews", "person", any(vec![title("interview")])),
     ]
 }
 
@@ -591,20 +591,47 @@ mod tests {
     fn create_validates_and_keeps_names_unique() {
         let mut f = GroupsFile::default();
         let g = f
-            .create("  Client   calls ", None, None, GroupRules::default(), Utc::now())
+            .create(
+                "  Client   calls ",
+                None,
+                None,
+                GroupRules::default(),
+                Utc::now(),
+            )
             .expect("create");
         assert_eq!(g.name, "Client calls");
         assert!(is_valid_id(&g.id));
-        assert!(f.create("client CALLS", None, None, GroupRules::default(), Utc::now()).is_err());
-        assert!(f.create("   ", None, None, GroupRules::default(), Utc::now()).is_err());
+        assert!(
+            f.create(
+                "client CALLS",
+                None,
+                None,
+                GroupRules::default(),
+                Utc::now()
+            )
+            .is_err()
+        );
+        assert!(
+            f.create("   ", None, None, GroupRules::default(), Utc::now())
+                .is_err()
+        );
         let g2 = f
-            .create("Standups", Some(200), Some(" ".into()), GroupRules::default(), Utc::now())
+            .create(
+                "Standups",
+                Some(200),
+                Some(" ".into()),
+                GroupRules::default(),
+                Utc::now(),
+            )
             .expect("create");
         assert!(g2.colour_index < COLOUR_COUNT);
         assert_eq!(g2.icon, None);
         assert_ne!(g.id, g2.id);
         // Renaming to its own name in another case is fine; to another group's name is not.
-        assert!(f.update(&g.id, Some("CLIENT calls"), None, None, None).is_ok());
+        assert!(
+            f.update(&g.id, Some("CLIENT calls"), None, None, None)
+                .is_ok()
+        );
         assert!(f.update(&g.id, Some("standups"), None, None, None).is_err());
         assert!(f.update("g-nope", Some("x"), None, None, None).is_err());
     }
@@ -616,9 +643,17 @@ mod tests {
             conditions: vec![
                 title("   "),
                 title("  weekly   sync "),
-                Condition::PeopleCount { min: None, max: None },
-                Condition::PeopleCount { min: Some(5), max: Some(2) },
-                Condition::Weekday { days: vec![9, 2, 2, 0] },
+                Condition::PeopleCount {
+                    min: None,
+                    max: None,
+                },
+                Condition::PeopleCount {
+                    min: Some(5),
+                    max: Some(2),
+                },
+                Condition::Weekday {
+                    days: vec![9, 2, 2, 0],
+                },
                 Condition::Weekday { days: vec![7] },
             ],
         }
@@ -627,7 +662,10 @@ mod tests {
             r.conditions,
             vec![
                 title("weekly sync"),
-                Condition::PeopleCount { min: Some(2), max: Some(5) },
+                Condition::PeopleCount {
+                    min: Some(2),
+                    max: Some(5)
+                },
                 Condition::Weekday { days: vec![0, 2] },
             ]
         );
@@ -635,11 +673,17 @@ mod tests {
 
     #[test]
     fn title_and_participant_match_ignoring_case_and_spacing() {
-        let m = meeting(Some("Acme   Weekly SYNC"), &["Priya Natarajan", "Me"], "2026-11-02T10:00:00Z");
+        let m = meeting(
+            Some("Acme   Weekly SYNC"),
+            &["Priya Natarajan", "Me"],
+            "2026-11-02T10:00:00Z",
+        );
         let facts = MeetingFacts::from_meeting(&m, &Utc);
         assert!(facts.matches(&any(vec![title("weekly sync")])));
         assert!(!facts.matches(&any(vec![title("standup")])));
-        assert!(facts.matches(&any(vec![Condition::Participant { text: "priya".into() }])));
+        assert!(facts.matches(&any(vec![Condition::Participant {
+            text: "priya".into()
+        }])));
         assert!(!facts.matches(&any(vec![Condition::Participant { text: "tom".into() }])));
         // No conditions never matches, in either mode.
         assert!(!facts.matches(&GroupRules::default()));
@@ -651,17 +695,28 @@ mod tests {
         let mut m = meeting(None, &["Me"], "2026-11-02T10:00:00Z");
         m.roster = vec!["Tom R. (Guest)".into(), "Mihir".into()];
         let facts = MeetingFacts::from_meeting(&m, &Utc);
-        assert!(facts.matches(&any(vec![Condition::Participant { text: "tom r".into() }])));
-        assert!(facts.matches(&any(vec![Condition::PeopleCount { min: Some(2), max: Some(2) }])));
+        assert!(facts.matches(&any(vec![Condition::Participant {
+            text: "tom r".into()
+        }])));
+        assert!(facts.matches(&any(vec![Condition::PeopleCount {
+            min: Some(2),
+            max: Some(2)
+        }])));
     }
 
     #[test]
     fn people_count_needs_known_people() {
-        let one_to_one = any(vec![Condition::PeopleCount { min: Some(2), max: Some(2) }]);
+        let one_to_one = any(vec![Condition::PeopleCount {
+            min: Some(2),
+            max: Some(2),
+        }]);
         let solo = meeting(None, &["Me"], "2026-11-02T10:00:00Z");
         assert!(!MeetingFacts::from_meeting(&solo, &Utc).matches(&one_to_one));
         let unknown = meeting(None, &[], "2026-11-02T10:00:00Z");
-        let at_most_three = any(vec![Condition::PeopleCount { min: None, max: Some(3) }]);
+        let at_most_three = any(vec![Condition::PeopleCount {
+            min: None,
+            max: Some(3),
+        }]);
         assert!(!MeetingFacts::from_meeting(&unknown, &Utc).matches(&at_most_three));
         let two = meeting(None, &["Priya", "Me"], "2026-11-02T10:00:00Z");
         assert!(MeetingFacts::from_meeting(&two, &Utc).matches(&one_to_one));
@@ -685,7 +740,11 @@ mod tests {
 
     #[test]
     fn all_mode_needs_every_condition() {
-        let m = meeting(Some("Acme standup"), &["Priya", "Me"], "2026-11-02T10:00:00Z");
+        let m = meeting(
+            Some("Acme standup"),
+            &["Priya", "Me"],
+            "2026-11-02T10:00:00Z",
+        );
         let facts = MeetingFacts::from_meeting(&m, &Utc);
         assert!(facts.matches(&all(vec![title("acme"), title("standup")])));
         assert!(!facts.matches(&all(vec![title("acme"), title("review")])));
@@ -756,7 +815,10 @@ mod tests {
         let d = tempfile::tempdir().expect("tempdir");
         let root = Utf8Path::from_path(d.path()).expect("utf8");
         let paths = AppPaths::for_root(root);
-        assert_eq!(GroupsFile::load(&paths).expect("missing is empty"), GroupsFile::default());
+        assert_eq!(
+            GroupsFile::load(&paths).expect("missing is empty"),
+            GroupsFile::default()
+        );
 
         let f = file_with(&[("Standups", any(vec![title("standup")]))]);
         f.save(&paths).expect("save");
@@ -785,7 +847,10 @@ mod tests {
     fn condition_json_shape_is_stable() {
         let r = any(vec![
             title("standup"),
-            Condition::PeopleCount { min: Some(2), max: None },
+            Condition::PeopleCount {
+                min: Some(2),
+                max: None,
+            },
             Condition::App { app: App::Teams },
         ]);
         let v = serde_json::to_value(&r).expect("ser");
@@ -809,7 +874,10 @@ mod tests {
         assert_eq!(GroupRules::default().describe(), None);
         let r = all(vec![
             title("standup"),
-            Condition::PeopleCount { min: Some(2), max: Some(2) },
+            Condition::PeopleCount {
+                min: Some(2),
+                max: Some(2),
+            },
             Condition::Weekday { days: vec![0, 4] },
         ]);
         assert_eq!(
@@ -827,8 +895,15 @@ mod tests {
                 .expect("starter");
             assert_eq!(g.rules, rules, "starter rules are already clean");
         }
-        let m = meeting(Some("Daily Standup"), &["A", "B", "Me"], "2026-11-02T10:00:00Z");
+        let m = meeting(
+            Some("Daily Standup"),
+            &["A", "B", "Me"],
+            "2026-11-02T10:00:00Z",
+        );
         let facts = MeetingFacts::from_meeting(&m, &Utc);
-        assert_eq!(f.first_match(&facts).map(|g| g.name.as_str()), Some("Standups"));
+        assert_eq!(
+            f.first_match(&facts).map(|g| g.name.as_str()),
+            Some("Standups")
+        );
     }
 }

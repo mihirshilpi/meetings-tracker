@@ -154,7 +154,11 @@ pub async fn install_mcp(target: String) -> CmdResult<McpInstall> {
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = match tokio::time::timeout(INSTALL_TIMEOUT, cmd.output()).await {
-        Err(_) => return Ok(fail("meetings-mcp install did not finish within a minute".into())),
+        Err(_) => {
+            return Ok(fail(
+                "meetings-mcp install did not finish within a minute".into(),
+            ));
+        }
         Ok(Err(e)) => return Ok(fail(format!("could not start meetings-mcp: {e}"))),
         Ok(Ok(o)) => o,
     };

@@ -1061,9 +1061,12 @@ mod desktop {
                 s.effective_engine() == ipc::EngineKind::Orukeet
             } && state.models.model_paths().orukeet_installed();
             if warm {
-                let sherpa = state.sherpa.clone();
+                // Through the controller, so the server warmed is the one a recording will use. Warming
+                // `state.sherpa` (the online server) was wasted wherever the offline server is the usable one: the
+                // first meeting after launch then still waited for the models.
+                let recording = state.recording.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = sherpa.ensure_ready().await {
+                    if let Err(e) = recording.prewarm_engine().await {
                         tracing::warn!(error = %e, "engine pre-warm failed");
                     }
                 });

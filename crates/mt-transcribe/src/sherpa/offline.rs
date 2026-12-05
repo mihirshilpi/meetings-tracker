@@ -25,8 +25,9 @@ use super::ws;
 use crate::accumulator::{build_words, placeholder_speaker, secs_to_ms};
 use crate::constants::{
     OFFLINE_CUT_SILENCE_MS, OFFLINE_IN_FLIGHT_PER_SOURCE, OFFLINE_MAX_UTTERANCE_MS,
-    OFFLINE_MIN_UTTERANCE_MS, OFFLINE_REPLY_TIMEOUT_MS, SEGMENT_MIN_DURATION_MS,
-    SEGMENT_TAIL_PAD_MS, STREAM_CMD_CAPACITY, STREAM_EVENT_CAPACITY,
+    OFFLINE_MIN_UTTERANCE_MS, OFFLINE_REPLY_TIMEOUT_MS, OFFLINE_SOFT_CUT_SILENCE_MS,
+    OFFLINE_SOFT_UTTERANCE_MS, SEGMENT_MIN_DURATION_MS, SEGMENT_TAIL_PAD_MS, STREAM_CMD_CAPACITY,
+    STREAM_EVENT_CAPACITY,
 };
 use crate::engine::{
     Engine, EngineCaps, EngineEvent, FinishOutcome, OpenedStream, SourceStream, StreamHandle,
@@ -113,7 +114,8 @@ impl Engine for SherpaOfflineWs {
     }
 }
 
-/// Collects gated audio into utterances: cut after 700 ms of gated-out audio following speech or at 15 s; min 0.4 s.
+/// Collects audio into utterances: cut after 600 ms of silence following speech, at the first 300 ms pause once
+/// 6 s long, or at 15 s; min 0.2 s of speech.
 pub struct UtteranceChunker {
     buf: Vec<i16>,
     start_ms: Option<u64>,
@@ -150,10 +152,12 @@ impl UtteranceChunker {
         self.start_ms.is_some()
     }
 
-    /// `speech` = the gate let this chunk through.
+    /// `speech` = this chunk is speech-like on its own ([`Gate::classify`]'s second value, no hangover).
     ///
-    /// Gated-out audio before any speech is dropped; after speech it is kept (it may hold word tails) until
+    /// Silence before any speech is dropped; after speech it is kept (it may hold word tails) until
     /// `OFFLINE_CUT_SILENCE_MS` of it closes the utterance, which is then trimmed to 300 ms of trailing silence.
+    /// An utterance already longer than `OFFLINE_SOFT_UTTERANCE_MS` closes at the first
+    /// `OFFLINE_SOFT_CUT_SILENCE_MS` pause.
     pub fn push(&mut self, offset_ms: u64, samples: &[i16], speech: bool) -> Option<Utterance> {
         if samples.is_empty() {
             return None;
@@ -173,7 +177,11 @@ impl UtteranceChunker {
         if self.silence_ms >= OFFLINE_CUT_SILENCE_MS {
             return self.cut(true);
         }
-        if samples_to_ms(self.buf.len()) >= OFFLINE_MAX_UTTERANCE_MS {
+        let len_ms = samples_to_ms(self.buf.len());
+        if len_ms >= OFFLINE_SOFT_UTTERANCE_MS && self.silence_ms >= OFFLINE_SOFT_CUT_SILENCE_MS {
+            return self.cut(true);
+        }
+        if len_ms >= OFFLINE_MAX_UTTERANCE_MS {
             return self.cut(false);
         }
         None
@@ -320,7 +328,7 @@ impl OfflineTask {
                         if self.dead {
                             continue;
                         }
-                        let speech = self.gate.should_send(offset, &samples);
+                        let (_, speech) = self.gate.classify(offset, &samples);
                         let was_open = self.chunker.is_open();
                         let utt = self.chunker.push(offset, &samples, speech);
                         if !was_open && self.chunker.is_open() {
@@ -485,7 +493,9 @@ mod tests {
     }
 
     /// Speech-like envelope: (speech_ms, pause_ms) pairs, 100 ms chunks, through a real `Gate`.
-    fn run(pattern: &[(u64, u64)]) -> Vec<Utterance> {
+    ///
+    /// Each utterance comes with the meeting time at which it was cut (when its request can go out).
+    fn run_timed(pattern: &[(u64, u64)]) -> Vec<(u64, Utterance)> {
         let mut gate = Gate::new();
         let mut c = UtteranceChunker::new();
         let mut out = Vec::new();
@@ -493,31 +503,37 @@ mod tests {
         for &(speech, pause) in pattern {
             for _ in 0..speech / 100 {
                 let s = tone(3_000);
-                let sp = gate.should_send(t, &s);
-                out.extend(c.push(t, &s, sp));
+                let (_, sp) = gate.classify(t, &s);
+                out.extend(c.push(t, &s, sp).map(|u| (t + 100, u)));
                 t += 100;
             }
             for _ in 0..pause / 100 {
                 let s = tone(0);
-                let sp = gate.should_send(t, &s);
-                out.extend(c.push(t, &s, sp));
+                let (_, sp) = gate.classify(t, &s);
+                out.extend(c.push(t, &s, sp).map(|u| (t + 100, u)));
                 t += 100;
             }
         }
-        out.extend(c.flush());
+        out.extend(c.flush().map(|u| (t, u)));
         out
     }
 
+    fn run(pattern: &[(u64, u64)]) -> Vec<Utterance> {
+        run_timed(pattern).into_iter().map(|(_, u)| u).collect()
+    }
+
     #[test]
-    fn cuts_after_700_ms_of_gated_out_audio() {
+    fn cuts_after_600_ms_of_silence() {
         // 2 s speech, 2 s pause, 1.5 s speech, 0.5 s pause (too short to cut), 1 s speech, end.
-        let u = run(&[(2_000, 2_000), (1_500, 500), (1_000, 0)]);
+        let u = run_timed(&[(2_000, 2_000), (1_500, 500), (1_000, 0)]);
         assert_eq!(u.len(), 2);
-        assert_eq!(u[0].start_ms, 0);
-        // 2 s speech + 800 ms hangover + 300 ms kept of the 700 ms gated-out tail.
-        assert_eq!(u[0].duration_ms(), 3_100);
-        assert_eq!(u[1].start_ms, 4_000);
-        assert_eq!(u[1].duration_ms(), 3_000);
+        assert_eq!(u[0].1.start_ms, 0);
+        // The request goes out 600 ms after the speaker stopped (it was 1.5 s with the hangover counted as speech).
+        assert_eq!(u[0].0, 2_600);
+        // 2 s speech + 300 ms kept of the 600 ms silent tail.
+        assert_eq!(u[0].1.duration_ms(), 2_300);
+        assert_eq!(u[1].1.start_ms, 4_000);
+        assert_eq!(u[1].1.duration_ms(), 3_000);
     }
 
     #[test]
@@ -530,24 +546,33 @@ mod tests {
     }
 
     #[test]
-    fn drops_utterances_under_400_ms_and_leading_silence() {
-        let u = run(&[(0, 3_000), (300, 3_000)]);
-        // 300 ms speech + 800 ms hangover = 1.1 s counted as speech by the gate, so it is kept…
+    fn a_long_monologue_is_cut_at_breath_pauses() {
+        // 40 s of talking with a 300 ms breath every 4 s: no pause reaches 600 ms.
+        let pattern: Vec<(u64, u64)> = (0..10).map(|_| (3_700, 300)).collect();
+        let u = run_timed(&pattern);
+        // Cut at the first breath after 6 s, so text arrives every 8 s here, never in 15 s blocks.
+        assert_eq!(u.len(), 5);
+        for (i, (cut_at, utt)) in u.iter().enumerate() {
+            assert_eq!(utt.start_ms, i as u64 * 8_000);
+            assert_eq!(utt.duration_ms(), 8_000);
+            assert_eq!(*cut_at, (i as u64 + 1) * 8_000);
+        }
+        // A short utterance is not cut at a breath.
+        let u = run(&[(2_000, 300), (2_000, 300), (1_000, 0)]);
         assert_eq!(u.len(), 1);
-        // …but pure gated-out audio never opens one.
+    }
+
+    #[test]
+    fn drops_bursts_under_200_ms_and_leading_silence() {
+        // A 300 ms "yes" is kept…
+        let u = run(&[(0, 3_000), (300, 3_000)]);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].start_ms, 3_000);
+        // …a single 100 ms click is not…
+        assert!(run(&[(100, 3_000)]).is_empty());
+        // …and silence never opens an utterance, not even inside the gate's hangover.
         let mut c = UtteranceChunker::new();
         assert!(c.push(0, &tone(0), false).is_none());
-        assert!(!c.is_open());
-        // A 300 ms burst with no hangover (raw chunker) is dropped.
-        let mut c = UtteranceChunker::new();
-        for i in 0..3 {
-            assert!(c.push(i * 100, &tone(3_000), true).is_none());
-        }
-        let mut cut = None;
-        for i in 3..11 {
-            cut = cut.or(c.push(i * 100, &tone(0), false));
-        }
-        assert!(cut.is_none());
         assert!(!c.is_open());
     }
 

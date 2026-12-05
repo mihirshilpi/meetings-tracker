@@ -2805,6 +2805,7 @@ dependencies = [
  "image",
  "image_hasher",
  "insta",
+ "libc",
  "parking_lot",
  "pretty_assertions",
  "rusqlite",

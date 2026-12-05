@@ -65,15 +65,22 @@ impl Gate {
     ///
     /// `offset_ms` is the meeting offset of the chunk's first sample (16 kHz).
     pub fn should_send(&mut self, offset_ms: u64, samples: &[i16]) -> bool {
+        self.classify(offset_ms, samples).0
+    }
+
+    /// `(send, speech)` for one chunk: `send` as [`Gate::should_send`], `speech` as [`Gate::is_speech`], with the
+    /// VAD stepped once. The offline chunker cuts on `speech`, so the hangover does not delay the cut.
+    pub fn classify(&mut self, offset_ms: u64, samples: &[i16]) -> (bool, bool) {
         if self.is_speech(samples) {
             let dur = samples_to_ms(samples.len());
             self.last_send_offset_ms = Some(offset_ms.saturating_add(dur));
-            return true;
+            return (true, true);
         }
-        match self.last_send_offset_ms {
+        let send = match self.last_send_offset_ms {
             Some(end) => offset_ms < end.saturating_add(self.hangover_ms),
             None => false,
-        }
+        };
+        (send, false)
     }
 
     /// Forgets the last speech chunk (stream reconnect or source restart).

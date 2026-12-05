@@ -2,6 +2,9 @@
 //!
 //! Every file in a meeting folder is written through [`atomic_write`] (temp file in the same directory, fsync,
 //! rename, fsync of the directory) except `transcript.jsonl`, which is an [`AppendLog`] with an fsync per line.
+//!
+//! Writes that repeat all through a recording (transcript lines, the journal heartbeat, `frames.json`) use
+//! [`Durability::Barrier`]; see there for what that costs and what it still guarantees.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -30,6 +33,41 @@ pub(crate) fn json_err(path: &Utf8Path, source: serde_json::Error) -> Error {
     }
 }
 
+/// How hard a write is pushed towards the disk.
+///
+/// On macOS `File::sync_all` and `File::sync_data` are `F_FULLFSYNC`: the drive empties its whole write cache,
+/// which takes tens of milliseconds and keeps the SSD controller awake. A recording used to do that for every
+/// transcript line, twice for every journal heartbeat (file and directory) and twice for every kept frame.
+/// `Barrier` is `F_BARRIERFSYNC`: the data reaches the drive and is ordered before every later write, without the
+/// cache flush. After an app crash or a kernel panic nothing is lost either way; after a sudden power cut a
+/// `Barrier` write may be missing, but the file is still the old or the new version, never a mix. Everywhere but
+/// macOS both levels are `fdatasync`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Durability {
+    /// Survives a power cut once the call returns. For files written once or rarely (`meeting.json`, the final
+    /// transcript, settings).
+    Full,
+    /// Survives a crash at once and a power cut shortly after. For the writes a recording repeats.
+    Barrier,
+}
+
+/// Syncs `file` at the given level.
+pub fn sync_file(file: &File, durability: Durability) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if durability == Durability::Barrier {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `fcntl` on a descriptor this `File` owns for the whole call; F_BARRIERFSYNC takes no argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+        // Not every volume supports it (network shares, some external disks): fall through to the full sync.
+    }
+    match durability {
+        Durability::Full => file.sync_all(),
+        Durability::Barrier => file.sync_data(),
+    }
+}
+
 /// `<path>.tmp-<pid>-<6 random>`: unique per process and call, and matched by the stale-temp purge
 /// (`journal::purge_stale_tmp_files`), which looks for [`TMP_FILE_PREFIX`] in the file name.
 fn tmp_path_for(path: &Utf8Path) -> Utf8PathBuf {
@@ -47,11 +85,17 @@ fn tmp_path_for(path: &Utf8Path) -> Utf8PathBuf {
 /// A crash at any point leaves either the old file or the new file at `path`, never a mix; at worst a stray temp
 /// file remains, which recovery deletes. The parent directory must exist.
 pub fn atomic_write(path: &Utf8Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_with(path, bytes, Durability::Full)
+}
+
+/// [`atomic_write`] at a chosen [`Durability`]. The crash guarantee (old file or new file, never a mix) holds at
+/// both levels.
+pub fn atomic_write_with(path: &Utf8Path, bytes: &[u8], durability: Durability) -> Result<()> {
     let tmp = tmp_path_for(path);
     let write_tmp = || -> io::Result<()> {
         let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()
+        sync_file(&f, durability)
     };
     if let Err(e) = write_tmp() {
         // Best effort: the temp file may not exist if `open` failed.
@@ -62,17 +106,27 @@ pub fn atomic_write(path: &Utf8Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(io_err(path, e));
     }
-    match path.parent() {
-        Some(dir) if !dir.as_str().is_empty() => fsync_dir(dir),
-        _ => fsync_dir(Utf8Path::new(".")),
-    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_str().is_empty() => dir,
+        _ => Utf8Path::new("."),
+    };
+    fsync_dir_with(dir, durability)
 }
 
 /// Pretty JSON with a trailing newline, through `atomic_write`.
 pub fn atomic_write_json<T: serde::Serialize>(path: &Utf8Path, value: &T) -> Result<()> {
+    atomic_write_json_with(path, value, Durability::Full)
+}
+
+/// [`atomic_write_json`] at a chosen [`Durability`].
+pub fn atomic_write_json_with<T: serde::Serialize>(
+    path: &Utf8Path,
+    value: &T,
+    durability: Durability,
+) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| json_err(path, e))?;
     bytes.push(b'\n');
-    atomic_write(path, &bytes)
+    atomic_write_with(path, &bytes, durability)
 }
 
 /// Reads and parses a JSON file. `Ok(None)` when the file does not exist.
@@ -106,8 +160,12 @@ pub trait LogFile: Send {
     fn log_len(&self) -> io::Result<u64>;
     /// Writes the whole buffer at the end of the file (the file is opened for appending).
     fn log_write(&mut self, buf: &[u8]) -> io::Result<()>;
-    /// `fdatasync`.
+    /// Full sync ([`Durability::Full`]).
     fn log_sync(&mut self) -> io::Result<()>;
+    /// Cheap sync ([`Durability::Barrier`]); the full one unless the file knows better.
+    fn log_sync_barrier(&mut self) -> io::Result<()> {
+        self.log_sync()
+    }
     /// Truncates (or extends) the file to `len` bytes.
     fn log_set_len(&mut self, len: u64) -> io::Result<()>;
 }
@@ -122,12 +180,19 @@ impl LogFile for File {
     fn log_sync(&mut self) -> io::Result<()> {
         File::sync_data(self)
     }
+    fn log_sync_barrier(&mut self) -> io::Result<()> {
+        sync_file(self, Durability::Barrier)
+    }
     fn log_set_len(&mut self, len: u64) -> io::Result<()> {
         File::set_len(self, len)
     }
 }
 
-/// Append-only writer with fsync per record. Opens O_APPEND; `append_line` writes `line + "\n"` and fsyncs the file.
+/// Append-only writer with a sync per record. Opens O_APPEND; `append_line` writes `line + "\n"` and syncs the file.
+///
+/// The per-record sync is [`Durability::Barrier`]; a [`Durability::Full`] one replaces it once every
+/// [`APPEND_FULL_SYNC_EVERY`], and [`AppendLog::sync_full`] (also run on drop) does one on demand. So a crash
+/// loses nothing, and a power cut loses at most the records of the last `APPEND_FULL_SYNC_EVERY`.
 ///
 /// A record that fails part-way (disk full mid-write, a failed fsync) is cut off again before the error is
 /// returned, so the file still ends on a record boundary and the next append does not run into torn bytes. If even
@@ -137,7 +202,14 @@ pub struct AppendLog {
     path: Utf8PathBuf,
     /// Length of the file's last good record boundary, set while a failed append's bytes may still be on disk.
     repair_to: Option<u64>,
+    /// When the last full sync ran.
+    last_full_sync: Instant,
+    /// Records were appended since the last full sync.
+    dirty: bool,
 }
+
+/// Longest stretch of appended records that only had barrier syncs.
+pub const APPEND_FULL_SYNC_EVERY: Duration = Duration::from_secs(30);
 
 impl AppendLog {
     /// Creates if missing.
@@ -163,7 +235,20 @@ impl AppendLog {
             file,
             path: path.to_owned(),
             repair_to: None,
+            last_full_sync: Instant::now(),
+            dirty: false,
         }
+    }
+
+    /// Pushes everything appended so far through a full sync. No-op when nothing is pending.
+    pub fn sync_full(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        self.file.log_sync().map_err(|e| io_err(&self.path, e))?;
+        self.dirty = false;
+        self.last_full_sync = Instant::now();
+        Ok(())
     }
 
     /// Cuts the file back to `len` and makes that durable.
@@ -193,10 +278,14 @@ impl AppendLog {
         buf.extend_from_slice(line.as_bytes());
         buf.push(b'\n');
         // One write call per record so a crash tears at most this record.
-        let written = self
-            .file
-            .log_write(&buf)
-            .and_then(|()| self.file.log_sync());
+        let full = self.last_full_sync.elapsed() >= APPEND_FULL_SYNC_EVERY;
+        let written = self.file.log_write(&buf).and_then(|()| {
+            if full {
+                self.file.log_sync()
+            } else {
+                self.file.log_sync_barrier()
+            }
+        });
         if let Err(e) = written {
             match self.truncate_to(before) {
                 Ok(()) => {
@@ -209,6 +298,12 @@ impl AppendLog {
             }
             return Err(io_err(&self.path, e));
         }
+        if full {
+            self.dirty = false;
+            self.last_full_sync = Instant::now();
+        } else {
+            self.dirty = true;
+        }
         Ok(())
     }
 
@@ -220,6 +315,14 @@ impl AppendLog {
     /// The file this log appends to.
     pub fn path(&self) -> &Utf8Path {
         &self.path
+    }
+}
+
+impl Drop for AppendLog {
+    fn drop(&mut self) {
+        if let Err(e) = self.sync_full() {
+            tracing::warn!(path = %self.path, error = %e, "append log: final sync failed");
+        }
     }
 }
 
@@ -271,15 +374,23 @@ pub(crate) fn parse_jsonl_tolerant<T: serde::de::DeserializeOwned>(
 /// fsyncs a directory so renames and creations inside it are durable. A no-op where directories cannot be opened
 /// for syncing (non-unix).
 pub fn fsync_dir(dir: &Utf8Path) -> Result<()> {
+    fsync_dir_with(dir, Durability::Full)
+}
+
+/// [`fsync_dir`] at a chosen [`Durability`].
+pub fn fsync_dir_with(dir: &Utf8Path, durability: Durability) -> Result<()> {
     #[cfg(unix)]
     {
         File::open(dir)
-            .and_then(|d| d.sync_all())
+            .and_then(|d| match durability {
+                Durability::Full => d.sync_all(),
+                Durability::Barrier => sync_file(&d, durability),
+            })
             .map_err(|e| io_err(dir, e))
     }
     #[cfg(not(unix))]
     {
-        let _ = dir;
+        let _ = (dir, durability);
         Ok(())
     }
 }
@@ -469,6 +580,76 @@ mod tests {
         let d = tempfile::tempdir().expect("tempdir");
         let p = Utf8PathBuf::from_path_buf(d.path().to_path_buf()).expect("utf8");
         (d, p)
+    }
+
+    /// Counts the two kinds of sync.
+    struct CountingLog {
+        inner: File,
+        full: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        barrier: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl LogFile for CountingLog {
+        fn log_len(&self) -> io::Result<u64> {
+            self.inner.log_len()
+        }
+        fn log_write(&mut self, buf: &[u8]) -> io::Result<()> {
+            Write::write_all(&mut self.inner, buf)
+        }
+        fn log_sync(&mut self) -> io::Result<()> {
+            self.full.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn log_sync_barrier(&mut self) -> io::Result<()> {
+            self.barrier
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn log_set_len(&mut self, len: u64) -> io::Result<()> {
+            self.inner.set_len(len)
+        }
+    }
+
+    #[test]
+    fn append_log_uses_barrier_syncs_and_a_full_one_on_demand_and_on_drop() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let d = tempfile::tempdir().expect("tempdir");
+        let p = Utf8PathBuf::from_path_buf(d.path().join("t.jsonl")).expect("utf8");
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&p)
+            .expect("open");
+        let full = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let barrier = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mut log = AppendLog::with_file(
+            &p,
+            Box::new(CountingLog {
+                inner: file,
+                full: full.clone(),
+                barrier: barrier.clone(),
+            }),
+        );
+        log.sync_full().expect("nothing pending");
+        assert_eq!(full.load(SeqCst), 0);
+        for i in 0..20 {
+            log.append_line(&format!("{{\"n\":{i}}}")).expect("append");
+        }
+        assert_eq!((barrier.load(SeqCst), full.load(SeqCst)), (20, 0));
+        log.sync_full().expect("sync");
+        log.sync_full().expect("second is a no-op");
+        assert_eq!(full.load(SeqCst), 1);
+        // Once the interval has passed, the record's own sync is the full one.
+        log.last_full_sync = Instant::now() - APPEND_FULL_SYNC_EVERY;
+        log.append_line("{}").expect("append");
+        assert_eq!((barrier.load(SeqCst), full.load(SeqCst)), (20, 2));
+        log.append_line("{}").expect("append");
+        drop(log);
+        assert_eq!((barrier.load(SeqCst), full.load(SeqCst)), (21, 3));
+        assert_eq!(
+            std::fs::read_to_string(&p).expect("read").lines().count(),
+            22
+        );
     }
 
     #[test]

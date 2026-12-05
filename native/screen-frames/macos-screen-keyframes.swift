@@ -22,6 +22,12 @@ struct Config {
     // regions (faces moving in video tiles) stay under it.
     var changeThreshold = 0.10
     var maxLongEdge = 1920
+    // Long edge of the small capture that is compared every tick. Only a tick
+    // that keeps a frame pays for a second capture at `maxLongEdge`.
+    var probeLongEdge = 320
+    // How long one window list is reused. Listing every window on screen is
+    // the most expensive call in a tick and the list rarely changes.
+    var contentRefreshMs = 3000
     var jpegQuality = 0.8
     var bundleIds = ["com.microsoft.teams2", "com.microsoft.teams"]
     var excludeBundleIds: [String] = []
@@ -34,6 +40,22 @@ enum PresentingMode: String {
 enum CaptureSource: String {
     case teamsWindow = "teams_window"
     case display
+}
+
+// What one tick captures: the filter, its size in points and where it came from.
+@available(macOS 14.0, *)
+struct CaptureTarget {
+    let filter: SCContentFilter
+    let width: Int
+    let height: Int
+    let source: CaptureSource
+}
+
+struct KeepDecision {
+    let reason: String
+    let score: Double
+    // A `snapshot` command was pending when this was decided; saving the frame answers it.
+    var answersSnapshot = false
 }
 
 let thumbWidth = 64
@@ -55,6 +77,12 @@ final class KeyframeRecorder: @unchecked Sendable {
     private var candidateThumb: [UInt8]?
     private var candidateSince: Double = 0
     private var forceNext = false
+    // The window list. Only the capture Task touches these two, and `busy`
+    // lets one Task run at a time.
+    private var cachedContent: SCShareableContent?
+    private var cachedContentAt: Double = 0
+    // Set on `queue` when the cached list must not be used again.
+    private var contentStale = false
     // Last error code sent to the host; a failure repeats every tick, so it is
     // reported once and again only after a capture succeeds or the code changes.
     private var lastErrorCode: String?
@@ -83,6 +111,7 @@ final class KeyframeRecorder: @unchecked Sendable {
         queue.async {
             if parts.first == "presenting", parts.count > 1, let mode = PresentingMode(rawValue: String(parts[1])) {
                 self.presentingMode = mode
+                self.contentStale = true
                 emit(event: ["type": "presenting_mode", "mode": mode.rawValue])
             } else if parts.first == "snapshot" {
                 self.forceNext = true
@@ -100,14 +129,25 @@ final class KeyframeRecorder: @unchecked Sendable {
         Task {
             defer { queue.async { self.busy = false } }
             do {
-                guard let (image, source) = try await captureCurrentTarget() else { return }
-                queue.sync {
+                guard let target = try await currentTarget() else { return }
+                let probe = try await capture(target: target, longEdge: config.probeLongEdge)
+                guard let thumb = thumbnail(probe) else { return }
+                let decision = queue.sync { () -> KeepDecision? in
                     self.lastErrorCode = nil
-                    self.consider(image: image, source: source)
+                    return self.consider(thumb: thumb, source: target.source)
+                }
+                guard let decision else { return }
+                let image = try await capture(target: target, longEdge: config.maxLongEdge)
+                queue.sync {
+                    // A failed full-size capture throws before this, so a pending `snapshot` is tried again next tick.
+                    if decision.answersSnapshot { self.forceNext = false }
+                    self.save(image: image, thumb: thumb, source: target.source, reason: decision.reason, score: decision.score)
                 }
             } catch {
                 let code = isPermissionError(error) ? "permission_denied" : "capture_failed"
                 queue.sync {
+                    // The cached window may be gone (meeting window closed): look again next tick.
+                    self.contentStale = true
                     guard self.lastErrorCode != code else { return }
                     self.lastErrorCode = code
                     emit(event: ["type": "error", "code": code, "message": error.localizedDescription])
@@ -118,8 +158,24 @@ final class KeyframeRecorder: @unchecked Sendable {
 
     // MARK: - Choosing what to capture
 
-    private func captureCurrentTarget() async throws -> (CGImage, CaptureSource)? {
+    private func shareableContent() async throws -> SCShareableContent {
+        let now = Date().timeIntervalSince1970 * 1000
+        let stale = queue.sync { () -> Bool in
+            let value = self.contentStale
+            self.contentStale = false
+            return value
+        }
+        if !stale, let cached = cachedContent, now - cachedContentAt < Double(config.contentRefreshMs) {
+            return cached
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        cachedContent = content
+        cachedContentAt = now
+        return content
+    }
+
+    private func currentTarget() async throws -> CaptureTarget? {
+        let content = try await shareableContent()
         let teamsWindows = content.windows.filter { window in
             guard let bundleId = window.owningApplication?.bundleIdentifier else { return false }
             // "Sharing Indicator" is the big frame Teams draws around what you share, not the meeting.
@@ -130,8 +186,7 @@ final class KeyframeRecorder: @unchecked Sendable {
 
         if let display = presentingDisplay(content: content) {
             let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
-            let image = try await capture(filter: filter, width: display.width, height: display.height)
-            return (image, .display)
+            return CaptureTarget(filter: filter, width: display.width, height: display.height, source: .display)
         }
 
         // The meeting window is the largest Teams window; the main chat
@@ -142,8 +197,7 @@ final class KeyframeRecorder: @unchecked Sendable {
             return nil
         }
         let filter = SCContentFilter(desktopIndependentWindow: meeting)
-        let image = try await capture(filter: filter, width: Int(meeting.frame.width), height: Int(meeting.frame.height))
-        return (image, .teamsWindow)
+        return CaptureTarget(filter: filter, width: Int(meeting.frame.width), height: Int(meeting.frame.height), source: .teamsWindow)
     }
 
     // While presenting, Teams shows a small always-on-top sharing toolbar on
@@ -173,15 +227,16 @@ final class KeyframeRecorder: @unchecked Sendable {
         return content.displays.first { $0.frame.contains(point) }
     }
 
-    private func capture(filter: SCContentFilter, width: Int, height: Int) async throws -> CGImage {
-        let scale = min(1.0, Double(config.maxLongEdge) / Double(max(width, height, 1)))
+    private func capture(target: CaptureTarget, longEdge: Int) async throws -> CGImage {
+        let filter = target.filter
+        let scale = min(1.0, Double(longEdge) / Double(max(target.width, target.height, 1)))
         let configuration = SCStreamConfiguration()
-        configuration.width = max(1, Int(Double(width) * scale * Double(filter.pointPixelScale)))
-        configuration.height = max(1, Int(Double(height) * scale * Double(filter.pointPixelScale)))
-        if max(configuration.width, configuration.height) > config.maxLongEdge {
-            let shrink = Double(config.maxLongEdge) / Double(max(configuration.width, configuration.height))
-            configuration.width = Int(Double(configuration.width) * shrink)
-            configuration.height = Int(Double(configuration.height) * shrink)
+        configuration.width = max(1, Int(Double(target.width) * scale * Double(filter.pointPixelScale)))
+        configuration.height = max(1, Int(Double(target.height) * scale * Double(filter.pointPixelScale)))
+        if max(configuration.width, configuration.height) > longEdge {
+            let shrink = Double(longEdge) / Double(max(configuration.width, configuration.height))
+            configuration.width = max(1, Int(Double(configuration.width) * shrink))
+            configuration.height = max(1, Int(Double(configuration.height) * shrink))
         }
         configuration.showsCursor = false
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
@@ -189,15 +244,14 @@ final class KeyframeRecorder: @unchecked Sendable {
 
     // MARK: - Change detection
 
-    private func consider(image: CGImage, source: CaptureSource) {
-        guard let thumb = thumbnail(image) else { return }
+    // Decides from the small capture whether this tick keeps a frame. The
+    // caller then captures at full size and calls `save`.
+    private func consider(thumb: [UInt8], source: CaptureSource) -> KeepDecision? {
         let now = nowOffsetMs()
 
         if lastSavedThumb == nil || source != lastSource || forceNext {
             let reason = lastSavedThumb == nil ? "first" : (forceNext ? "manual" : "source_switch")
-            save(image: image, thumb: thumb, source: source, reason: reason, score: 1)
-            forceNext = false
-            return
+            return KeepDecision(reason: reason, score: 1, answersSnapshot: forceNext)
         }
 
         let changeScore = changedFraction(lastSavedThumb!, thumb)
@@ -206,19 +260,20 @@ final class KeyframeRecorder: @unchecked Sendable {
             // before keeping it, so one change saves one frame.
             if let candidate = candidateThumb, changedFraction(candidate, thumb) < config.changeThreshold / 2 {
                 if now - candidateSince >= Double(config.settleMs) {
-                    save(image: image, thumb: thumb, source: source, reason: "change", score: changeScore)
+                    return KeepDecision(reason: "change", score: changeScore)
                 }
             } else {
                 candidateThumb = thumb
                 candidateSince = now
             }
-            return
+            return nil
         }
 
         candidateThumb = nil
         if now - lastSavedAt >= Double(config.heartbeatMs) {
-            save(image: image, thumb: thumb, source: source, reason: "heartbeat", score: changeScore)
+            return KeepDecision(reason: "heartbeat", score: changeScore)
         }
+        return nil
     }
 
     private func save(image: CGImage, thumb: [UInt8], source: CaptureSource, reason: String, score: Double) {

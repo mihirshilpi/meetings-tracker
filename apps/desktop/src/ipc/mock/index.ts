@@ -269,39 +269,114 @@ export function createMockBackend(): Backend {
     }
   };
 
+  /** A small stand-in for the real query language (docs/SEARCH.md): filters, "phrases", -exclusions. */
   const search = (query: string, scope: SidebarScope | "all"): CommandResult<"search"> => {
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-    if (terms.length === 0) return { groups: [], meetings: 0, hits: 0 };
+    const chips: { key: string; value: string; raw: string }[] = [];
+    const notes: string[] = [];
+    const terms: string[] = [];
+    const excluded: string[] = [];
+    const speakers: string[] = [];
+    const apps: string[] = [];
+    const kinds: SearchHit["kind"][] = [];
+    let after = -Infinity;
+    let before = Infinity;
+    const day = (v: string): [number, number] | null => {
+      const d = startOfDay(now);
+      if (v === "today") return [d.getTime(), d.getTime() + 86_400_000];
+      if (v === "yesterday") return [d.getTime() - 86_400_000, d.getTime()];
+      const rel = /^(\d+)([dwm])$/.exec(v);
+      if (rel) return [d.getTime() - Number(rel[1]) * { d: 1, w: 7, m: 30 }[rel[2] as "d" | "w" | "m"] * 86_400_000, d.getTime() + 86_400_000];
+      const t = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T00:00:00`).getTime() : NaN;
+      return Number.isNaN(t) ? null : [t, t + 86_400_000];
+    };
+    for (const m of query.matchAll(/(-?)(?:([a-z]+):)?(?:"([^"]*)"?|(\S+))/gi)) {
+      const [raw, neg, key, quoted, bare] = m;
+      const value = (quoted ?? bare ?? "").trim();
+      if (!value) continue;
+      const k = key?.toLowerCase();
+      if (k === "speaker" || k === "by") {
+        speakers.push(value.toLowerCase());
+        chips.push({ key: "speaker", value, raw });
+      } else if (k === "app") {
+        apps.push(value.toLowerCase());
+        chips.push({ key: "app", value, raw });
+      } else if (k === "group") {
+        chips.push({ key: "group", value, raw });
+        notes.push("This library has no meeting groups yet, so the group filter matches nothing.");
+        after = Infinity;
+      } else if (k === "in") {
+        const kind = /^(slide|screen|frame|snap)/i.test(value) ? "frame" : /^title/i.test(value) ? "title" : "segment";
+        kinds.push(kind);
+        chips.push({ key: "in", value, raw });
+      } else if (k === "after" || k === "since" || k === "before" || k === "on" || k === "date") {
+        const span = day(value.toLowerCase());
+        if (!span) notes.push(`Could not read “${value}” as a date; try 2026-11-03, today or 7d.`);
+        else if (k === "before") before = Math.min(before, span[0]);
+        else if (k === "on" || k === "date") [after, before] = [Math.max(after, span[0]), Math.min(before, span[1])];
+        else after = Math.max(after, span[0]);
+        if (span) chips.push({ key: k === "since" ? "after" : k === "date" ? "on" : k, value, raw });
+      } else {
+        const words = (key ? `${key}:${value}` : value).toLowerCase();
+        if (neg) excluded.push(words);
+        else terms.push(words);
+      }
+    }
+    const info = { terms, chips, semantic: false, notes };
+    const filtered = chips.length > 0;
+    if (terms.length === 0 && !filtered) return { groups: [], meetings: 0, hits: 0, info };
+    const wants = (kind: SearchHit["kind"]): boolean => kinds.length === 0 || kinds.includes(kind);
+    const ok = (text: string): boolean => {
+      const lower = text.toLowerCase();
+      return terms.every((t) => lower.includes(t)) && !excluded.some((t) => lower.includes(t));
+    };
     const groups: SearchGroup[] = [];
     let hitTotal = 0;
     for (const m of meetings) {
       const summary = summaryOf(m.detail);
-      if (!inScope(summary, scope, now)) continue;
+      const started = new Date(summary.started_at).getTime();
+      if (!inScope(summary, scope, now) || started < after || started >= before) continue;
+      if (apps.length && !apps.some((a) => summary.app.startsWith(a))) continue;
+      const nameOf = (key: string): string => {
+        const sp = m.detail.speakers.find((s) => s.key === key);
+        return sp?.name ?? `Speaker ${(sp?.colour_index ?? 0) + 1}`;
+      };
+      const bySpeaker = (key: string): boolean => speakers.length === 0 || speakers.some((s) => nameOf(key).toLowerCase().includes(s));
+      if (speakers.length && !m.segments.some((seg) => bySpeaker(seg.speaker_key))) continue;
       const hits: SearchHit[] = [];
-      const titleText = (summary.title ?? "").toLowerCase();
-      if (summary.title && terms.every((t) => titleText.includes(t))) {
-        hits.push({ meeting_id: summary.id, offset_ms: 0, speaker: "", snippet_html: snippet(summary.title, terms), kind: "title" });
+      if (terms.length === 0) {
+        groups.push({ meeting: summary, hits, total: 0 });
+        continue;
       }
-      for (const seg of m.segments) {
-        const lower = seg.text.toLowerCase();
-        if (terms.every((t) => lower.includes(t))) {
-          const sp = m.detail.speakers.find((s) => s.key === seg.speaker_key);
-          hits.push({ meeting_id: summary.id, offset_ms: seg.offset_ms, speaker: sp?.name ?? `Speaker ${(sp?.colour_index ?? 0) + 1}`, snippet_html: snippet(seg.text, terms), kind: "segment" });
+      if (wants("title") && summary.title && ok(summary.title)) {
+        hits.push({ meeting_id: summary.id, offset_ms: 0, speaker: "", snippet_html: snippet(summary.title, terms), kind: "title", matched: "keyword" });
+      }
+      for (const seg of wants("segment") ? m.segments : []) {
+        if (ok(seg.text) && bySpeaker(seg.speaker_key)) {
+          hits.push({ meeting_id: summary.id, offset_ms: seg.offset_ms, speaker: nameOf(seg.speaker_key), snippet_html: snippet(seg.text, terms), kind: "segment", matched: "keyword" });
         }
       }
-      for (const f of m.frames) {
+      const seenTitles = new Set<string>();
+      for (const f of wants("frame") ? m.frames : []) {
         const title = f.window_title ?? "";
-        if (title && terms.every((t) => title.toLowerCase().includes(t))) {
-          hits.push({ meeting_id: summary.id, offset_ms: f.offset_ms, speaker: "", snippet_html: snippet(title, terms), kind: "frame" });
+        if (title && ok(title) && !seenTitles.has(title)) {
+          seenTitles.add(title);
+          hits.push({ meeting_id: summary.id, offset_ms: f.offset_ms, speaker: "", snippet_html: snippet(title, terms), kind: "frame", matched: "keyword", frame_file: f.path.split("/").pop() ?? null });
         }
       }
       if (hits.length) {
         hits.sort((a, b) => a.offset_ms - b.offset_ms);
-        groups.push({ meeting: summary, hits, total: hits.length });
+        groups.push({ meeting: summary, hits: hits.slice(0, 8), total: hits.length });
         hitTotal += hits.length;
       }
     }
-    return { groups, meetings: groups.length, hits: hitTotal };
+    return { groups, meetings: groups.length, hits: hitTotal, info };
+  };
+
+  const searchFacets = (): CommandResult<"search_facets"> => {
+    const counts = new Map<string, number>();
+    for (const m of meetings) for (const sp of m.detail.speakers) if (sp.name && sp.key !== "me") counts.set(sp.name, (counts.get(sp.name) ?? 0) + 1);
+    const speakers = [...counts].map(([value, n]) => ({ value, meetings: n })).sort((a, b) => b.meetings - a.meetings || a.value.localeCompare(b.value));
+    return { speakers, apps: [{ value: "teams", meetings: meetings.length }], groups: [], semantic_ready: false, semantic_pending: 0 };
   };
 
   async function invoke<K extends CommandName>(command: K, args: CommandArgs<K>): Promise<CommandResult<K>> {
@@ -341,6 +416,8 @@ export function createMockBackend(): Backend {
         const { query, scope } = args as CommandArgs<"search">;
         return search(query, scope);
       }
+      case "search_facets":
+        return searchFacets();
       case "get_recording_state":
         return recordingState();
       case "get_recent_segments": {

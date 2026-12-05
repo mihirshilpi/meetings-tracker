@@ -203,7 +203,7 @@ export function MeetingDetail() {
   const flatHits = useMemo(() => (search.result ? search.result.groups.flatMap((g) => g.hits) : []), [search.result]);
   const activeHit = flatHits[search.activeHit] ?? null;
   const findIndex = activeHit ? hits.indexOf(activeHit) : -1;
-  const terms = useMemo(() => (search.result && search.query.trim() ? searchTerms(search.query) : noTerms), [search.result, search.query]);
+  const terms = useMemo(() => (search.result && search.query.trim() ? (search.result.info?.terms.filter((t) => t.length >= 2) ?? searchTerms(search.query)) : noTerms), [search.result, search.query]);
   const stepHit = useCallback(
     (dir: -1 | 1) => {
       if (hits.length === 0) return;

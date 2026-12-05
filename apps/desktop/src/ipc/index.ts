@@ -28,6 +28,7 @@ import type {
   PermissionKind,
   Permissions,
   RecordingStateSnapshot,
+  SearchFacets,
   SearchResult,
   Segment,
   Settings,
@@ -89,6 +90,7 @@ export const getTranscript = (id: string, range?: { from_ms?: number; to_ms?: nu
 export const getFrames = (id: string): Promise<Frame[]> => invoke("get_frames", { id });
 export const search = (query: string, scope: SidebarScope | "all", limit = 50): Promise<SearchResult> =>
   invoke("search", { query, scope, limit });
+export const searchFacets = (): Promise<SearchFacets> => invoke("search_facets", undefined);
 export const getRecordingState = (): Promise<RecordingStateSnapshot> => invoke("get_recording_state", undefined);
 export const getRecentSegments = (id: string, limit = 2): Promise<Segment[]> =>
   invoke("get_recent_segments", { id, limit });

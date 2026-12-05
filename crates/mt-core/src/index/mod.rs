@@ -3,8 +3,11 @@
 //! The index is never the source of truth: every row can be recomputed from a meeting folder, and
 //! [`Index::rebuild`] does exactly that.
 
+pub mod advanced;
 pub mod queries;
+pub mod query_lang;
 pub mod schema;
+pub mod semantic;
 
 use std::time::Duration;
 
@@ -91,6 +94,7 @@ impl Index {
             read_only: false,
         };
         index.migrate()?;
+        index.ensure_semantic_schema()?;
         Ok(index)
     }
 

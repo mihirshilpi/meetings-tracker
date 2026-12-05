@@ -27,12 +27,12 @@ pub const SNIPPET_TOKENS: i64 = 12;
 
 /// Private-use sentinels that mark highlights inside `snippet()` output before HTML escaping; replaced by
 /// `<b>`/`</b>` afterwards so the text itself can never inject markup.
-const HL_OPEN: &str = "\u{E000}";
-const HL_CLOSE: &str = "\u{E001}";
-const ELLIPSIS: &str = "…";
+pub(super) const HL_OPEN: &str = "\u{E000}";
+pub(super) const HL_CLOSE: &str = "\u{E001}";
+pub(super) const ELLIPSIS: &str = "…";
 
 /// Columns of a `MeetingSummary`, in [`summary_from_row`] order.
-const SUMMARY_COLS: &str = "id, title, app, started_at, ended_at, duration_ms, participants, frame_count, \
+pub(super) const SUMMARY_COLS: &str = "id, title, app, started_at, ended_at, duration_ms, participants, frame_count, \
                             recovered, unreadable, processing, started_at_unix";
 
 /// What [`Index::rebuild`] did.
@@ -74,20 +74,20 @@ fn conversion_err(col: usize, msg: String) -> rusqlite::Error {
     )
 }
 
-fn u64_col(row: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
+pub(super) fn u64_col(row: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
     Ok(u64::try_from(row.get::<_, i64>(i)?).unwrap_or(0))
 }
 
-fn u32_col(row: &Row<'_>, i: usize) -> rusqlite::Result<u32> {
+pub(super) fn u32_col(row: &Row<'_>, i: usize) -> rusqlite::Result<u32> {
     Ok(u32::try_from(row.get::<_, i64>(i)?).unwrap_or(0))
 }
 
-fn to_i64(v: u64) -> i64 {
+pub(super) fn to_i64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
 /// Builds a `MeetingSummary` from a row selected with [`SUMMARY_COLS`]; also returns `started_at_unix`.
-fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<(ipc::MeetingSummary, i64)> {
+pub(super) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<(ipc::MeetingSummary, i64)> {
     let id_s: String = row.get(0)?;
     let id = MeetingId::parse(&id_s).map_err(|e| conversion_err(0, e.to_string()))?;
     let app_s: String = row.get(2)?;
@@ -635,6 +635,7 @@ impl Index {
             groups: vec![],
             meetings: 0,
             hits: 0,
+            info: None,
         };
         let expr = fts_match_expression(query);
         if expr.is_empty() {
@@ -709,6 +710,8 @@ impl Index {
                         speaker: String::new(),
                         snippet_html: title_snippet(&summary, &tokens),
                         kind: SearchHitKind::Title,
+                        matched: Default::default(),
+                        frame_file: None,
                     });
                 }
                 let budget = remaining.saturating_sub(hits.len());
@@ -733,6 +736,7 @@ impl Index {
             meetings: u32::try_from(groups.len()).unwrap_or(u32::MAX),
             groups,
             hits: total_hits,
+            info: None,
         })
     }
 
@@ -777,6 +781,8 @@ impl Index {
                         speaker: r.get(1)?,
                         snippet_html: sentinel_to_html(&r.get::<_, String>(2)?),
                         kind: SearchHitKind::Segment,
+                        matched: Default::default(),
+                        frame_file: None,
                     },
                 ))
             },
@@ -819,6 +825,8 @@ impl Index {
                         speaker: String::new(),
                         snippet_html: sentinel_to_html(&r.get::<_, String>(2)?),
                         kind: SearchHitKind::Frame,
+                        matched: Default::default(),
+                        frame_file: None,
                     },
                 ))
             },
@@ -968,7 +976,7 @@ pub fn html_escape(s: &str) -> String {
 }
 
 /// Escapes `snippet()` output and turns the sentinels into `<b>`/`</b>`, keeping the tags balanced.
-fn sentinel_to_html(s: &str) -> String {
+pub(super) fn sentinel_to_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     let mut open = false;
     let mut chunk = String::new();
@@ -999,7 +1007,7 @@ fn sentinel_to_html(s: &str) -> String {
 }
 
 /// Highlights words of `text` that start with any query token (case-insensitive); HTML-escaped otherwise.
-fn highlight(text: &str, tokens: &[String]) -> String {
+pub(super) fn highlight(text: &str, tokens: &[String]) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {

@@ -570,7 +570,8 @@ async fn lines_mode_handles_one_mib_line() {
     sup.stop().await.expect("stop");
 }
 
-// Arrow 9b: Bytes mode delivers the exact byte stream in chunk-sized reads.
+// Arrow 9b: Bytes mode delivers the exact byte stream. A pipe read may end anywhere inside a chunk the helper
+// wrote, so the sizes of the reads are not part of the contract; consumers frame the stream themselves.
 #[tokio::test]
 async fn bytes_mode_delivers_exact_chunks() {
     let mut p = TestProtocol::new(&[
@@ -586,15 +587,13 @@ async fn bytes_mode_delivers_exact_chunks() {
     };
     let (sup, mut rx) = Supervisor::spawn_at(fake_path(), p);
     let mut data = Vec::new();
-    let mut sizes = Vec::new();
     while data.len() < 32_000 {
         if let SupervisorEvent::Stdout(b) = next(&mut rx, Duration::from_secs(5)).await {
-            sizes.push(b.len());
+            assert!(!b.is_empty(), "no empty reads");
             data.extend_from_slice(&b);
         }
     }
     assert_eq!(data.len(), 32_000);
-    assert!(sizes.iter().all(|s| s % 3200 == 0), "{sizes:?}");
     for (i, b) in data.iter().enumerate() {
         assert_eq!(*b as usize, i % 251, "byte {i}");
     }

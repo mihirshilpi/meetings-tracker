@@ -139,6 +139,8 @@ impl MeetingStore {
             health: loaded.meeting.health.report(),
             audio: crate::kept_audio::detail_block(&loaded.dir, loaded.meeting.audio.as_ref()),
             has_backup: crate::kept_audio::has_backup(&loaded.dir),
+            calendar: loaded.meeting.calendar.clone(),
+            series_meetings: 0,
         }
     }
 

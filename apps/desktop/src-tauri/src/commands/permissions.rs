@@ -66,3 +66,45 @@ pub async fn relaunch(app: AppHandle, state: State<'_, AppState>) -> CmdResult<(
     state.sherpa.stop().await;
     app.restart();
 }
+
+/// Calendar access as macOS has it now. Never prompts.
+#[tauri::command]
+pub async fn calendar_status(
+    state: State<'_, AppState>,
+) -> CmdResult<crate::calendar::CalendarStatus> {
+    Ok(calendar_lookup(&state, false).await)
+}
+
+/// Asks macOS for calendar access (the system prompt appears once; afterwards this only reports the status).
+#[tauri::command]
+pub async fn request_calendar_access(
+    state: State<'_, AppState>,
+) -> CmdResult<crate::calendar::CalendarStatus> {
+    let status = calendar_lookup(&state, true).await;
+    tracing::info!(authorized = status.authorized, status = %status.status, "calendar access requested");
+    Ok(status)
+}
+
+/// Opens System Settings at Privacy & Security, Calendars.
+#[tauri::command]
+pub async fn open_calendar_privacy_pane(app: AppHandle) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars",
+            None::<&str>,
+        )
+        .map_err(|e| crate::Error::Internal(format!("open privacy pane: {e}")))?;
+    Ok(())
+}
+
+async fn calendar_lookup(state: &AppState, request: bool) -> crate::calendar::CalendarStatus {
+    let Some(source) = state.recording.calendar_source() else {
+        return crate::calendar::CalendarStatus {
+            authorized: false,
+            status: "unavailable".into(),
+        };
+    };
+    let now = chrono::Utc::now();
+    crate::calendar::CalendarStatus::from(&source.events(now, now, request).await)
+}

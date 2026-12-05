@@ -360,13 +360,18 @@ impl SpeakerTable {
                 }
             }
         }
-        let mut silent: Vec<&String> = roster.iter().filter(|n| !n.trim().is_empty()).collect();
-        silent.sort_by_key(|n| (n.to_lowercase(), (*n).clone()));
+        // Cleaned here as well as on the way in, so meetings stored before the clean-up are repaired when their
+        // participants are derived again.
+        let mut silent: Vec<String> = roster
+            .iter()
+            .filter_map(|n| clean_participant_name(n))
+            .collect();
+        silent.sort_by_key(|n| (n.to_lowercase(), n.clone()));
         for n in silent {
-            let norm = normalise_name(n);
+            let norm = normalise_name(&n);
             if !seen.contains(&norm) {
                 seen.push(norm);
-                out.push(n.trim().to_owned());
+                out.push(n);
             }
         }
         out.truncate(MAX_PARTICIPANTS - 1);
@@ -473,6 +478,78 @@ pub fn normalise_name(name: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// Presence, invitation-response and role words Teams appends to a name in its People pane
+/// ("Jason Huang, Available, No response"). Seen in stored meetings between 2026-11-17 and 2026-12-03.
+const ROSTER_STATUS_WORDS: [&str; 21] = [
+    "available",
+    "away",
+    "busy",
+    "offline",
+    "do not disturb",
+    "be right back",
+    "in a call",
+    "in a meeting",
+    "presenting",
+    "focusing",
+    "out of office",
+    "status unknown",
+    "accepted",
+    "declined",
+    "tentative",
+    "no response",
+    "organizer",
+    "co-organizer",
+    "presenter",
+    "attendee",
+    "unverified",
+];
+/// Status phrases that carry a variable tail ("Hand raised position 1", "Has control of production tools").
+const ROSTER_STATUS_PREFIXES: [&str; 2] = ["hand raised", "has control"];
+/// Trailing markers Teams adds to people outside the organisation ("Lau, Renee External unfamiliar").
+const ROSTER_NAME_MARKERS: [&str; 3] = [" external unfamiliar", " external", " unfamiliar"];
+/// Labels of the call window that are not people.
+const ROSTER_NOT_PEOPLE: [&str; 1] = ["shared content view"];
+
+/// The person's name inside one roster label of the Teams call window, or None when the label is not a person.
+///
+/// Drops section headers ("Others invited, 4 total", "Waiting in lobby, 1 total"), window parts ("Shared content
+/// view") and the status Teams appends to a name ("Jason Huang, Available, No response" is "Jason Huang";
+/// "Lau, Renee External unfamiliar" is "Lau, Renee"). Anything it does not recognise is kept as it is.
+pub fn clean_participant_name(raw: &str) -> Option<String> {
+    let mut name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = name.to_lowercase();
+    if name.is_empty() || ROSTER_NOT_PEOPLE.contains(&lower.as_str()) {
+        return None;
+    }
+    // "<header>, <n> total"
+    if let Some((_, tail)) = lower.rsplit_once(", ")
+        && let Some(count) = tail.strip_suffix(" total")
+        && !count.is_empty()
+        && count.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let is_status = |part: &str| {
+        let part = part.trim().to_lowercase();
+        ROSTER_STATUS_WORDS.contains(&part.as_str())
+            || ROSTER_STATUS_PREFIXES.iter().any(|p| part.starts_with(p))
+    };
+    while let Some((head, tail)) = name.rsplit_once(", ") {
+        if !is_status(tail) {
+            break;
+        }
+        name = head.to_owned();
+    }
+    for marker in ROSTER_NAME_MARKERS {
+        if name.to_lowercase().ends_with(marker) {
+            name.truncate(name.len() - marker.len());
+            break;
+        }
+    }
+    let name = name.trim().trim_end_matches(',').trim();
+    (!name.is_empty() && !is_status(name)).then(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -709,5 +786,70 @@ mod tests {
     fn normalise() {
         assert_eq!(normalise_name("  Tom   R. "), "tom r.");
         assert_eq!(normalise_name("ÉVA"), "éva");
+    }
+
+    /// Labels stored as participants between 2026-11-17 and 2026-12-03.
+    #[test]
+    fn roster_labels_are_reduced_to_names() {
+        let rows = [
+            ("Jason Huang, Available, No response", Some("Jason Huang")),
+            (
+                "Jennifer McKenney, In a call, Accepted",
+                Some("Jennifer McKenney"),
+            ),
+            ("Akash Agrawal, Status unknown", Some("Akash Agrawal")),
+            (
+                "Anirudh Parmar, Available, Tentative",
+                Some("Anirudh Parmar"),
+            ),
+            (
+                "Nitin Yadav, Out of office, No response",
+                Some("Nitin Yadav"),
+            ),
+            (
+                "Mihir Shilpi, Organizer, Hand raised position 1",
+                Some("Mihir Shilpi"),
+            ),
+            (
+                "Kishore Babu Konuri, Has control of production tools",
+                Some("Kishore Babu Konuri"),
+            ),
+            (
+                "Murillo, Ismael External unfamiliar",
+                Some("Murillo, Ismael"),
+            ),
+            (
+                "Java Conference Room, Available, Accepted",
+                Some("Java Conference Room"),
+            ),
+            ("Tom R. (Guest)", Some("Tom R. (Guest)")),
+            ("  Priya   Natarajan ", Some("Priya Natarajan")),
+            ("Others invited, 4 total", None),
+            ("People added to the chat, 20 total", None),
+            ("Waiting in lobby, 1 total", None),
+            ("Shared content view", None),
+            ("Available", None),
+            ("", None),
+        ];
+        for (raw, want) in rows {
+            assert_eq!(clean_participant_name(raw).as_deref(), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn participants_from_a_polluted_roster_are_clean_and_deduplicated() {
+        let t = SpeakerTable::default();
+        let roster: Vec<String> = [
+            "Shared content view",
+            "Jason Huang",
+            "Jason Huang, Available, No response",
+            "Jason Huang, Away",
+            "Others invited, 2 total",
+            "Lau, Renee External unfamiliar",
+        ]
+        .map(String::from)
+        .to_vec();
+        let p = t.participants(&SpeakerStats::default(), &roster);
+        assert_eq!(p, vec!["Jason Huang", "Lau, Renee", "Me"]);
     }
 }

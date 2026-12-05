@@ -5,6 +5,7 @@
 #![warn(missing_docs)]
 
 pub mod activity;
+pub mod adapters;
 pub mod audio_tap;
 pub mod auto_end;
 pub mod constants;

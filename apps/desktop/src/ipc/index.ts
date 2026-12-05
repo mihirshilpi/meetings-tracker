@@ -10,6 +10,7 @@ import type {
   AppInfo,
   AudioCleanupPreview,
   AudioRetention,
+  CalendarStatus,
   Appearance,
   Automation,
   Backend,
@@ -198,6 +199,9 @@ export const getClaudeDesktopStatus = (): Promise<ClaudeDesktopStatus> => invoke
 export const connectClaudeDesktop = (): Promise<ClaudeDesktopStatus> => invoke("connect_claude_desktop", undefined);
 export const installMcp = (target: McpInstallTarget): Promise<McpInstall> => invoke("install_mcp", { target });
 export const getAppInfo = (): Promise<AppInfo> => invoke("get_app_info", undefined);
+export const calendarStatus = (): Promise<CalendarStatus> => invoke("calendar_status", undefined);
+export const openCalendarPrivacyPane = (): Promise<void> => invoke("open_calendar_privacy_pane", undefined);
+export const requestCalendarAccess = (): Promise<CalendarStatus> => invoke("request_calendar_access", undefined);
 export const openSettings = (pane?: SettingsPaneId): Promise<void> => invoke("open_settings", pane === undefined ? {} : { pane });
 export const openOnboarding = (): Promise<void> => invoke("open_onboarding", undefined);
 export const closeOnboarding = (): Promise<void> => invoke("close_onboarding", undefined);

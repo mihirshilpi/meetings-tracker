@@ -4,6 +4,7 @@
 
 pub mod appearance;
 pub mod audio_keep;
+pub mod calendar;
 pub mod consts;
 pub mod deeplink;
 pub mod detection;

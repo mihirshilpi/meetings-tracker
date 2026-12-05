@@ -1,6 +1,6 @@
 //! SQL text per schema version (BACKEND-SPEC 5.6).
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Connection pragmas for the read-write connection (the read-only one skips `journal_mode`).
 pub const PRAGMAS_RW: &str = "
@@ -115,4 +115,10 @@ CREATE TABLE IF NOT EXISTS groups (
 pub const READ_VERSION: &str = "PRAGMA user_version";
 
 /// Migration steps: `MIGRATIONS[i]` takes the database from version `i` to `i + 1`.
-pub const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [SCHEMA_V1, SCHEMA_V2];
+pub const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+
+/// Version 3: meetings carry the id of their recurring calendar series, so repeated meetings file together.
+pub const SCHEMA_V3: &str = "
+ALTER TABLE meetings ADD COLUMN series_id TEXT;
+CREATE INDEX IF NOT EXISTS meetings_series ON meetings(series_id) WHERE series_id IS NOT NULL;
+";

@@ -342,11 +342,37 @@ fn priming_frames(path: &Utf8Path, src_rate: u64) -> u64 {
         }
         None
     };
+    // Some versions of `afconvert` (macOS 27) write no edit list and give the encoder delay only in the iTunes
+    // gapless tag: `iTunSMPB` holds " 00000000 <priming, hex> <padding, hex> <length, hex> ...", counted in frames
+    // of the track's own rate.
+    let gapless = || -> Option<u64> {
+        let moov = read_moov(path)?;
+        let at = moov.windows(8).position(|w| w == b"iTunSMPB")?;
+        let rest = moov.get(at + 8..(at + 8 + 96).min(moov.len()))?;
+        let text_at = rest.windows(10).position(|w| w == b" 00000000 ")?;
+        let hex = rest.get(text_at + 10..text_at + 18)?;
+        let priming = u64::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+        let timescale = child(&moov, b"trak")
+            .and_then(|trak| child(child(trak, b"mdia")?, b"mdhd"))
+            .and_then(|mdhd| {
+                if *mdhd.first()? == 1 {
+                    be32(mdhd, 20)
+                } else {
+                    be32(mdhd, 12)
+                }
+            })
+            .filter(|t| *t > 0)
+            .unwrap_or(src_rate);
+        Some(priming * src_rate / timescale)
+    };
     if is_wav(path) {
         return 0;
     }
     // More than a second of priming is not an encoder delay; leave such a file alone.
-    find().filter(|f| *f <= src_rate).unwrap_or(0)
+    find()
+        .or_else(gapless)
+        .filter(|f| *f <= src_rate)
+        .unwrap_or(0)
 }
 
 /// Every sample of `[from_ms, to_ms)` as mono 16 kHz.

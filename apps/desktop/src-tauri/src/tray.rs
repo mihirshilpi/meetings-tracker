@@ -269,11 +269,11 @@ pub fn menu_model(ctx: &TrayContext) -> Vec<MenuEntry> {
     match &ctx.status {
         TrayStatus::Idle => {
             status.push("Not recording".into());
-            status.push("Watching for Teams calls".into());
+            status.push("Watching for calls".into());
             actions.push(item(ITEM_PRIMARY, rec, true));
         }
         TrayStatus::Detected { title, since_ms } => {
-            status.push("Teams call in progress".into());
+            status.push("Call in progress".into());
             status.push(match title {
                 Some(t) => format!(
                     "“{}” · started {} ago",

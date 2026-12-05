@@ -105,9 +105,39 @@ export function participantsLine(participants: string[], max = 3): string {
   return rest > 0 ? `${parts.join(", ")}, +${rest}` : parts.join(", ");
 }
 
-/** Title fallback (UI-SPEC §2.1): "Teams call", or "Recording" for manual recordings. */
+/** What a call of this app is called: "Teams call", "Zoom meeting", "Google Meet call", "Slack huddle". */
+export function callWord(app: MeetingSummary["app"] | null | undefined): string {
+  switch (app) {
+    case "zoom":
+      return "Zoom meeting";
+    case "meet":
+      return "Google Meet call";
+    case "slack":
+      return "Slack huddle";
+    case "manual":
+      return "Recording";
+    default:
+      return "Teams call";
+  }
+}
+
+/** The app's own name, for a call without a title. */
+export function appName(app: MeetingSummary["app"] | null | undefined): string {
+  switch (app) {
+    case "zoom":
+      return "Zoom";
+    case "meet":
+      return "Google Meet";
+    case "slack":
+      return "Slack";
+    default:
+      return "Microsoft Teams";
+  }
+}
+
+/** Title fallback (UI-SPEC §2.1): the app's word for a call, or "Recording" for manual recordings. */
 export function titleOf(m: Pick<MeetingSummary, "title" | "app">): string {
-  return m.title && m.title.trim() ? m.title : m.app === "manual" ? "Recording" : "Teams call";
+  return m.title && m.title.trim() ? m.title : callWord(m.app);
 }
 
 /** "6 snapshots" / "1 snapshot"; empty string when zero (line 3 is omitted). */

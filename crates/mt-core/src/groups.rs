@@ -246,6 +246,15 @@ impl GroupRules {
                 Condition::App {
                     app: crate::ipc::App::Manual,
                 } => "a manual recording".to_owned(),
+                Condition::App {
+                    app: crate::ipc::App::Zoom,
+                } => "a Zoom meeting".to_owned(),
+                Condition::App {
+                    app: crate::ipc::App::Meet,
+                } => "a Google Meet call".to_owned(),
+                Condition::App {
+                    app: crate::ipc::App::Slack,
+                } => "a Slack huddle".to_owned(),
             })
             .collect();
         Some(parts.join(match self.match_mode {

@@ -11,7 +11,7 @@ import { Button, HairlineDivider, IconButton, Material, PopoverSurface, Progress
 import { Icon } from "../../icons";
 import * as ipc from "../../ipc";
 import type { ExportKind, Frame, Mark, OpenMeetingEvent, Problem, Speaker } from "../../ipc";
-import { formatDuration, formatTimer } from "../../lib/format";
+import { callWord, formatDuration, formatTimer } from "../../lib/format";
 import { openSettingsWindow } from "../../lib/window";
 import { allowPermission } from "../../lib/permissions";
 import { fade, useMotionTransition } from "../../motion";
@@ -525,7 +525,7 @@ export function MeetingDetail() {
     if (recording.newCall) {
       return {
         key: "new-call",
-        text: "New Teams call started",
+        text: `New ${callWord(recording.newCall.app)} started`,
         action: { label: "Switch", onClick: () => void appActions.switchTo((recording.newCall as ipc.DetectedCall).call_id) },
         secondary: { label: "Keep recording", onClick: () => appActions.dismissNewCall() },
       };
@@ -687,7 +687,7 @@ export function MeetingDetail() {
               <Icon name="text.alignleft" size={32} style={{ width: 96, height: 96 }} />
             </span>
             <span className={styles.emptyTitle}>No meetings yet</span>
-            <span className={styles.emptyBody}>Join a Teams call and we'll ask to record it. Or start one now.</span>
+            <span className={styles.emptyBody}>Join a call and we'll ask to record it. Or start one now.</span>
             <div className={styles.emptyActions}>
               <Button kind="standard" size="large" disabled={!recording.canRecord} onClick={() => void appActions.record()}>
                 Record Now

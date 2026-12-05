@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, GroupedList, IconTile, Row, type TileTint } from "../../../components/primitives";
 import type { IconName } from "../../../icons";
-import { relaunch, type PermissionKind } from "../../../ipc";
+import { calendarStatus, openCalendarPrivacyPane, relaunch, requestCalendarAccess, type CalendarStatus, type PermissionKind } from "../../../ipc";
 import { allowPermission, hasAskedPermission } from "../../../lib/permissions";
 import { useAppActions, useAppStore } from "../../../state";
 import { FootnoteAction } from "../controls";
@@ -22,6 +22,8 @@ export function PermissionsPane() {
   const actions = useAppActions();
   // Re-render after an "Allow…" so the button reads "Open System Settings" from then on.
   const [, setAsked] = useState(0);
+  // Calendar is optional and has its own status (it is not one of the three recording permissions).
+  const [calendar, setCalendar] = useState<CalendarStatus | null>(null);
   const allow = async (kind: PermissionKind) => {
     await allowPermission(kind);
     setAsked((n) => n + 1);
@@ -30,8 +32,13 @@ export function PermissionsPane() {
 
   useEffect(() => {
     void actions.refreshPermissions();
+    const refreshCalendar = () => void calendarStatus().then(setCalendar, () => setCalendar(null));
+    refreshCalendar();
     const t = setInterval(() => void actions.refreshPermissions(), 2000);
-    const onFocus = () => void actions.refreshPermissions();
+    const onFocus = () => {
+      void actions.refreshPermissions();
+      refreshCalendar();
+    };
     window.addEventListener("focus", onFocus);
     return () => {
       clearInterval(t);
@@ -76,6 +83,27 @@ export function PermissionsPane() {
           />
         );
       })}
+      {calendar && calendar.status !== "unavailable" ? (
+        <Row
+          leading={<IconTile name="calendar" tint="red" />}
+          label="Calendar"
+          description="Optional. Meeting titles and who was invited"
+          control={
+            calendar.authorized ? (
+              <Badge kind="granted">Granted</Badge>
+            ) : (
+              <>
+                <Badge kind="off">Off</Badge>
+                {calendar.status === "not_determined" ? (
+                  <Button onClick={() => void requestCalendarAccess().then(setCalendar)}>Allow…</Button>
+                ) : (
+                  <Button onClick={() => void openCalendarPrivacyPane()}>Open System Settings</Button>
+                )}
+              </>
+            )
+          }
+        />
+      ) : null}
     </GroupedList>
   );
 }

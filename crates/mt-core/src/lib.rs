@@ -7,6 +7,7 @@ pub mod audio;
 pub mod audio_codec;
 pub mod autoexport;
 pub mod automation;
+pub mod calendar;
 pub mod consts;
 pub mod error;
 pub mod export;

@@ -816,7 +816,10 @@
         "App": {
           "enum": [
             "teams",
-            "manual"
+            "manual",
+            "zoom",
+            "meet",
+            "slack"
           ],
           "type": "string"
         },
@@ -1278,7 +1281,10 @@
         "App": {
           "enum": [
             "teams",
-            "manual"
+            "manual",
+            "zoom",
+            "meet",
+            "slack"
           ],
           "type": "string"
         },

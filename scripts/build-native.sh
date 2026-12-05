@@ -23,6 +23,7 @@ build macos-screen-keyframes "$ROOT/native/screen-frames/macos-screen-keyframes.
 build macos-frame-ocr        "$ROOT/native/frame-ocr/macos-frame-ocr.swift"             arm64-apple-macosx14.0 Vision CoreGraphics CoreText ImageIO Foundation
 build macos-mic-listener     "$ROOT/native/mic-listener/macos-mic-listener.swift"       arm64-apple-macosx14.0 CoreAudio Foundation
 build macos-meeting-observer "$ROOT/native/meeting-observer/macos-meeting-observer.swift" arm64-apple-macosx14.0 AppKit ApplicationServices CoreGraphics Foundation
+build macos-calendar-events "$ROOT/native/calendar/macos-calendar-events.swift"         arm64-apple-macosx14.0 EventKit Foundation
 # The observer reads its Teams string tables from --adapter <path>; keep a copy beside
 # the dev binaries so `--adapter "$OUT/teams-adapter.json"` works without a bundle.
 cp "$ROOT/native/meeting-observer/teams-adapter.json" "$OUT/teams-adapter.json"

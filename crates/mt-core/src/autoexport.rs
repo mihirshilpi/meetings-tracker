@@ -106,6 +106,9 @@ where
     let app = match meeting.app {
         App::Teams => "Teams",
         App::Manual => "Manual",
+        App::Zoom => "Zoom",
+        App::Meet => "Meet",
+        App::Slack => "Slack",
     };
     let fmt = |f: &str| {
         // An invalid strftime string must not panic the export: fall back to the token text.

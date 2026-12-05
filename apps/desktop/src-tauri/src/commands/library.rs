@@ -90,6 +90,8 @@ pub async fn get_meeting(state: State<'_, AppState>, id: MeetingId) -> CmdResult
                 health: Default::default(),
                 audio: mt_core::kept_audio::detail_block(&dir, None),
                 has_backup: false,
+                calendar: None,
+                series_meetings: 0,
             })
         }
         Err(e) => Err(e.into()),

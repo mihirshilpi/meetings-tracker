@@ -21,6 +21,7 @@
       "../binaries/macos-screen-keyframes",
       "../binaries/macos-frame-ocr",
       "../binaries/macos-meeting-observer",
+      "../binaries/macos-calendar-events",
       "../binaries/sherpa-onnx-online-ws",
       "../binaries/sherpa-onnx-ws",
       "../binaries/sherpa-onnx-diarize",

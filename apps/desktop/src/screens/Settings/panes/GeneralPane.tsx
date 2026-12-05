@@ -1,5 +1,5 @@
 /**
- * General: what happens when a Teams call starts, the record shortcut, the
+ * General: what happens when a call starts in each app, short calls, the record shortcut, the
  * menu bar timer and launch at login. Every control writes through
  * `set_settings`; the store reflects `settings://changed`.
  */
@@ -10,10 +10,27 @@ import { useAppActions, useAppStore, useBackendEvent } from "../../../state";
 import { keycapClass, listeningClass, useAsync } from "../lib";
 
 const onCallOptions = [
-  { value: "ask", label: "Ask" },
-  { value: "always", label: "Always record" },
+  { value: "always", label: "Record automatically" },
+  { value: "ask", label: "Ask first" },
   { value: "never", label: "Never" },
 ] as const satisfies readonly { value: Settings["on_call"]; label: string }[];
+
+/** One row per app the detector knows. `on_call` is the Microsoft Teams policy. */
+const callApps = [
+  { key: "on_call", label: "Microsoft Teams" },
+  { key: "on_call_zoom", label: "Zoom" },
+  { key: "on_call_meet", label: "Google Meet" },
+  { key: "on_call_slack", label: "Slack huddles" },
+] as const satisfies readonly { key: keyof Settings; label: string }[];
+
+const minCallOptions = [
+  { value: 0, label: "Off" },
+  { value: 10, label: "10 seconds" },
+  { value: 15, label: "15 seconds" },
+  { value: 30, label: "30 seconds" },
+  { value: 60, label: "1 minute" },
+  { value: 120, label: "2 minutes" },
+] as const satisfies readonly { value: number; label: string }[];
 
 /** Maps a DOM `code` to a Tauri accelerator key token; null for keys that cannot be bound. */
 function keyToken(code: string): string | null {
@@ -106,11 +123,44 @@ export function GeneralPane() {
 
   return (
     <>
-    <GroupedList footnote="Ask shows a prompt you can ignore. Always record starts as soon as a call connects. Never only shows a dot in the menu bar.">
+    <GroupedList
+      caption="When a call starts"
+      footnote="Record automatically starts as soon as the call connects. Ask first shows a prompt you can ignore. Never only shows a dot in the menu bar."
+    >
+      {callApps.map(({ key, label }) => (
+        <Row
+          key={key}
+          label={label}
+          control={<PopUpButton label={`When a ${label} call starts`} value={settings[key]} options={onCallOptions} onChange={(value) => update({ [key]: value })} />}
+        />
+      ))}
+    </GroupedList>
+    <GroupedList>
       <Row
-        label="When a Teams call starts"
-        control={<PopUpButton label="When a Teams call starts" value={settings.on_call} options={onCallOptions} onChange={(on_call) => update({ on_call })} />}
+        label="Ignore calls shorter than"
+        description="A call that ends sooner is not kept."
+        control={
+          <PopUpButton
+            label="Ignore calls shorter than"
+            value={settings.min_call_seconds}
+            options={minCallOptions.some((o) => o.value === settings.min_call_seconds) ? minCallOptions : [...minCallOptions, { value: settings.min_call_seconds, label: `${settings.min_call_seconds} seconds` }]}
+            onChange={(min_call_seconds) => update({ min_call_seconds })}
+          />
+        }
       />
+      <Row
+        label="Only record meetings on my calendar automatically"
+        description="Other calls ask first."
+        control={
+          <Toggle
+            label="Only record meetings on my calendar automatically"
+            checked={settings.calendar_meetings_only}
+            onChange={(calendar_meetings_only) => update({ calendar_meetings_only })}
+          />
+        }
+      />
+    </GroupedList>
+    <GroupedList>
       <Row label="Record shortcut" control={<ShortcutRecorder value={settings.record_shortcut} onChange={(record_shortcut) => update({ record_shortcut })} />} />
       <Row
         label="Show timer in menu bar"

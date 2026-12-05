@@ -289,17 +289,20 @@ pub const SIDECAR_SCREEN_KEYFRAMES: &str = "macos-screen-keyframes";
 pub const SIDECAR_MEETING_OBSERVER: &str = "macos-meeting-observer";
 /// Reads the text off snapshots (Apple Vision).
 pub const SIDECAR_FRAME_OCR: &str = "macos-frame-ocr";
+/// One-shot EventKit reader (calendar linking).
+pub const SIDECAR_CALENDAR_EVENTS: &str = "macos-calendar-events";
 pub const SIDECAR_SHERPA_ONLINE_WS: &str = "sherpa-onnx-online-ws";
 pub const SIDECAR_SHERPA_OFFLINE_WS: &str = "sherpa-onnx-ws";
 pub const SIDECAR_SHERPA_DIARIZE: &str = "sherpa-onnx-diarize";
 pub const BIN_MEETINGS_MCP: &str = "meetings-mcp";
 
-pub const ALL_SIDECARS: [&str; 8] = [
+pub const ALL_SIDECARS: [&str; 9] = [
     SIDECAR_AUDIO_TAP,
     SIDECAR_MIC_LISTENER,
     SIDECAR_SCREEN_KEYFRAMES,
     SIDECAR_MEETING_OBSERVER,
     SIDECAR_FRAME_OCR,
+    SIDECAR_CALENDAR_EVENTS,
     SIDECAR_SHERPA_ONLINE_WS,
     SIDECAR_SHERPA_OFFLINE_WS,
     SIDECAR_SHERPA_DIARIZE,

@@ -4,7 +4,7 @@
  */
 import type { DetectedCall, HudAction, HudShowEvent, HudVariant, MeetingSummary, Problem } from "../../ipc";
 import type { IconName } from "../../icons";
-import { formatDuration, formatTimer, participantsLine, snapshotsLine } from "../../lib/format";
+import { callWord, formatDuration, formatTimer, participantsLine, snapshotsLine } from "../../lib/format";
 
 /**
  * The spec's six variants plus "grace" (the stop-grace panel, "Call ended ·
@@ -147,7 +147,7 @@ const app: HudIcon = { kind: "app" };
 export function contentFor(state: HudState, now: number, liveStartedAt: string | null): HudContent {
   switch (state.kind) {
     case "detected": {
-      const what = state.call?.in_progress_at_launch ? "Teams call in progress" : "Teams call started";
+      const what = `${callWord(state.call?.app)} ${state.call?.in_progress_at_launch ? "in progress" : "started"}`;
       const name = callTitle(state.call);
       const title = name ?? what;
       const line = name ? joined([what, people(state.call)]) : (people(state.call) ?? "Not being recorded");
@@ -175,7 +175,7 @@ export function contentFor(state: HudState, now: number, liveStartedAt: string |
     }
     case "recording": {
       const name = callTitle(state.call) ?? meetingTitle(state.meeting);
-      const line = name ?? (state.call ? "Teams call" : "Microphone and system audio");
+      const line = name ?? (state.call ? callWord(state.call.app) : "Microphone and system audio");
       return {
         icon: app,
         title: "Recording",
@@ -245,9 +245,10 @@ export function contentFor(state: HudState, now: number, liveStartedAt: string |
       const startedAt = state.meeting?.started_at ?? liveStartedAt;
       const elapsed = startedAt ? Math.max(0, now - new Date(startedAt).getTime()) : null;
       const name = callTitle(state.call);
-      const lines = [name ? "Another Teams call started" : "Switch the recording to it?"];
+      const another = `Another ${callWord(state.call?.app)} started`;
+      const lines = [name ? another : "Switch the recording to it?"];
       if (elapsed !== null) lines.push(`Current recording is ${formatTimer(elapsed)} long`);
-      const title = name ?? "Another Teams call started";
+      const title = name ?? another;
       return {
         icon: app,
         title,
@@ -255,7 +256,7 @@ export function contentFor(state: HudState, now: number, liveStartedAt: string |
         layout: "stacked",
         primary: { label: "Switch", style: "default", action: "primary" },
         secondary: { label: "Keep Recording", action: "secondary" },
-        announce: `Another Teams call started. ${name ?? ""} Switch, or keep recording.`,
+        announce: `${another}. ${name ?? ""} Switch, or keep recording.`,
       };
     }
   }

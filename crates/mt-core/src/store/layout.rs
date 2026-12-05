@@ -9,6 +9,8 @@ pub const TRANSCRIPT_MD: &str = "transcript.md";
 pub const FRAMES_DIR: &str = "frames";
 pub const FRAMES_JSON: &str = "frames.json";
 pub const THUMBS_DIR: &str = "thumbs";
+/// `frames/ocr/<frame basename>.json`: the text read off each snapshot.
+pub const OCR_DIR: &str = "ocr";
 pub const AUDIO_DIR: &str = "audio";
 pub const SYSTEM_WAV: &str = "system.wav";
 pub const MIC_WAV: &str = "mic.wav";

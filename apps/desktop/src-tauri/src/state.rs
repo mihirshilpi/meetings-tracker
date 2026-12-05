@@ -37,6 +37,8 @@ pub const ISSUE_REPO: &str = "mihirshilpi/meetings-tracker";
 const RECENT_CACHE_MS: u64 = 10_000;
 /// Under `state/`: one record per running sidecar (`mt_capture::supervisor::registry`).
 pub const SIDECAR_RECORDS_DIR: &str = "sidecars";
+/// How long after launch the text of older meetings' snapshots starts being read.
+pub const SNAPSHOT_BACKFILL_DELAY_S: u64 = 45;
 
 pub struct AppState {
     pub paths: Arc<RwLock<AppPaths>>,
@@ -50,6 +52,8 @@ pub struct AppState {
     pub engine: Arc<RwLock<Option<Arc<dyn Engine>>>>,
     pub sherpa: Arc<SherpaServer>,
     pub diarizer: Arc<Diarizer>,
+    /// Reads the text off snapshots (`macos-frame-ocr`).
+    pub frame_text: Arc<dyn crate::recording::snapshots::FrameTextBackend>,
     pub recording: Arc<RecordingController>,
     pub detection: Arc<DetectionService>,
     pub permissions: Arc<PermissionsService>,
@@ -522,6 +526,9 @@ mod desktop {
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());
             let recording = Arc::new(RecordingController::new(events.clone()));
+            let frame_text: Arc<dyn crate::recording::snapshots::FrameTextBackend> = Arc::new(
+                crate::recording::snapshots::VisionText::new(sidecars.clone()),
+            );
             processing.configure(ProcessingDeps {
                 paths: paths.clone(),
                 settings: settings.clone(),
@@ -530,6 +537,7 @@ mod desktop {
                 events: events.clone(),
                 hooks: hooks.clone(),
                 diarizer: diarizer.clone(),
+                frame_text: frame_text.clone(),
                 on_stage: Some(recording.stage_callback()),
             });
             let engine_factory: crate::recording::EngineFactory = {
@@ -630,6 +638,7 @@ mod desktop {
                 engine,
                 sherpa,
                 diarizer,
+                frame_text,
                 recording,
                 detection,
                 permissions,
@@ -1069,6 +1078,25 @@ mod desktop {
                 });
             }
             tokio::spawn(permission_poll(handle.clone()));
+            // Meetings recorded before snapshots were read get their text in the background. Nothing is
+            // deleted here; removing repeated snapshots from old meetings is the Storage pane's button.
+            if state.frame_text.available() {
+                let paths = state.paths.read().clone();
+                let index = state.index.clone();
+                let frame_text = state.frame_text.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(SNAPSHOT_BACKFILL_DELAY_S))
+                        .await;
+                    crate::recording::snapshots::library_pass(
+                        paths,
+                        index,
+                        frame_text,
+                        crate::recording::snapshots::PassOptions::default(),
+                        tokio_util::sync::CancellationToken::new(),
+                    )
+                    .await;
+                });
+            }
             if std::env::var(ENV_SMOKE).is_ok_and(|v| v == "1") {
                 tokio::spawn(run_smoke(handle.clone()));
             }

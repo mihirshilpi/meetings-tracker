@@ -19,6 +19,10 @@ name = "macos-screen-keyframes"
 path = "src/screen_keyframes.rs"
 
 [[bin]]
+name = "macos-frame-ocr"
+path = "src/frame_ocr.rs"
+
+[[bin]]
 name = "macos-meeting-observer"
 path = "src/meeting_observer.rs"
 

@@ -42,6 +42,22 @@ fn keyframes_helper_has_a_window_server_connection() {
     assert!(stderr.contains(r#""type":"selftest""#), "{stderr}");
 }
 
+/// Vision reads back a line of text the helper drew itself. Needs no permission.
+#[test]
+fn frame_ocr_helper_reads_text() {
+    let Some(bin) = helper("macos-frame-ocr") else {
+        return;
+    };
+    let out = Command::new(bin).arg("--selftest").output().expect("run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "selftest failed ({:?}): {stderr}",
+        out.status
+    );
+    assert!(stderr.contains(r#""ok":true"#), "{stderr}");
+}
+
 #[test]
 fn sharing_indicator_is_never_the_call_window() {
     let Some(bin) = helper("macos-meeting-observer") else {

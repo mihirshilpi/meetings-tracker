@@ -5,7 +5,7 @@
       "readOnlyHint": true,
       "title": "View a screen snapshot"
     },
-    "description": "Return one screen snapshot of a meeting as a JPEG image (up to 1920 px wide, typically 150–400 KB) plus a caption with its time and window title. Use it to read what was shared during the call — slides, dashboards, documents, tickets, code, diagrams — details that are often missing from the spoken transcript. frame is the index from get_frames, or the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's markdown. Images are large: fetch only the frames you need. Read-only.",
+    "description": "Return one screen snapshot of a meeting as a JPEG image (up to 1920 px wide, typically 150–400 KB) plus a caption with its time and window title. Use it to read what was shared during the call — slides, dashboards, documents, tickets, code, diagrams — details that are often missing from the spoken transcript. frame is the index from get_frames, or the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's markdown. When the snapshot has been read on device, the text found on it follows the caption. Images are large: fetch only the frames you need, and prefer get_screen_text when the words are all you need. Read-only.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -34,7 +34,7 @@
       "readOnlyHint": true,
       "title": "List screen snapshots"
     },
-    "description": "List the screen snapshots of one meeting: captures of the Teams call window or the shared screen, kept whenever the picture changed (a new slide, a different shared document) and at least every 5 minutes. Each entry has the index to pass to get_frame, offset_ms and mm:ss on the same clock as the transcript, the window title, the pixel size and the JPEG's path on this Mac. Use from_ms/to_ms to find what was on screen while a topic was discussed. Returns an empty list when nothing was captured. Read-only.",
+    "description": "List the screen snapshots of one meeting: captures of the Teams call window or the shared screen, kept whenever the picture changed (a new slide, a different shared document) and at least every 5 minutes. Each entry has the index to pass to get_frame, offset_ms and mm:ss on the same clock as the transcript, the window title, the pixel size, the JPEG's path on this Mac and, once the snapshot has been read on device, the start of the text that was on screen (text) with its word count (text_words). Use from_ms/to_ms to find what was on screen while a topic was discussed; call get_screen_text for the full text or get_frame for the picture. Returns an empty list when nothing was captured. Read-only.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -97,6 +97,22 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "text": {
+              "description": "The first 300 characters of the text read off the snapshot; null when it has not been read or shows none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text_words": {
+              "description": "Words in the full text (get_screen_text returns all of it); null when the snapshot has not been read.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "width": {
               "description": "Image width in pixels.",
@@ -197,6 +213,46 @@
       "type": "object"
     },
     "name": "get_meeting"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read the text on screen"
+    },
+    "description": "Return the text that was on screen during one meeting, read off its screen snapshots on device (OCR): slide titles and bullets, document and ticket text, numbers on dashboards, code. The result is markdown with one section per snapshot, headed by its time (mm:ss on the transcript's clock), frame index and window title, in the order shown. This is much cheaper than get_frame and usually enough to know what a slide said; fetch the image with get_frame only when layout, charts or pictures matter. OCR can misread small or stylised text. Snapshots without text (camera views) are listed in one line at the end. Use from_ms/to_ms to limit the range. Read-only.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "from_ms": {
+          "description": "Only snapshots taken at or after this offset (milliseconds from the start of the meeting).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Meeting id from list_meetings or search_transcripts.",
+          "type": "string"
+        },
+        "to_ms": {
+          "description": "Only snapshots taken before this offset (milliseconds from the start of the meeting).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_screen_text"
   },
   {
     "annotations": {

@@ -56,6 +56,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         settings::get_ui_state,
         settings::set_ui_state,
         settings::get_storage,
+        settings::clean_snapshots,
         settings::choose_storage_location,
         settings::get_appearance,
         permissions::get_permissions,

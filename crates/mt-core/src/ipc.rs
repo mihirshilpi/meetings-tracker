@@ -92,6 +92,8 @@ pub struct Frame {
     pub path: String,
     pub thumb_path: String,
     pub window_title: Option<String>,
+    /// Text read off the snapshot on device; `None` when it has not been read or shows no text.
+    pub text: Option<String>,
     pub width: u32,
     pub height: u32,
 }
@@ -177,6 +179,8 @@ pub enum EngineKind { Orukeet, Whisper }
 #[serde(try_from = "u32", into = "u32")]
 pub enum SnapshotInterval { S2 = 2, S5 = 5, S10 = 10, S30 = 30 }
 
+fn default_true() -> bool { true }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Settings {
     pub on_call: OnCall,
@@ -186,6 +190,9 @@ pub struct Settings {
     pub snapshots_enabled: bool,
     pub snapshot_interval_s: SnapshotInterval,
     pub snapshot_sensitivity: u8,                 // 1..=5, validated
+    /// After a meeting, delete snapshots that show the same thing as the one before them.
+    #[serde(default = "default_true")]
+    pub snapshot_drop_repeats: bool,
     pub read_speaker_names: bool,
     pub diarize: bool,
     pub engine: EngineKind,
@@ -303,6 +310,19 @@ pub enum SearchScope { All, Today, Week }      // UI-SPEC: SidebarScope | "all" 
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct RenameSpeakerArgs { pub id: MeetingId, pub speaker_key: SpeakerKey, pub name: String, pub segment_id: Option<SegmentId>, #[serde(default)] pub segment_ids: Option<Vec<SegmentId>> }   // segment_ids: revision R1
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CopyTranscriptArgs { pub id: MeetingId, pub for_claude: bool }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CopyTextArgs { pub text: String }
+#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct CleanSnapshotsArgs { pub dry_run: bool }
+/// What `clean_snapshots` removed (or, for a dry run, would remove) across the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotCleanup {
+    /// Meetings with at least one repeated snapshot.
+    pub meetings: u32,
+    /// Repeated snapshots.
+    pub frames: u32,
+    /// Bytes of their images and thumbnails.
+    pub bytes: u64,
+    /// Snapshots whose text could not be read, so they were left alone.
+    pub unread: u32,
+}
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SaveFrameArgs { pub id: MeetingId, pub index: u32 }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct RequestPermissionArgs { pub kind: PermissionKind }   // only Microphone accepted
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct OpenPrivacyPaneArgs { pub kind: PermissionKind }

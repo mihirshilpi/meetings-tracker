@@ -258,6 +258,9 @@ fn world_with(root: &camino::Utf8Path, sidecars: &SidecarPaths, opts: WorldOpts)
             models.clone(),
             sidecars.clone(),
         ))),
+        frame_text: Arc::new(app_lib::recording::snapshots::VisionText::new(
+            sidecars.clone(),
+        )),
         on_stage: Some(ctrl.stage_callback()),
     });
     let server = Arc::new(SherpaServer::new(SherpaServerConfig {
@@ -395,6 +398,10 @@ fn assert_complete_folder(
         m.frame_count as usize,
         frames.len(),
         "frame_count matches frames.json"
+    );
+    assert!(
+        frames.frames.iter().all(|f| f.ocr_words.is_some()),
+        "every kept snapshot went through the text reader"
     );
 
     let idx = w.index.lock();

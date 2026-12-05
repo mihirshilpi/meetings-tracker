@@ -33,6 +33,7 @@ import type {
   Settings,
   SettingsPaneId,
   SidebarScope,
+  SnapshotCleanup,
   StorageInfo,
   Suggestion,
   UiState,
@@ -98,6 +99,7 @@ export const getSettings = (): Promise<Settings> => invoke("get_settings", undef
 export const getPermissions = (): Promise<Permissions> => invoke("get_permissions", undefined);
 export const getModels = (): Promise<ModelsInfo> => invoke("get_models", undefined);
 export const getStorage = (): Promise<StorageInfo> => invoke("get_storage", undefined);
+export const cleanSnapshots = (dryRun: boolean): Promise<SnapshotCleanup> => invoke("clean_snapshots", { dry_run: dryRun });
 export const getMcpConfig = (): Promise<McpConfig> => invoke("get_mcp_config", undefined);
 export const checkMcp = (): Promise<McpCheck> => invoke("check_mcp", undefined);
 export const getAppearance = (): Promise<Appearance> => invoke("get_appearance", undefined);

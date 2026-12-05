@@ -154,6 +154,7 @@ export function generateDataset(options: DatasetOptions = {}): MockMeeting[] {
         let title: string;
         let full: string;
         let small: string;
+        let text: string | null = null;
         if (template.deck && rng.chance(0.78)) {
           const spec = {
             deck: template.deck,
@@ -163,6 +164,7 @@ export function generateDataset(options: DatasetOptions = {}): MockMeeting[] {
             theme,
           };
           title = `${template.deck} — slide ${slide}`;
+          text = [spec.title, ...spec.bullets].join("\n");
           full = renderSlide(spec, 1920, 1200);
           small = renderSlide(spec, 192, 120);
           slide += rng.chance(0.85) ? 1 : -1;
@@ -176,7 +178,7 @@ export function generateDataset(options: DatasetOptions = {}): MockMeeting[] {
         }
         images.set(path, full);
         images.set(thumb, small);
-        frames.push({ index, offset_ms: ft, path, thumb_path: thumb, window_title: title, width: 1920, height: 1200 });
+        frames.push({ index, offset_ms: ft, path, thumb_path: thumb, window_title: title, text, width: 1920, height: 1200 });
         index += 1;
         ft += rng.int(90, 480) * MS.s;
       }

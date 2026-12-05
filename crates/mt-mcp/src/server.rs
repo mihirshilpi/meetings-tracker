@@ -18,8 +18,9 @@ use rmcp::{
 
 use crate::catalog::{Catalog, internal};
 use crate::tools::{
-    GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION, GetFrameParams,
-    GetFramesParams, GetMeetingParams, LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame,
+    GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION,
+    GET_SCREEN_TEXT_DESCRIPTION, GetFrameParams, GetFramesParams, GetMeetingParams,
+    GetScreenTextParams, LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame,
     McpMeetingSummary, McpSearchHit, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
     is_caller_error,
 };
@@ -28,7 +29,7 @@ use crate::tools::{
 pub const INSTRUCTIONS: &str = "Read-only access to meetings recorded on this Mac by Meetings Tracker. Transcripts are plain text with speaker names and [mm:ss] offsets; frames are screen-share snapshots aligned to the same clock. \
 Typical use: find meetings with list_meetings (by date, title or participant) or search_transcripts (by what was said), \
 read one with get_meeting (markdown by default; use from_ms/to_ms for part of a long meeting), and look at what was \
-shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC.";
+shared on screen with get_screen_text (the words), get_frames and get_frame (the pictures). Offsets are milliseconds from the start of each meeting; times are UTC.";
 
 /// The MCP server: a read-only catalog over one storage root plus the tool router.
 pub struct MeetingsServer {
@@ -79,13 +80,14 @@ impl MeetingsServer {
 
     /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`), all
     /// `read_only_hint = true, open_world_hint = false`.
-    pub fn tool_names() -> [&'static str; 5] {
+    pub fn tool_names() -> [&'static str; 6] {
         [
             "list_meetings",
             "get_meeting",
             "search_transcripts",
             "get_frames",
             "get_frame",
+            "get_screen_text",
         ]
     }
 
@@ -167,6 +169,18 @@ impl MeetingsServer {
         params: Parameters<GetFrameParams>,
     ) -> Result<CallToolResult, ToolFailure> {
         Ok(self.get_frame(params.0).await?)
+    }
+
+    #[tool(
+        name = "get_screen_text",
+        description = GET_SCREEN_TEXT_DESCRIPTION,
+        annotations(title = "Read the text on screen", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_screen_text_tool(
+        &self,
+        params: Parameters<GetScreenTextParams>,
+    ) -> Result<CallToolResult, ToolFailure> {
+        Ok(self.get_screen_text(params.0).await?)
     }
 }
 

@@ -54,9 +54,11 @@ is compiled and type-checked but has only been exercised with a stand-in embedde
 - No change to the versioned schema (`schema.rs` stays at version 1), so this does not collide with other features'
   migrations. The vectors live in two cache tables created on demand (`search_chunks`, `search_embed_state`); they
   can be dropped at any time and are rebuilt.
-- On-screen text: the engine searches whatever columns `frames_fts` has, and embeds `frames.ocr_text` (or
-  `frames.text`) if that column exists. When the OCR feature adds the column and rebuilds `frames_fts` over it,
-  snapshot text becomes searchable with no change here. Until then snapshots match on window titles.
+- On-screen text: the engine searches whatever columns `frames_fts` has, and embeds `frames.ocr_text` if that
+  column exists. The OCR feature (PR 13) writes `ocr_text` per frame in `frames/frames.json` but does not index it.
+  The remaining step, once it is merged, is a small index migration: add `frames.ocr_text`, have `replace_frames`
+  write it, and recreate `frames_fts` over `(window_title, ocr_text)`. A test here already runs the engine against
+  that shape. Until then snapshots match on window titles.
 - Groups: `group:` reads `meetings.group_id` and a `groups(id, name)` table if present.
 
 ## IPC and MCP

@@ -213,6 +213,42 @@ impl GroupRules {
     pub fn is_empty(&self) -> bool {
         self.conditions.is_empty()
     }
+
+    /// The rules in words ("title contains \"standup\" or 2 people"); `None` for a group filled by hand only.
+    pub fn describe(&self) -> Option<String> {
+        if self.conditions.is_empty() {
+            return None;
+        }
+        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let parts: Vec<String> = self
+            .conditions
+            .iter()
+            .map(|c| match c {
+                Condition::TitleContains { text } => format!("title contains \"{text}\""),
+                Condition::Participant { text } => format!("\"{text}\" is in the meeting"),
+                Condition::PeopleCount { min, max } => match (min, max) {
+                    (Some(a), Some(b)) if a == b => format!("{a} people"),
+                    (Some(a), Some(b)) => format!("{a} to {b} people"),
+                    (Some(a), None) => format!("{a} or more people"),
+                    (None, Some(b)) => format!("up to {b} people"),
+                    (None, None) => "any number of people".to_owned(),
+                },
+                Condition::Weekday { days } => format!(
+                    "on {}",
+                    days.iter()
+                        .filter_map(|d| DAYS.get(usize::from(*d)).copied())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Condition::App { app: crate::ipc::App::Teams } => "a Teams call".to_owned(),
+                Condition::App { app: crate::ipc::App::Manual } => "a manual recording".to_owned(),
+            })
+            .collect();
+        Some(parts.join(match self.match_mode {
+            MatchMode::Any => " or ",
+            MatchMode::All => " and ",
+        }))
+    }
 }
 
 /// The facts rules look at, taken from a `MeetingJson`.
@@ -766,6 +802,20 @@ mod tests {
         );
         let back: GroupRules = serde_json::from_value(v).expect("de");
         assert_eq!(back, r);
+    }
+
+    #[test]
+    fn rules_describe_themselves() {
+        assert_eq!(GroupRules::default().describe(), None);
+        let r = all(vec![
+            title("standup"),
+            Condition::PeopleCount { min: Some(2), max: Some(2) },
+            Condition::Weekday { days: vec![0, 4] },
+        ]);
+        assert_eq!(
+            r.describe().as_deref(),
+            Some("title contains \"standup\" and 2 people and on Mon, Fri")
+        );
     }
 
     #[test]

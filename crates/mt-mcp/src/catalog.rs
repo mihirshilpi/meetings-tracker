@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
+use mt_core::groups::{GROUPS_FILE, GroupsFile};
 use mt_core::ids::MeetingId;
 use mt_core::index::Index;
 use mt_core::index::queries::{MAX_SEARCH_LIMIT, fts_match_expression};
@@ -29,7 +30,7 @@ use mt_core::store::{LoadedMeeting, MeetingStore};
 use rmcp::ErrorData;
 
 use crate::text;
-use crate::tools::{McpMeetingSummary, McpSearchHit};
+use crate::tools::{McpGroup, McpMeetingSummary, McpSearchHit};
 
 /// How long a failed attempt to open the index suppresses the next one.
 const REOPEN_INTERVAL: Duration = Duration::from_secs(5);
@@ -69,6 +70,17 @@ pub(crate) struct ListFilter {
     /// Title/participants words (prefix, all must match).
     pub query: Option<String>,
     pub limit: usize,
+    /// Only meetings in this group.
+    pub group: Option<GroupFilter>,
+}
+
+/// The `group` filter of `list_meetings` after it has been resolved against `groups.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupFilter {
+    /// Meetings in the group with this id.
+    Id(String),
+    /// Meetings in no group (or in one that no longer exists).
+    Ungrouped,
 }
 
 impl ListFilter {
@@ -247,7 +259,67 @@ impl Catalog {
     }
 
     /// `list_meetings`: newest first, at most `filter.limit`.
+    /// The group definitions (`<root>/groups.json`, the source of truth). Missing or unreadable: no groups.
+    pub(crate) fn groups(&self) -> GroupsFile {
+        GroupsFile::load_from(&self.root.join(GROUPS_FILE)).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "groups.json unreadable; answering without groups");
+            GroupsFile::default()
+        })
+    }
+
+    /// Resolves the `group` parameter: a group name (case-insensitive) or id, or "none" for ungrouped meetings.
+    pub(crate) fn resolve_group(&self, group: &str) -> Result<GroupFilter, ErrorData> {
+        let wanted = group.trim();
+        let groups = self.groups();
+        if let Some(g) = groups.find_by_name(wanted).or_else(|| groups.get(wanted)) {
+            return Ok(GroupFilter::Id(g.id.clone()));
+        }
+        if ["none", "ungrouped", "no group"].contains(&wanted.to_lowercase().as_str()) {
+            return Ok(GroupFilter::Ungrouped);
+        }
+        let names: Vec<&str> = groups.groups.iter().map(|g| g.name.as_str()).collect();
+        Err(ErrorData::invalid_params(
+            if names.is_empty() {
+                format!("no group \"{wanted}\": no groups have been created in Meetings Tracker yet")
+            } else {
+                format!(
+                    "no group \"{wanted}\"; groups are: {} (or \"none\" for meetings in no group)",
+                    names.join(", ")
+                )
+            },
+            None,
+        ))
+    }
+
+    /// `list_groups`: every group in sidebar order with its meeting count, then how many meetings are in none.
+    pub(crate) fn list_groups(&self) -> Result<(Vec<McpGroup>, u64), ErrorData> {
+        let groups = self.groups();
+        let all = self.list(&ListFilter {
+            limit: usize::MAX,
+            ..ListFilter::default()
+        })?;
+        let mut out: Vec<McpGroup> = groups
+            .groups
+            .iter()
+            .map(|g| McpGroup {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                meeting_count: 0,
+                rules: g.rules.describe(),
+            })
+            .collect();
+        let mut ungrouped = 0u64;
+        for m in &all {
+            match m.group.as_deref().and_then(|name| out.iter_mut().find(|g| g.name == name)) {
+                Some(g) => g.meeting_count += 1,
+                None => ungrouped += 1,
+            }
+        }
+        Ok((out, ungrouped))
+    }
+
     pub(crate) fn list(&self, filter: &ListFilter) -> Result<Vec<McpMeetingSummary>, ErrorData> {
+        let groups = self.groups();
         let dirs = self.meeting_dirs()?;
         let indexed = self.indexed_rows().unwrap_or_default();
         let query = filter
@@ -284,7 +356,7 @@ impl Catalog {
                             continue;
                         }
                     }
-                    summary_from_ipc(&row.summary)
+                    summary_from_ipc(&row.summary, &groups)
                 }
                 _ => {
                     let Some(m) = read_meeting_json(dir) else {
@@ -294,10 +366,17 @@ impl Catalog {
                     if query.is_some() && !summary_matches(&s, &words) {
                         continue;
                     }
-                    summary_from_ipc(&s)
+                    summary_from_ipc(&s, &groups)
                 }
             };
-            if filter.admits(summary.started_at) {
+            let in_group = match &filter.group {
+                None => true,
+                Some(GroupFilter::Ungrouped) => summary.group.is_none(),
+                Some(GroupFilter::Id(id)) => {
+                    summary.group.as_deref() == groups.get(id).map(|g| g.name.as_str())
+                }
+            };
+            if in_group && filter.admits(summary.started_at) {
                 out.push(summary);
             }
         }
@@ -591,8 +670,13 @@ fn summary_matches(s: &ipc::MeetingSummary, words: &[String]) -> bool {
 }
 
 /// The MCP view of an index or folder summary.
-pub(crate) fn summary_from_ipc(s: &ipc::MeetingSummary) -> McpMeetingSummary {
+pub(crate) fn summary_from_ipc(s: &ipc::MeetingSummary, groups: &GroupsFile) -> McpMeetingSummary {
     McpMeetingSummary {
+        group: s
+            .group_id
+            .as_deref()
+            .and_then(|id| groups.get(id))
+            .map(|g| g.name.clone()),
         id: s.id.clone(),
         title: s.title.clone(),
         started_at: s.started_at,

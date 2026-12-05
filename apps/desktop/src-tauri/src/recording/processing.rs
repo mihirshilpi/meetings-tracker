@@ -152,6 +152,8 @@ pub struct ProcessingDeps {
     pub encoder: Option<Arc<dyn AudioEncoder>>,
     /// The transcription engine for "Transcribe Again"; `None` when re-transcription is not wired.
     pub engine: Option<EngineProvider>,
+    /// Vocabulary pass, people, auto-export and the meeting-ended hook; `None` in tests that do not need them.
+    pub extras: Option<Arc<crate::extras::Extras>>,
 }
 
 /// Hands out the transcription engine (`None`: model not installed).
@@ -563,6 +565,13 @@ impl<'a> StageCtx<'a> {
 
     /// transcript.md, mic.wav (unless keep_audio), participants, index rows.
     fn finalise(&self) -> crate::Result<()> {
+        // The vocabulary pass runs first, so transcript.md and the index below are built from corrected text. A
+        // failure here costs the corrections, not the meeting.
+        if let Some(extras) = &self.deps.extras
+            && let Err(e) = extras.apply_vocabulary(&self.id)
+        {
+            tracing::warn!(meeting_id = %self.id, error = %e, "vocabulary pass failed");
+        }
         let mut loaded = self.open()?;
         let sorted = loaded
             .lines
@@ -715,6 +724,21 @@ impl<'a> StageCtx<'a> {
         );
         report.removed_labels = removed_labels;
         note_speaker_cleanup(&mut loaded.meeting.notes, &report);
+        // Speaker assignments the user made by hand win over what diarization just decided.
+        match mt_core::store::edits::read_edits(&loaded.dir).and_then(|records| {
+            mt_core::store::edits::replay(
+                &mut lines,
+                &mut loaded.speakers,
+                &records,
+                mt_core::store::edits::ReplayOptions::AFTER_DIARIZATION,
+            )
+        }) {
+            Ok(stats) if stats.changed() => {
+                tracing::info!(meeting_id = %self.id, ?stats, "hand-made edits replayed after diarization");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(meeting_id = %self.id, error = %e, "edit replay failed"),
+        }
         prune_unused_speakers(&lines, &mut loaded.speakers);
         postpass::refresh_display_names(&mut lines, &loaded.speakers);
         let relabels: Vec<ipc::Relabel> = lines
@@ -930,6 +954,16 @@ impl<'a> StageCtx<'a> {
             Err(e) => tracing::warn!(error = %e, "storage computation failed"),
         }
         self.deps.hooks.meeting_ready(&summary, disk_full);
+        if let Some(extras) = self.deps.extras.clone() {
+            // On its own thread: a hook command may run for a minute and must not hold up the next meeting.
+            let id = self.id.clone();
+            let spawned = std::thread::Builder::new()
+                .name("meeting-ready".into())
+                .spawn(move || extras.after_ready(&id));
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "meeting-ready thread not started");
+            }
+        }
         Ok(())
     }
 }

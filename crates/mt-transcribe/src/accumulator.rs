@@ -256,6 +256,7 @@ impl SegmentAccumulator {
             words,
             engine: self.engine_name.clone(),
             truncated,
+            asr_text: None,
         };
         self.next_seq = self.next_seq.saturating_add(1);
         self.emitted = self.emitted.saturating_add(1);

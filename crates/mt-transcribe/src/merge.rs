@@ -532,6 +532,7 @@ mod tests {
             words: vec![],
             engine: "orukeet/online_ws".into(),
             truncated: false,
+            asr_text: None,
         }
     }
 

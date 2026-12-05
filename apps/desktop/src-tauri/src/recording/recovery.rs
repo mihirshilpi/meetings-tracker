@@ -252,6 +252,7 @@ mod tests {
             words: vec![],
             engine: "t".into(),
             truncated: false,
+            asr_text: None,
         })
         .expect("append");
         // A torn tail.

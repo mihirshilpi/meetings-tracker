@@ -34,6 +34,9 @@ hound.workspace = true
 symphonia.workspace = true
 tempfile = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true          # kill a timed-out hook command with its children
+
 [dev-dependencies]
 tempfile.workspace = true
 pretty_assertions = "1"

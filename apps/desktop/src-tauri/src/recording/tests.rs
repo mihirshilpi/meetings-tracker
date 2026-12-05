@@ -139,6 +139,7 @@ impl StreamHandle for FakeStream {
             words: vec![],
             engine: "fake".into(),
             truncated: false,
+            asr_text: None,
         };
         self.seq += 1;
         if let Some(tx) = &self.tx {
@@ -280,6 +281,7 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
         on_stage: Some(ctrl.stage_callback()),
         encoder: None,
         engine: None,
+        extras: None,
     });
     let cap = FakeCaptures::default();
     let free = Arc::new(Mutex::new(u64::MAX));
@@ -1463,6 +1465,7 @@ fn keep_harness() -> KeepHarness {
     let paths_shared = Arc::new(RwLock::new(paths.clone()));
     let runner = Arc::new(ProcessingRunner::new());
     runner.configure(ProcessingDeps {
+        extras: None,
         paths: paths_shared.clone(),
         settings: settings.clone(),
         index: index.clone(),
@@ -1516,6 +1519,7 @@ fn keep_harness() -> KeepHarness {
             words: vec![],
             engine: "old".into(),
             truncated: false,
+            asr_text: None,
         };
     loaded.lines = vec![
         old(0, 0, &renamed, ipc::SpeakerSource::User),
@@ -1640,7 +1644,7 @@ async fn processing_compresses_audio_and_reruns_start_from_the_kept_files() {
         "pinned audio is not swept"
     );
     h.keep.set_pinned(&h.id, false).expect("unpin");
-    assert_eq!(h.keep.sweep().purged, [h.id.clone()]);
+    assert_eq!(h.keep.sweep().purged, std::slice::from_ref(&h.id));
     assert!(audio_names(&dir).is_empty());
     assert!(dir.join("transcript.jsonl").is_file());
     assert!(matches!(

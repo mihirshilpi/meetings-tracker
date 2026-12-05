@@ -91,6 +91,8 @@ export interface Segment {
   speaker_key: string;
   text: string;
   final: true;
+  /** What the recogniser wrote, present only when `text` was corrected by hand or by the vocabulary. */
+  asr_text?: string;
 }
 
 export interface Partial {
@@ -313,7 +315,7 @@ export interface AppInfo {
 }
 
 /** Settings window panes, addressable by `open_settings { pane }`. */
-export type SettingsPaneId = "general" | "recording" | "transcription" | "storage" | "permissions" | "connect" | "live" | "about";
+export type SettingsPaneId = "general" | "recording" | "transcription" | "vocabulary" | "export" | "storage" | "permissions" | "connect" | "live" | "about";
 
 /* ───────────────────────── 10.2 / 10.3 Command map ───────────────────────── */
 
@@ -391,6 +393,38 @@ export interface Commands {
   open_onboarding: { args: void; result: void };
   /** Closes the onboarding window and shows the main window. Replaces the `mt:close-onboarding` DOM event. */
   close_onboarding: { args: void; result: void };
+
+  // Transcript editing and marks. Refused (`not_found` / `io`) while the meeting is live or processing.
+  edit_segment_text: { args: { id: string; segment_id: string; text: string }; result: Segment };
+  revert_segment_text: { args: { id: string; segment_id: string }; result: Segment };
+  delete_segments: { args: { id: string; segment_ids: string[] }; result: void };
+  list_marks: { args: { id: string }; result: Mark[] };
+  /** Without `offset_ms`, marks the current moment of the live recording (null when nothing is recording). */
+  add_mark: { args: { id: string; offset_ms?: number; note?: string }; result: Mark | null };
+  set_mark_note: { args: { id: string; mark_id: string; note: string | null }; result: Mark };
+  delete_mark: { args: { id: string; mark_id: string }; result: void };
+  // Vocabulary
+  get_vocabulary: { args: void; result: VocabularyView };
+  set_vocabulary: { args: { terms: Term[] }; result: VocabularyView };
+  dismiss_vocabulary_suggestion: { args: { from: string; term: string }; result: VocabularyView };
+  apply_vocabulary_to_past: { args: void; result: VocabularyApplied };
+  // People
+  list_people: { args: void; result: PersonSummary[] };
+  get_person: { args: { id: string }; result: PersonDetail };
+  get_person_lines: { args: { id: string; query?: string; limit?: number; offset?: number }; result: PersonLines };
+  add_person: { args: { name: string }; result: Person };
+  update_person: { args: { id: string; name?: string; aliases?: string[]; hidden?: boolean }; result: Person };
+  merge_people: { args: { into: string; from: string }; result: Person };
+  remove_person: { args: { id: string }; result: void };
+  // Automation: mark shortcut, auto-export, meeting-ended hook
+  get_automation: { args: void; result: Automation };
+  set_automation: { args: PartialOf<Automation>; result: Automation };
+  choose_export_folder: { args: void; result: string | null };
+  /** Exports one meeting with the auto-export settings; the path written, or null when no folder is set. */
+  export_now: { args: { id: string }; result: string | null };
+  export_all: { args: void; result: ExportAllResult };
+  /** Runs the hook against the newest meeting. */
+  test_meeting_hook: { args: void; result: HookTestResult };
 }
 
 export type CommandName = keyof Commands;
@@ -401,6 +435,109 @@ export type CommandResult<K extends CommandName> = Commands[K]["result"];
 export interface IpcError {
   code: "screen_permission" | "not_found" | "io" | "unknown";
   message?: string;
+}
+
+/* ───────────── Editing, marks, vocabulary, people, automation (mt_core::ipc_ext) ───────────── */
+
+export interface Mark {
+  id: string;
+  offset_ms: number;
+  note?: string;
+  created_at: string;
+}
+
+export interface Term {
+  term: string;
+  sounds_like: string[];
+  enabled: boolean;
+  source: "user" | "person";
+}
+
+export interface TermSuggestion {
+  term: string;
+  sounds_like: string[];
+  count: number;
+}
+
+export interface VocabularyView {
+  terms: Term[];
+  suggestions: TermSuggestion[];
+  /** False when the Mac has no word list, so only exact "sounds like" spellings are corrected. */
+  near_miss: boolean;
+}
+
+export interface VocabularyApplied {
+  meetings: number;
+  lines: number;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  aliases: string[];
+  hidden: boolean;
+  manual: boolean;
+  created_at: string;
+}
+
+export interface PersonSummary extends Person {
+  meetings: number;
+  lines: number;
+  speech_ms: number;
+  last_meeting_at: string | null;
+}
+
+export interface PersonMeeting {
+  meeting: MeetingSummary;
+  lines: number;
+  speech_ms: number;
+}
+
+/** A person's page: the summary plus every meeting they spoke in, newest first. */
+export interface PersonDetail extends PersonSummary {
+  history: PersonMeeting[];
+}
+
+export interface PersonLine {
+  meeting_id: string;
+  meeting_title: string | null;
+  meeting_started_at: string;
+  segment_id: string;
+  offset_ms: number;
+  text: string;
+}
+
+export interface PersonLines {
+  lines: PersonLine[];
+  total: number;
+}
+
+export interface Automation {
+  mark_shortcut: string;
+  auto_export_enabled: boolean;
+  auto_export_dir: string;
+  auto_export_format: "markdown" | "json" | "both";
+  auto_export_template: string;
+  auto_export_frames: boolean;
+  meeting_ended_command: string;
+  meeting_ended_webhook: string;
+}
+
+export interface ExportAllResult {
+  exported: number;
+  failed: number;
+}
+
+export interface HookOutcome {
+  ok: boolean;
+  detail: string;
+  output: string;
+}
+
+export interface HookTestResult {
+  meeting_id: string;
+  command: HookOutcome | null;
+  webhook: HookOutcome | null;
 }
 
 /* ───────────────────────── 10.5 Events ───────────────────────── */
@@ -524,6 +661,13 @@ export interface Events {
   "hud://show": HudShowEvent;
   "hud://hide": void;
   "test://done": { segments: Segment[] };
+  "meeting://transcript_edited": { meeting_id: string; segments: Segment[]; deleted: string[] };
+  "meeting://marks_changed": { meeting_id: string; marks: Mark[] };
+  "meeting://mark_added": { meeting_id: string } & Mark;
+  "vocabulary://changed": void;
+  "people://changed": void;
+  "automation://changed": Automation;
+  "automation://problem": { meeting_id: string; step: string; message: string };
 }
 
 export type EventName = keyof Events;

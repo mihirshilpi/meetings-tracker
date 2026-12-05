@@ -120,6 +120,9 @@ pub struct Segment {
     /// Always `true`; present so the frontend can distinguish Segment from Partial by shape.
     #[serde(rename = "final")]
     pub is_final: bool,
+    /// The recogniser's wording when `text` was corrected (by the vocabulary pass or by hand); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -500,7 +503,7 @@ pub struct HudShowEvent {
 
 impl Segment {
     pub fn new(id: SegmentId, offset_ms: u64, duration_ms: u64, source: Source, speaker_key: SpeakerKey, text: String) -> Self {
-        Self { id, offset_ms, duration_ms, source, speaker_key, text, is_final: true }
+        Self { id, offset_ms, duration_ms, source, speaker_key, text, is_final: true, asr_text: None }
     }
 }
 

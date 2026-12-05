@@ -5,9 +5,9 @@
  */
 import { useEffect, useState } from "react";
 import { Button, GroupedList, Kbd, PopUpButton, Row, Toggle, VisuallyHidden } from "../../../components/primitives";
-import type { Settings } from "../../../ipc";
-import { useAppActions, useAppStore } from "../../../state";
-import { keycapClass, listeningClass } from "../lib";
+import { getAutomation, setAutomation, type Automation, type Settings } from "../../../ipc";
+import { useAppActions, useAppStore, useBackendEvent } from "../../../state";
+import { keycapClass, listeningClass, useAsync } from "../lib";
 
 const onCallOptions = [
   { value: "ask", label: "Ask" },
@@ -88,10 +88,24 @@ function ShortcutRecorder({ value, onChange }: { value: string; onChange: (accel
 export function GeneralPane() {
   const settings = useAppStore((s) => s.settings);
   const actions = useAppActions();
+  const automation = useAsync<Automation>(getAutomation);
+  const [markError, setMarkError] = useState<string | null>(null);
+  useBackendEvent("automation://changed", automation.set);
   if (!settings) return null;
   const update = (patch: Partial<Settings>) => void actions.updateSettings(patch);
+  const setMarkShortcut = (mark_shortcut: string) => {
+    if (mark_shortcut === settings.record_shortcut) {
+      setMarkError("That is the record shortcut. Pick a different one.");
+      return;
+    }
+    setMarkError(null);
+    void setAutomation({ mark_shortcut })
+      .then(automation.set)
+      .catch(() => setMarkError("That shortcut can't be used. Try another."));
+  };
 
   return (
+    <>
     <GroupedList footnote="Ask shows a prompt you can ignore. Always record starts as soon as a call connects. Never only shows a dot in the menu bar.">
       <Row
         label="When a Teams call starts"
@@ -104,5 +118,11 @@ export function GeneralPane() {
       />
       <Row label="Launch at login" control={<Toggle label="Launch at login" checked={settings.launch_at_login} onChange={(launch_at_login) => update({ launch_at_login })} />} />
     </GroupedList>
+    {automation.data ? (
+      <GroupedList footnote={markError ?? "Works from any app while a recording is running, without bringing Meetings Tracker forward. The moment is flagged in the transcript; add a note later."}>
+        <Row label="Mark this moment" control={<ShortcutRecorder value={automation.data.mark_shortcut} onChange={setMarkShortcut} />} />
+      </GroupedList>
+    ) : null}
+    </>
   );
 }

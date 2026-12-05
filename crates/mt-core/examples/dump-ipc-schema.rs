@@ -5,10 +5,16 @@
 
 use std::io::Write;
 
+use mt_core::autoexport::{ExportFormat, HookOutcome};
+use mt_core::automation::Automation;
 use mt_core::ipc::*;
+use mt_core::ipc_ext::*;
+use mt_core::people::{Person, PersonLine, PersonLines, PersonMeeting, PersonSummary};
 use mt_core::store::frames::FrameIndex;
+use mt_core::store::marks::Mark;
 use mt_core::store::meeting_json::MeetingJson;
 use mt_core::store::transcript::TranscriptLine;
+use mt_core::vocabulary::{Term, TermSource, TermSuggestion};
 
 macro_rules! schemas {
     ($($t:ty),* $(,)?) => {{
@@ -121,6 +127,28 @@ fn main() -> anyhow::Result<()> {
         HudVariant,
         HudShowEvent,
         TestDoneEvent,
+        // editing, marks, vocabulary, people, automation (ipc_ext)
+        Mark,
+        Term,
+        TermSource,
+        TermSuggestion,
+        VocabularyView,
+        VocabularyApplied,
+        Person,
+        PersonSummary,
+        PersonMeeting,
+        PersonLine,
+        PersonLines,
+        PersonDetail,
+        ExportFormat,
+        Automation,
+        ExportAllResult,
+        HookOutcome,
+        HookTestResult,
+        TranscriptEditedEvent,
+        MarksChangedEvent,
+        MarkAddedEvent,
+        AutomationProblemEvent,
         // on-disk formats (BACKEND-SPEC 5.1–5.3), for the 7.4 folder validation
         MeetingJson,
         TranscriptLine,

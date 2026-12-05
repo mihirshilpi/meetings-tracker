@@ -349,6 +349,7 @@ mod tests {
             words: Vec::new(),
             engine: "test".into(),
             truncated: false,
+            asr_text: None,
         }
     }
 

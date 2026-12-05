@@ -16,11 +16,12 @@
  */
 import * as ipc from "../ipc";
 import { appearanceFromMedia, applyAppearance } from "../lib/appearance";
-import { colourIndexForKey } from "../lib/format";
+import { colourIndexForKey, formatOffset } from "../lib/format";
 import type {
   Appearance,
   DetectedCall,
   Frame,
+  Mark,
   MeetingDetail,
   MeetingSummary,
   OpenMeetingEvent,
@@ -56,6 +57,12 @@ export interface MeetingData {
   generation: number;
   /** Frame indices appended live that the user has not seen as active yet ("new since you looked"). */
   newFrames: number[];
+  /** Increments when line text changes or lines are deleted; the Transcript regroups on it without a scroll restore. */
+  revision: number;
+  /** Increments when rows are added or removed away from the tail (deleted lines, marks): row measurements reset. */
+  shape: number;
+  /** Marked moments, in time order. */
+  marks: Mark[];
 }
 
 export interface RecordingState {
@@ -98,6 +105,10 @@ export interface AppState {
   /** Window is key: selection paints accent, otherwise grey. */
   windowKey: boolean;
   scope: SidebarScope;
+  /** What columns 2 and 3 show: the meeting library, or People. */
+  view: "library" | "people";
+  /** The person open in the People view. */
+  personId: string | null;
   selectedId: string | null;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
@@ -135,6 +146,9 @@ export const emptyMeetingData = (): MeetingData => ({
   error: null,
   generation: 0,
   newFrames: [],
+  revision: 0,
+  shape: 0,
+  marks: [],
 });
 
 export const initialRecordingState: RecordingState = {
@@ -171,6 +185,8 @@ export const initialState: AppState = {
   permissions: null,
   appearance: null,
   pendingOpen: null,
+  view: "library",
+  personId: null,
   focusSearchNonce: 0,
   announcement: "",
   relabelNonce: 0,
@@ -270,6 +286,11 @@ export interface AppActions {
   dismissProblem(code: ProblemCode): void;
   consumePendingOpen(): void;
   announce(text: string): void;
+  /** Switch columns 2 and 3 between the library and People. */
+  setView(view: "library" | "people"): void;
+  selectPerson(id: string | null): void;
+  /** Leave People and open a meeting at an offset (a person's meeting or line was picked). */
+  openMeetingAt(id: string, offsetMs?: number): void;
 }
 
 export interface AppStore extends Store {
@@ -625,8 +646,29 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       applyAppearance(appearance);
       setState({ appearance });
     });
+    on("meeting://transcript_edited", (e) => {
+      if (!isKnown(getState(), e.meeting_id)) return;
+      const changed = new Map(e.segments.map((seg) => [seg.id, seg] as const));
+      const gone = new Set(e.deleted);
+      patchMeeting(e.meeting_id, (m) => ({
+        segments: m.segments.filter((seg) => !gone.has(seg.id)).map((seg) => changed.get(seg.id) ?? seg),
+        revision: m.revision + 1,
+        shape: gone.size ? m.shape + 1 : m.shape,
+      }));
+    });
+    on("meeting://marks_changed", (e) => {
+      if (isKnown(getState(), e.meeting_id)) patchMeeting(e.meeting_id, (m) => ({ marks: e.marks, shape: m.shape + 1 }));
+    });
+    on("meeting://mark_added", (e) => {
+      const { meeting_id, ...mark } = e;
+      if (isKnown(getState(), meeting_id)) {
+        patchMeeting(meeting_id, (m) => (m.marks.some((x) => x.id === mark.id) ? {} : { marks: [...m.marks, mark].sort((a, b) => a.offset_ms - b.offset_ms), shape: m.shape + 1 }));
+      }
+      setState({ announcement: `Marked ${formatOffset(mark.offset_ms)}` });
+    });
     on("ui://open_meeting", (e) => {
       setState((s) => ({
+        view: "library",
         selectedId: e.meeting_id,
         pendingOpen: e,
         playhead: e.offset_ms === undefined ? s.playhead : { ...s.playhead, [e.meeting_id]: e.offset_ms },
@@ -706,6 +748,7 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     },
 
     setScope(scope) {
+      if (getState().view !== "library") setState({ view: "library" });
       if (getState().scope === scope) return;
       setState({ scope, library: { ...getState().library, loaded: false } });
       ipc.persistUiState({ scope });
@@ -749,7 +792,12 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       if (existing?.loaded && isLive) return; // the live buffer is already complete
       patchMeeting(id, () => ({ loading: true, error: null }));
       try {
-        const [detail, segments, frames] = await Promise.all([ipc.getMeeting(id), ipc.getTranscript(id), ipc.getFrames(id)]);
+        const [detail, segments, frames, marks] = await Promise.all([
+          ipc.getMeeting(id),
+          ipc.getTranscript(id),
+          ipc.getFrames(id),
+          ipc.listMarks(id).catch((): Mark[] => []),
+        ]);
         patchMeeting(id, (m) => {
           // Merge with anything that streamed in while loading (idempotent by id / index).
           const segIds = new Set(segments.map((x) => x.id));
@@ -762,6 +810,7 @@ export function createAppStore(initial: AppState = initialState): AppStore {
             loading: false,
             generation: m.generation + 1,
             newFrames: [],
+            marks,
           };
         });
       } catch (err) {
@@ -859,6 +908,20 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     dismissProblem: (code) => setState((s) => ({ problems: s.problems.filter((p) => p.code !== code) })),
     consumePendingOpen: () => setState({ pendingOpen: null }),
     announce: (announcement) => setState({ announcement }),
+    setView(view) {
+      if (getState().view !== view) setState({ view });
+    },
+    selectPerson: (personId) => setState({ view: "people", personId }),
+    openMeetingAt(id, offsetMs) {
+      const e: OpenMeetingEvent = offsetMs === undefined ? { meeting_id: id } : { meeting_id: id, offset_ms: offsetMs };
+      setState((s) => ({
+        view: "library",
+        selectedId: id,
+        pendingOpen: e,
+        playhead: offsetMs === undefined ? s.playhead : { ...s.playhead, [id]: offsetMs },
+      }));
+      if (!getState().meetings[id]?.loaded) void actions.loadMeeting(id);
+    },
   };
 
   return { ...store, actions };

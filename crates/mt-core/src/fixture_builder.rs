@@ -286,6 +286,7 @@ pub fn fixture_lines() -> Vec<TranscriptLine> {
                 words,
                 engine: "orukeet/online_ws".to_owned(),
                 truncated: i == last,
+                asr_text: None,
             }
         })
         .collect()
@@ -476,6 +477,7 @@ pub fn build_fixture_root(dir: &Utf8Path) -> Result<MeetingId> {
         lines,
         torn_tail: false,
         frames,
+        marks: Vec::new(),
     };
     store.render_markdown(&loaded)?;
 

@@ -2,6 +2,7 @@
 //! `{code, message}` (`mt_core::ipc::InvokeError`).
 
 pub mod audio;
+pub mod extras;
 pub mod library;
 pub mod live;
 pub mod mcp;
@@ -99,5 +100,29 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         live::show_test_card,
         mcp::get_claude_desktop_status,
         mcp::connect_claude_desktop,
+        extras::edit_segment_text,
+        extras::revert_segment_text,
+        extras::delete_segments,
+        extras::list_marks,
+        extras::add_mark,
+        extras::set_mark_note,
+        extras::delete_mark,
+        extras::get_vocabulary,
+        extras::set_vocabulary,
+        extras::dismiss_vocabulary_suggestion,
+        extras::apply_vocabulary_to_past,
+        extras::list_people,
+        extras::get_person,
+        extras::get_person_lines,
+        extras::add_person,
+        extras::update_person,
+        extras::merge_people,
+        extras::remove_person,
+        extras::get_automation,
+        extras::set_automation,
+        extras::choose_export_folder,
+        extras::export_now,
+        extras::export_all,
+        extras::test_meeting_hook,
     ]
 }

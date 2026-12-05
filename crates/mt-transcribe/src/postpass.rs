@@ -446,6 +446,7 @@ mod tests {
             words: vec![],
             engine: "test".into(),
             truncated: false,
+            asr_text: None,
         }
     }
 

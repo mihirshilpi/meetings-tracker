@@ -9,6 +9,7 @@
 import type {
   AppInfo,
   Appearance,
+  Automation,
   Backend,
   CommandArgs,
   CommandName,
@@ -16,18 +17,25 @@ import type {
   EngineId,
   EventHandler,
   EventName,
+  ExportAllResult,
   ExportKind,
   Frame,
   HudAction,
+  HookTestResult,
   HudVariant,
   ListMeetingsResult,
   ClaudeDesktopStatus,
+  Mark,
   McpCheck,
   McpConfig,
   MeetingDetail,
   ModelsInfo,
   PermissionKind,
   Permissions,
+  Person,
+  PersonDetail,
+  PersonLines,
+  PersonSummary,
   RecordingStateSnapshot,
   SearchResult,
   Segment,
@@ -36,8 +44,11 @@ import type {
   SidebarScope,
   StorageInfo,
   Suggestion,
+  Term,
   UiState,
   Unsubscribe,
+  VocabularyApplied,
+  VocabularyView,
 } from "./types";
 import { createTauriBackend } from "./tauri";
 import { createMockBackend } from "./mock";
@@ -159,6 +170,51 @@ export const getAppInfo = (): Promise<AppInfo> => invoke("get_app_info", undefin
 export const openSettings = (pane?: SettingsPaneId): Promise<void> => invoke("open_settings", pane === undefined ? {} : { pane });
 export const openOnboarding = (): Promise<void> => invoke("open_onboarding", undefined);
 export const closeOnboarding = (): Promise<void> => invoke("close_onboarding", undefined);
+
+/* ───────────── Transcript editing and marks ───────────── */
+
+export const editSegmentText = (id: string, segmentId: string, text: string): Promise<Segment> =>
+  invoke("edit_segment_text", { id, segment_id: segmentId, text });
+export const revertSegmentText = (id: string, segmentId: string): Promise<Segment> =>
+  invoke("revert_segment_text", { id, segment_id: segmentId });
+export const deleteSegments = (id: string, segmentIds: readonly string[]): Promise<void> =>
+  invoke("delete_segments", { id, segment_ids: [...segmentIds] });
+export const listMarks = (id: string): Promise<Mark[]> => invoke("list_marks", { id });
+/** Without `offsetMs`, marks the current moment of the live recording. */
+export const addMark = (id: string, offsetMs?: number, note?: string): Promise<Mark | null> =>
+  invoke("add_mark", { id, ...(offsetMs === undefined ? {} : { offset_ms: Math.round(offsetMs) }), ...(note ? { note } : {}) });
+export const setMarkNote = (id: string, markId: string, note: string | null): Promise<Mark> =>
+  invoke("set_mark_note", { id, mark_id: markId, note });
+export const deleteMark = (id: string, markId: string): Promise<void> => invoke("delete_mark", { id, mark_id: markId });
+
+/* ───────────── Vocabulary ───────────── */
+
+export const getVocabulary = (): Promise<VocabularyView> => invoke("get_vocabulary", undefined);
+export const setVocabulary = (terms: Term[]): Promise<VocabularyView> => invoke("set_vocabulary", { terms });
+export const dismissVocabularySuggestion = (from: string, term: string): Promise<VocabularyView> =>
+  invoke("dismiss_vocabulary_suggestion", { from, term });
+export const applyVocabularyToPast = (): Promise<VocabularyApplied> => invoke("apply_vocabulary_to_past", undefined);
+
+/* ───────────── People ───────────── */
+
+export const listPeople = (): Promise<PersonSummary[]> => invoke("list_people", undefined);
+export const getPerson = (id: string): Promise<PersonDetail> => invoke("get_person", { id });
+export const getPersonLines = (id: string, query?: string, limit = 100, offset = 0): Promise<PersonLines> =>
+  invoke("get_person_lines", { id, ...(query ? { query } : {}), limit, offset });
+export const addPerson = (name: string): Promise<Person> => invoke("add_person", { name });
+export const updatePerson = (id: string, patch: { name?: string; aliases?: string[]; hidden?: boolean }): Promise<Person> =>
+  invoke("update_person", { id, ...patch });
+export const mergePeople = (into: string, from: string): Promise<Person> => invoke("merge_people", { into, from });
+export const removePerson = (id: string): Promise<void> => invoke("remove_person", { id });
+
+/* ───────────── Automation: mark shortcut, auto-export, meeting-ended hook ───────────── */
+
+export const getAutomation = (): Promise<Automation> => invoke("get_automation", undefined);
+export const setAutomation = (patch: Partial<Automation>): Promise<Automation> => invoke("set_automation", patch);
+export const chooseExportFolder = (): Promise<string | null> => invoke("choose_export_folder", undefined);
+export const exportNow = (id: string): Promise<string | null> => invoke("export_now", { id });
+export const exportAll = (): Promise<ExportAllResult> => invoke("export_all", undefined);
+export const testMeetingHook = (): Promise<HookTestResult> => invoke("test_meeting_hook", undefined);
 
 /** Convenience for the detail toolbar's ⤓ menu. */
 export function runExport(id: string, kind: ExportKind): Promise<void> {

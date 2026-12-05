@@ -1,10 +1,12 @@
 //! Meeting folder formats and the `MeetingStore` facade (BACKEND-SPEC 1.1.6–1.1.12, 5.1–5.8).
 
 pub mod atomic;
+pub mod edits;
 pub mod frames;
 pub mod journal;
 pub mod layout;
 pub mod markdown;
+pub mod marks;
 pub mod meeting_json;
 pub mod speakers;
 pub mod transcript;
@@ -16,9 +18,11 @@ use crate::ipc::{self, SpeakerSource};
 use crate::paths::AppPaths;
 use crate::{Error, Result};
 use atomic::{atomic_write, io_err};
+use edits::{EditBy, EditOp, EditRecord, SegmentRef, append_edits};
 use frames::FrameIndex;
 use layout::{AUDIO_DIR, FRAMES_DIR, THUMBS_DIR, TRANSCRIPT_MD};
 use markdown::{MarkdownOptions, render_transcript_md_in};
+use marks::Mark;
 use meeting_json::{MeetingJson, TitleSource};
 use speakers::{SpeakerStats, SpeakerTable};
 use transcript::{TranscriptLine, read_transcript, rewrite_transcript};
@@ -44,6 +48,8 @@ pub struct LoadedMeeting {
     /// `transcript.jsonl` ended with a torn line (crash); `lines` holds what parsed.
     pub torn_tail: bool,
     pub frames: FrameIndex,
+    /// Flagged moments (`marks.jsonl`), ordered by time.
+    pub marks: Vec<Mark>,
 }
 
 impl LoadedMeeting {
@@ -108,7 +114,9 @@ impl MeetingStore {
         let (lines, torn_tail) = read_transcript(&dir)?;
         let frames = FrameIndex::load(&dir)?;
         let speakers = SpeakerTable::from_json(&meeting);
+        let marks = marks::read_marks(&dir)?;
         Ok(LoadedMeeting {
+            marks,
             id: id.clone(),
             dir,
             meeting,
@@ -164,6 +172,13 @@ impl MeetingStore {
         }
         let mut loaded = self.open(id)?;
         let (surviving, removed) = loaded.speakers.rename(key, name)?;
+        // Everything that now carries the name: the renamed speaker's lines plus, on a merge, the other one's.
+        let named: Vec<SegmentRef> = loaded
+            .lines
+            .iter()
+            .filter(|l| l.speaker_key == surviving || Some(&l.speaker_key) == removed.as_ref())
+            .map(SegmentRef::of)
+            .collect();
         let mut relabels = Vec::new();
         if let Some(removed) = removed {
             for l in loaded.lines.iter_mut().filter(|l| l.speaker_key == removed) {
@@ -176,6 +191,14 @@ impl MeetingStore {
             }
         }
         self.persist_relabel(&mut loaded)?;
+        self.log_edits(
+            &loaded.dir,
+            vec![EditOp::SetSpeaker {
+                segments: named,
+                name: loaded.speakers.display_name(&surviving),
+                whole_speaker: true,
+            }],
+        );
         tracing::info!(meeting = %id, key = %key, surviving = %surviving, moved = relabels.len(), "speaker renamed");
         Ok((loaded.speakers, relabels, loaded.lines))
     }
@@ -199,6 +222,12 @@ impl MeetingStore {
         let target = loaded.speakers.key_for_user_name(name)?;
         let mut relabels = Vec::new();
         let mut vacated = Vec::new();
+        let moved: Vec<SegmentRef> = loaded
+            .lines
+            .iter()
+            .filter(|l| segment_ids.contains(&l.id))
+            .map(SegmentRef::of)
+            .collect();
         for l in loaded
             .lines
             .iter_mut()
@@ -217,8 +246,204 @@ impl MeetingStore {
             loaded.speakers.remove_unused(&k, &stats);
         }
         self.persist_relabel(&mut loaded)?;
+        self.log_edits(
+            &loaded.dir,
+            vec![EditOp::SetSpeaker {
+                segments: moved,
+                name: loaded.speakers.display_name(&target),
+                whole_speaker: false,
+            }],
+        );
         tracing::info!(meeting = %id, target = %target, moved = relabels.len(), "segments relabelled");
         Ok((loaded.speakers, relabels, loaded.lines))
+    }
+
+    /// Appends to the edit log. The edit itself is already on disk, so a log failure is reported, not returned.
+    fn log_edits(&self, dir: &Utf8Path, ops: Vec<EditOp>) {
+        let records: Vec<EditRecord> = ops.into_iter().map(EditRecord::now).collect();
+        if let Err(e) = append_edits(dir, &records) {
+            tracing::warn!(%dir, error = %e, "edit log: append failed");
+        }
+    }
+
+    /// Replaces the text of one line (`by` says whether the user typed it or the vocabulary pass made it). The
+    /// recogniser's wording is kept in `asr_text`. Text is trimmed and collapsed to one line; an empty text is
+    /// rejected (delete the line instead). Returns the meeting as it now stands and whether anything changed.
+    pub fn edit_segment_text(
+        &self,
+        id: &MeetingId,
+        segment_id: &SegmentId,
+        text: &str,
+        by: EditBy,
+    ) -> Result<(LoadedMeeting, bool)> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return Err(Error::Settings("transcript text must not be empty".into()));
+        }
+        let mut loaded = self.open(id)?;
+        let line = loaded
+            .lines
+            .iter_mut()
+            .find(|l| &l.id == segment_id)
+            .ok_or_else(|| Error::InvalidId(segment_id.to_string()))?;
+        if !line.set_text(&text) {
+            return Ok((loaded, false));
+        }
+        let segment = SegmentRef::of(line);
+        self.persist_text(&mut loaded)?;
+        self.log_edits(&loaded.dir, vec![EditOp::SetText { segment, text, by }]);
+        tracing::info!(meeting = %id, segment = %segment_id, ?by, "segment text edited");
+        Ok((loaded, true))
+    }
+
+    /// Puts the recogniser's wording back on one line. Returns the meeting and whether anything changed.
+    pub fn revert_segment_text(
+        &self,
+        id: &MeetingId,
+        segment_id: &SegmentId,
+    ) -> Result<(LoadedMeeting, bool)> {
+        let mut loaded = self.open(id)?;
+        let line = loaded
+            .lines
+            .iter_mut()
+            .find(|l| &l.id == segment_id)
+            .ok_or_else(|| Error::InvalidId(segment_id.to_string()))?;
+        if !line.revert_text() {
+            return Ok((loaded, false));
+        }
+        let segment = SegmentRef::of(line);
+        self.persist_text(&mut loaded)?;
+        self.log_edits(&loaded.dir, vec![EditOp::RevertText { segment }]);
+        tracing::info!(meeting = %id, segment = %segment_id, "segment text reverted");
+        Ok((loaded, true))
+    }
+
+    /// Removes `segment_ids` from the transcript for good: the words leave transcript.jsonl and transcript.md, and
+    /// the edit log records only ids and times. Speakers left without lines are dropped (except "me"). Unknown ids
+    /// are `Error::InvalidId`.
+    pub fn delete_segments(
+        &self,
+        id: &MeetingId,
+        segment_ids: &[SegmentId],
+    ) -> Result<LoadedMeeting> {
+        let mut loaded = self.open(id)?;
+        if let Some(missing) = segment_ids
+            .iter()
+            .find(|s| !loaded.lines.iter().any(|l| &l.id == *s))
+        {
+            return Err(Error::InvalidId(missing.to_string()));
+        }
+        let (gone, kept): (Vec<TranscriptLine>, Vec<TranscriptLine>) =
+            std::mem::take(&mut loaded.lines)
+                .into_iter()
+                .partition(|l| segment_ids.contains(&l.id));
+        loaded.lines = kept;
+        let stats = loaded.stats();
+        for l in &gone {
+            loaded.speakers.remove_unused(&l.speaker_key, &stats);
+        }
+        self.persist_relabel(&mut loaded)?;
+        self.log_edits(
+            &loaded.dir,
+            vec![EditOp::Delete {
+                segments: gone.iter().map(SegmentRef::of).collect(),
+            }],
+        );
+        tracing::info!(meeting = %id, removed = gone.len(), "segments deleted");
+        Ok(loaded)
+    }
+
+    /// Rewrites transcript.jsonl and transcript.md after a text change (speakers and meeting.json are untouched).
+    fn persist_text(&self, loaded: &mut LoadedMeeting) -> Result<()> {
+        transcript::sort_lines(&mut loaded.lines);
+        rewrite_transcript(&loaded.dir, &loaded.lines)?;
+        self.render_markdown(loaded)
+    }
+
+    /// Runs `correct` over every line the user has not edited by hand and applies what it changes, as one rewrite.
+    /// `correct` gets the recogniser's wording and returns the corrected text (or the same text). A line whose
+    /// current text came from an earlier vocabulary pass is corrected again from the recogniser's wording, so
+    /// removing a term undoes its corrections. Returns the meeting and how many lines changed.
+    pub fn apply_text_corrections(
+        &self,
+        id: &MeetingId,
+        correct: &dyn Fn(&str) -> String,
+    ) -> Result<(LoadedMeeting, usize)> {
+        let mut loaded = self.open(id)?;
+        let by_hand: std::collections::HashSet<SegmentId> = edits::read_edits(&loaded.dir)?
+            .into_iter()
+            .fold(std::collections::HashSet::new(), |mut set, r| {
+                match r.op {
+                    EditOp::SetText {
+                        segment,
+                        by: EditBy::User,
+                        ..
+                    } => {
+                        set.insert(segment.id);
+                    }
+                    EditOp::RevertText { segment } => {
+                        set.remove(&segment.id);
+                    }
+                    _ => {}
+                }
+                set
+            });
+        let mut ops = Vec::new();
+        for l in loaded.lines.iter_mut().filter(|l| !by_hand.contains(&l.id)) {
+            let original = l.asr_text.clone().unwrap_or_else(|| l.text.clone());
+            let corrected = correct(&original);
+            if corrected.trim().is_empty() {
+                continue;
+            }
+            if l.set_text(&corrected) {
+                ops.push(EditOp::SetText {
+                    segment: SegmentRef::of(l),
+                    text: corrected,
+                    by: EditBy::Vocabulary,
+                });
+            }
+        }
+        let changed = ops.len();
+        if changed > 0 {
+            self.persist_text(&mut loaded)?;
+            self.log_edits(&loaded.dir, ops);
+            tracing::info!(meeting = %id, changed, "vocabulary corrections applied");
+        }
+        Ok((loaded, changed))
+    }
+
+    /// Adds a mark at `offset_ms` and re-renders transcript.md.
+    pub fn add_mark(&self, id: &MeetingId, offset_ms: u64, note: Option<&str>) -> Result<Mark> {
+        let dir = self.meeting_dir(id);
+        if id.is_test() || !dir.is_dir() {
+            return Err(Error::MeetingNotFound(id.clone()));
+        }
+        let mark = marks::add_mark(&dir, offset_ms, note)?;
+        self.rerender(id);
+        Ok(mark)
+    }
+
+    /// Sets or clears a mark's note and re-renders transcript.md.
+    pub fn set_mark_note(&self, id: &MeetingId, mark_id: &str, note: Option<&str>) -> Result<Mark> {
+        let mark = marks::set_mark_note(&self.meeting_dir(id), mark_id, note)?;
+        self.rerender(id);
+        Ok(mark)
+    }
+
+    /// Removes a mark and re-renders transcript.md. Returns whether it existed.
+    pub fn delete_mark(&self, id: &MeetingId, mark_id: &str) -> Result<bool> {
+        let removed = marks::delete_mark(&self.meeting_dir(id), mark_id)?;
+        if removed {
+            self.rerender(id);
+        }
+        Ok(removed)
+    }
+
+    /// Best-effort transcript.md refresh after a change that is already safely on disk.
+    fn rerender(&self, id: &MeetingId) {
+        if let Err(e) = self.open(id).and_then(|l| self.render_markdown(&l)) {
+            tracing::warn!(meeting = %id, error = %e, "transcript.md: re-render failed");
+        }
     }
 
     /// Refreshes denormalised names, rewrites transcript.jsonl and meeting.json, re-renders transcript.md.
@@ -254,7 +479,10 @@ impl MeetingStore {
             &loaded.speakers,
             &loaded.lines,
             &loaded.frames,
-            &MarkdownOptions::default(),
+            &MarkdownOptions {
+                marks: loaded.marks.clone(),
+                ..MarkdownOptions::default()
+            },
             Some(&loaded.dir),
         );
         atomic_write(&loaded.dir.join(TRANSCRIPT_MD), md.as_bytes())
@@ -454,5 +682,112 @@ mod tests {
         assert!(!has_audio(&dir));
         std::fs::write(dir.join(AUDIO_DIR).join("system.wav"), [0u8; 10]).expect("write");
         assert!(has_audio(&dir));
+    }
+
+    #[test]
+    fn edit_revert_delete_and_log() {
+        let (_tmp, store, id) = fixture();
+        let loaded = store.open(&id).unwrap();
+        let first = loaded.lines[0].clone();
+        let second = loaded.lines[1].clone();
+        let n = loaded.lines.len();
+
+        let (after, changed) = store
+            .edit_segment_text(&id, &first.id, "  Corrected\n text ", EditBy::User)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(after.lines[0].text, "Corrected text");
+        assert_eq!(
+            after.lines[0].asr_text.as_deref(),
+            Some(first.text.as_str())
+        );
+        let md = std::fs::read_to_string(after.dir.join(TRANSCRIPT_MD)).unwrap();
+        assert!(md.contains("Corrected text"));
+        let (_, changed) = store
+            .edit_segment_text(&id, &first.id, "Corrected text", EditBy::User)
+            .unwrap();
+        assert!(!changed);
+        assert!(
+            store
+                .edit_segment_text(&id, &first.id, "  ", EditBy::User)
+                .is_err()
+        );
+
+        let (after, changed) = store.revert_segment_text(&id, &first.id).unwrap();
+        assert!(changed);
+        assert_eq!(after.lines[0].text, first.text);
+        assert!(!store.revert_segment_text(&id, &first.id).unwrap().1);
+
+        let after = store
+            .delete_segments(&id, std::slice::from_ref(&second.id))
+            .unwrap();
+        assert_eq!(after.lines.len(), n - 1);
+        let reopened = store.open(&id).unwrap();
+        assert!(reopened.lines.iter().all(|l| l.id != second.id));
+        let md = std::fs::read_to_string(reopened.dir.join(TRANSCRIPT_MD)).unwrap();
+        assert!(
+            !md.contains(second.text.trim()),
+            "deleted words stay in transcript.md"
+        );
+        let log =
+            std::fs::read_to_string(reopened.dir.join(layout::TRANSCRIPT_EDITS_JSONL)).unwrap();
+        assert!(
+            !log.contains(second.text.trim()),
+            "deleted words must not be logged"
+        );
+        let ops: Vec<_> = edits::read_edits(&reopened.dir).unwrap();
+        assert_eq!(ops.len(), 3);
+        assert!(matches!(ops[2].op, EditOp::Delete { .. }));
+        assert!(matches!(
+            store.delete_segments(&id, std::slice::from_ref(&second.id)),
+            Err(Error::InvalidId(_))
+        ));
+    }
+
+    #[test]
+    fn corrections_skip_hand_edited_lines_and_can_be_undone() {
+        let (_tmp, store, id) = fixture();
+        let loaded = store.open(&id).unwrap();
+        let hand = loaded.lines[0].id.clone();
+        store
+            .edit_segment_text(&id, &hand, "typed by hand", EditBy::User)
+            .unwrap();
+        let shout = |t: &str| t.to_uppercase();
+        let (after, changed) = store.apply_text_corrections(&id, &shout).unwrap();
+        assert_eq!(changed, after.lines.len() - 1);
+        assert_eq!(after.lines[0].text, "typed by hand");
+        assert!(
+            after.lines[1..]
+                .iter()
+                .all(|l| l.text == l.text.to_uppercase())
+        );
+        // A pass that changes nothing restores the recogniser's wording everywhere it had been corrected.
+        let same = |t: &str| t.to_owned();
+        let (after, changed) = store.apply_text_corrections(&id, &same).unwrap();
+        assert_eq!(changed, after.lines.len() - 1);
+        assert!(after.lines[1..].iter().all(|l| l.asr_text.is_none()));
+        assert_eq!(after.lines[0].text, "typed by hand");
+    }
+
+    #[test]
+    fn renames_are_logged_and_marks_render() {
+        let (_tmp, store, id) = fixture();
+        let loaded = store.open(&id).unwrap();
+        let seg = loaded.lines[0].id.clone();
+        store
+            .rename_segments(&id, std::slice::from_ref(&seg), "Priya")
+            .unwrap();
+        let ops = edits::read_edits(&loaded.dir).unwrap();
+        assert!(matches!(
+            &ops[0].op,
+            EditOp::SetSpeaker { segments, name, whole_speaker: false } if segments.len() == 1 && name == "Priya"
+        ));
+        let mark = store.add_mark(&id, 1_000, Some("check this")).unwrap();
+        let md = std::fs::read_to_string(loaded.dir.join(TRANSCRIPT_MD)).unwrap();
+        assert!(md.contains("Marked** — check this"), "{md}");
+        store.set_mark_note(&id, &mark.id, None).unwrap();
+        assert!(store.delete_mark(&id, &mark.id).unwrap());
+        let md = std::fs::read_to_string(loaded.dir.join(TRANSCRIPT_MD)).unwrap();
+        assert!(!md.contains("Marked**"));
     }
 }

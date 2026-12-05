@@ -1595,6 +1595,14 @@ impl RecordingController {
         })
     }
 
+    /// The live meeting, its folder and how far into it we are now, for a mark (`None` while idle or during the
+    /// test recording).
+    pub fn live_position(&self) -> Option<(MeetingId, u64)> {
+        let info = self.info.lock().clone().filter(|i| !i.test)?;
+        let now_ms = u64::try_from((Utc::now() - info.started_at).num_milliseconds()).unwrap_or(0);
+        Some((info.meeting_id.clone(), now_ms))
+    }
+
     /// The live meeting and its call (`None` while idle or during the test recording).
     pub fn live_meeting(&self) -> Option<(MeetingId, Option<CallId>)> {
         self.info

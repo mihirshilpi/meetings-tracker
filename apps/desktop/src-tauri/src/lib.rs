@@ -17,6 +17,7 @@ pub mod logging;
 pub mod permissions;
 pub mod platform_api;
 pub mod recording;
+pub mod search;
 pub mod state;
 pub mod storage;
 pub mod tray;
@@ -178,6 +179,7 @@ pub fn run() {
                 tracing::error!(error = %e, "bootstrap failed");
                 Box::new(e) as Box<dyn std::error::Error>
             })?;
+            search::spawn_indexer(state.index.clone(), state.paths.read().models_dir.clone());
             app.manage(state);
             state::post_setup(&handle).map_err(|e| {
                 tracing::error!(error = %e, "post-setup failed");

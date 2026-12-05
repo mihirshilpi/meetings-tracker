@@ -8,6 +8,7 @@ rust-version.workspace = true
 [features]
 default = []
 test-util = ["dep:tempfile"]          # fixture_builder (section 8.4)
+semantic = ["dep:model2vec-rs"]       # on-device embedding model for search by meaning (docs/SEARCH.md)
 
 [dependencies]
 anyhow.workspace = true
@@ -33,6 +34,8 @@ image_hasher.workspace = true
 hound.workspace = true
 symphonia.workspace = true
 tempfile = { workspace = true, optional = true }
+# Pure-Rust static embeddings; `local-only` compiles out every network path.
+model2vec-rs = { version = "0.5", default-features = false, features = ["local-only", "fancy-regex"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true          # kill a timed-out hook command with its children

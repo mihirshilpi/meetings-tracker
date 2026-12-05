@@ -53,6 +53,12 @@ fn main() -> anyhow::Result<()> {
         SearchHitKind,
         SearchHit,
         SearchGroup,
+        SearchMatch,
+        SearchChip,
+        SearchInfo,
+        SearchFilters,
+        SearchFacet,
+        SearchFacets,
         Appearance,
         // 10.4 settings
         OnCall,

@@ -18,7 +18,10 @@ use chrono::{DateTime, Utc};
 use mt_core::groups::{GROUPS_FILE, GroupsFile};
 use mt_core::ids::MeetingId;
 use mt_core::index::Index;
+use mt_core::index::advanced::{SearchOrder, SearchRequest};
 use mt_core::index::queries::{MAX_SEARCH_LIMIT, fts_match_expression};
+use mt_core::index::query_lang;
+use mt_core::index::semantic::{SharedEmbedder, load_search_model};
 use mt_core::ipc::{self, SearchHitKind, SidebarScope};
 use mt_core::paths::AppPaths;
 use mt_core::store::frames::{FrameEntry, FrameIndex};
@@ -104,6 +107,12 @@ pub(crate) struct SearchFilter {
     pub query: String,
     pub limit: usize,
     pub range: ListFilter,
+    /// Structured filters (speaker, app, group, kind); the query may carry more in the query language.
+    pub filters: ipc::SearchFilters,
+    /// Best match first (true) or newest meeting first.
+    pub by_relevance: bool,
+    /// Let search by meaning join the ranking when the on-device model is installed.
+    pub semantic: bool,
 }
 
 /// Hits of one meeting with the meeting's start (for newest-first ordering) and id.
@@ -130,6 +139,8 @@ pub(crate) struct Catalog {
     index: Mutex<IndexSlot>,
     /// Per-meeting speaker statistics, valid while the folder's mtime is unchanged.
     people: Mutex<HashMap<MeetingId, CachedPeople>>,
+    /// The on-device embedding model, loaded on the first search that wants it (`None`: not installed).
+    embedder: std::sync::OnceLock<Option<SharedEmbedder>>,
 }
 
 /// Folder mtime the statistics were computed at, and the statistics.
@@ -167,6 +178,7 @@ impl Catalog {
             root,
             index: Mutex::new(IndexSlot::default()),
             people: Mutex::new(HashMap::new()),
+            embedder: std::sync::OnceLock::new(),
         };
         let has_index = catalog.slot().index.is_some();
         tracing::info!(root = %catalog.root, has_index, "catalog opened");
@@ -668,8 +680,10 @@ impl Catalog {
     /// `search_transcripts`: index hits for fresh meetings, a folder scan for the rest; newest meeting first, at
     /// most `filter.limit` hits.
     pub(crate) fn search(&self, filter: &SearchFilter) -> Result<Vec<McpSearchHit>, ErrorData> {
-        let words = text::query_words(&filter.query);
-        if words.is_empty() {
+        let parsed = query_lang::parse(&filter.query, &filter.filters, Utc::now(), &Utc);
+        // The folder scan (meetings the index has not caught up with) matches plain words only.
+        let words = text::query_words(&parsed.free_text());
+        if words.is_empty() && !parsed.has_filters() {
             return Ok(Vec::new());
         }
         let dirs = self.meeting_dirs()?;
@@ -689,7 +703,7 @@ impl Catalog {
 
         let mut groups: Vec<HitGroup> = Vec::new();
         if !fresh.is_empty() {
-            match self.index_search(&filter.query, &fresh, &filter.range) {
+            match self.index_search(filter, &fresh) {
                 Some(g) => groups.extend(g),
                 None => {
                     // The index failed mid-call: scan those folders too.
@@ -697,9 +711,13 @@ impl Catalog {
                 }
             }
         }
+        // Meetings the index does not cover yet: plain word scan. Filters other than the date range need the
+        // index, so with such filters these meetings are left out rather than matched wrongly.
+        let scannable = !words.is_empty() && !parsed.has_filters();
+        let mut scanned_groups: Vec<HitGroup> = Vec::new();
         let mut scanned = 0usize;
         for (id, dir) in &dirs {
-            if fresh.contains(id) || !filter.range.may_admit_id(id) {
+            if !scannable || fresh.contains(id) || !filter.range.may_admit_id(id) {
                 continue;
             }
             if scanned >= filter.limit {
@@ -707,10 +725,34 @@ impl Catalog {
             }
             if let Some(group) = scan_folder(&self.store, id, dir, &words, &filter.range) {
                 scanned += group.2.len();
-                groups.push(group);
+                scanned_groups.push(group);
             }
         }
+        if filter.by_relevance {
+            // The index returns its groups best first; scanned meetings (rare, and unranked) follow, newest first.
+            scanned_groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            groups.extend(scanned_groups);
+            return Ok(groups
+                .into_iter()
+                .flat_map(|(_, _, hits)| hits)
+                .take(filter.limit)
+                .collect());
+        }
+        groups.extend(scanned_groups);
         Ok(flatten_groups(groups, filter.limit))
+    }
+
+    /// The embedding model, when installed (looked up once per process).
+    fn embedder(&self) -> Option<SharedEmbedder> {
+        self.embedder
+            .get_or_init(|| {
+                let models_dir = match std::env::var("MT_MODELS_DIR") {
+                    Ok(dir) if !dir.is_empty() => Utf8PathBuf::from(dir),
+                    _ => AppPaths::discover().ok()?.models_dir,
+                };
+                load_search_model(&models_dir)
+            })
+            .clone()
     }
 
     fn search_folders_only(
@@ -736,17 +778,30 @@ impl Catalog {
         Ok(flatten_groups(groups, filter.limit))
     }
 
-    /// FTS search restricted to `fresh` meetings; `None` when the index failed.
+    /// Index search restricted to `fresh` meetings; `None` when the index failed.
     fn index_search(
         &self,
-        query: &str,
+        filter: &SearchFilter,
         fresh: &HashSet<MeetingId>,
-        range: &ListFilter,
     ) -> Option<Vec<HitGroup>> {
+        let range = &filter.range;
+        let embedder = filter.semantic.then(|| self.embedder()).flatten();
         let result = {
             let slot = self.slot();
             let index = slot.index.as_ref()?;
-            index.search(query, SidebarScope::All, MAX_SEARCH_LIMIT, Utc::now(), 0)
+            let req = SearchRequest {
+                query: &filter.query,
+                scope: None,
+                filters: filter.filters.clone(),
+                limit: MAX_SEARCH_LIMIT,
+                order: if filter.by_relevance {
+                    SearchOrder::Relevance
+                } else {
+                    SearchOrder::Newest
+                },
+                embedder: embedder.as_deref(),
+            };
+            index.search_query(&req, Utc::now(), &Utc)
         };
         let result = match result {
             Ok(r) => r,
@@ -775,6 +830,7 @@ impl Catalog {
                     mm_ss: String::new(),
                     context_before: Vec::new(),
                     context_after: Vec::new(),
+                    matched: h.matched,
                 })
                 .collect();
             if !hits.is_empty() {
@@ -903,6 +959,7 @@ fn scan_folder(
     }
     let hit =
         |offset_ms: u64, speaker: String, snippet: String, kind: SearchHitKind| McpSearchHit {
+            matched: ipc::SearchMatch::Keyword,
             meeting_id: id.clone(),
             title: m.title.clone(),
             started_at: m.started_at,

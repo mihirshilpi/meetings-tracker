@@ -195,7 +195,78 @@ pub struct SearchHit {
     pub speaker: String,
     pub snippet_html: String,
     pub kind: SearchHitKind,
+    /// How the hit was found (docs/SEARCH.md). Keyword hits carry `<b>` markers; meaning-only hits do not.
+    #[serde(default)]
+    pub matched: SearchMatch,
+    /// Basename of the snapshot for `frame` hits (`frames/<file>`), so the UI can show its thumbnail.
+    #[serde(default)]
+    pub frame_file: Option<String>,
 }
+
+/// How a search hit was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMatch { #[default] Keyword, Semantic, Both }
+
+/// One filter the search understood, echoed back so the UI can show it as a removable chip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchChip {
+    /// "speaker", "app", "group", "after", "before", "on" or "in".
+    pub key: String,
+    /// The value as typed (or as passed in `filters`).
+    pub value: String,
+    /// The exact query text that produced the chip (empty for chips that came from `filters`).
+    pub raw: String,
+}
+
+/// What the search did with the query (docs/SEARCH.md).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SearchInfo {
+    /// Lowercased words to highlight in an opened transcript (filters and excluded words removed).
+    pub terms: Vec<String>,
+    pub chips: Vec<SearchChip>,
+    /// True when search by meaning took part in the ranking.
+    pub semantic: bool,
+    /// Short human-readable notes, e.g. a filter value that could not be understood.
+    pub notes: Vec<String>,
+}
+
+/// Structured search filters. Every list is "any of"; the different filters combine with AND.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SearchFilters {
+    /// Speaker names (case-insensitive substring).
+    pub speakers: Vec<String>,
+    /// "teams" or "manual".
+    pub apps: Vec<String>,
+    /// Group names or ids; "none" means ungrouped.
+    pub groups: Vec<String>,
+    /// Only meetings that started at or after this (RFC 3339, "YYYY-MM-DD", "today", "7d", ...).
+    pub after: Option<String>,
+    /// Only meetings that started before this.
+    pub before: Option<String>,
+    /// Limit hits to these kinds; empty means all.
+    pub kinds: Vec<SearchHitKind>,
+    /// Limit the search to one meeting.
+    pub meeting_id: Option<MeetingId>,
+}
+
+/// Values the search filters can take, for autocomplete.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SearchFacets {
+    /// Named speakers, most meetings first.
+    pub speakers: Vec<SearchFacet>,
+    pub apps: Vec<SearchFacet>,
+    /// Empty until the app has meeting groups.
+    pub groups: Vec<SearchFacet>,
+    /// True when the on-device model for search by meaning is installed.
+    pub semantic_ready: bool,
+    /// Meetings still waiting to be prepared for search by meaning.
+    pub semantic_pending: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchFacet { pub value: String, pub meetings: u32 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchGroup { pub meeting: MeetingSummary, pub hits: Vec<SearchHit>, pub total: u32 }
@@ -281,7 +352,14 @@ pub type GroupsChangedEvent = GroupList;
 pub struct MeetingList { pub rows: Vec<MeetingSummary>, pub count: u64, pub bytes: u64 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SearchResult { pub groups: Vec<SearchGroup>, pub meetings: u32, pub hits: u32 }
+pub struct SearchResult {
+    pub groups: Vec<SearchGroup>,
+    pub meetings: u32,
+    pub hits: u32,
+    /// Present for searches run through the query language (docs/SEARCH.md).
+    #[serde(default)]
+    pub info: Option<SearchInfo>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -379,7 +457,7 @@ impl Default for UiState {
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct ListMeetingsArgs { pub scope: SidebarScope, #[serde(default)] pub group_id: Option<String> }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct IdArgs { pub id: MeetingId }
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct GetTranscriptArgs { pub id: MeetingId, pub from_ms: Option<u64>, pub to_ms: Option<u64> }
-#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SearchArgs { pub query: String, pub scope: SearchScope, pub limit: Option<u32> }
+#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct SearchArgs { pub query: String, pub scope: SearchScope, pub limit: Option<u32>, #[serde(default)] pub filters: Option<SearchFilters>, #[serde(default)] pub semantic: Option<bool> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)] #[serde(rename_all = "snake_case")]
 pub enum SearchScope { All, Today, Week }      // UI-SPEC: SidebarScope | "all" — identical value set, kept separate for clarity
 #[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct GetRecentSegmentsArgs { pub id: MeetingId, pub limit: u32 }

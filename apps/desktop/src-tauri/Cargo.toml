@@ -25,7 +25,7 @@ desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-de
 tauri-build.workspace = true
 
 [dependencies]
-mt-core.workspace = true
+mt-core = { workspace = true, features = ["semantic"] }
 mt-capture.workspace = true
 mt-transcribe.workspace = true
 mt-live.workspace = true

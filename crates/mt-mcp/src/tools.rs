@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use base64::Engine as _;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use mt_core::ids::{MeetingId, SpeakerKey};
-use mt_core::ipc::{App, SearchHitKind, Speaker};
+use mt_core::ipc::{App, SearchHitKind, SearchMatch, Speaker};
 use mt_core::store::LoadedMeeting;
 use mt_core::store::markdown::{MarkdownOptions, render_transcript_md_in};
 use mt_core::store::transcript::{TranscriptLine, filter_range};
@@ -77,18 +77,24 @@ speech recognition: expect occasional misheard words, especially names and jargo
 transcription was cut off. Read-only.";
 
 /// `search_transcripts` description shown to the model.
-pub const SEARCH_TRANSCRIPTS_DESCRIPTION: &str = "Full-text search across every meeting: spoken transcript text, \
-meeting titles and participant names, and the window titles of screen snapshots. All words must match, each as a \
-prefix (\"deploy\" also finds \"deployment\"); no quotes or boolean operators needed. Returns one page of hits \
-grouped by meeting, newest meeting first, each with meeting_id, the meeting title and started_at, offset_ms \
-(milliseconds from that meeting's start) and mm_ss, speaker, and a short snippet with the matched words in **bold**. \
-kind is \"segment\" (something said), \"title\" (the meeting title or a participant matched; offset 0) or \"frame\" (a \
-screen snapshot's window title; use get_frames/get_frame to see it). Use it to find where a project, customer, \
-decision, deadline or person came up across meetings. Narrow with `speaker` (only what one person said), \
-`meeting_id` (one meeting) and from/to (meetings started in that range; local time unless an offset is given). \
-context_lines (0 to 5) adds the transcript lines before and after each spoken hit, which is usually enough to answer \
-without another call; for more, call get_transcript_context with the hit's meeting_id and offset_ms. `total` counts \
-all hits (at most 1000 are computed) and `next_cursor` continues the list. Read-only.";
+pub const SEARCH_TRANSCRIPTS_DESCRIPTION: &str = "Search across every meeting: what was said, meeting titles and \
+participant names, and what was on shared screens (window titles, and on-screen text where it has been read). \
+Words match in any form (\"decide\" also finds \"decided\", \"deciding\"; \"deploy\" finds \"deployment\"), and \
+all words must match unless you write OR between them. Use \"double quotes\" for an exact phrase and -word to \
+exclude a word. When the on-device language model is installed, passages that mean the same as the query are found \
+too even if they share no words (matched: \"semantic\"), so a natural-language question works as a query. \
+Narrow the search with the parameters speaker, app, group, kind, from and to, or inline in the query: \
+speaker:priya app:teams group:\"customer calls\" in:slides after:2026-11-01 before:2026-12-01 on:2026-11-03 \
+(dates also accept today, yesterday, 7d, 2026-11). A query made only of filters lists the matching meetings. \
+Returns hits grouped by meeting, best match first (sort: \"newest\" for newest meeting first), each with \
+meeting_id, the meeting title and started_at, offset_ms (milliseconds from that meeting's start) and mm_ss, speaker, and a \
+short snippet with the matched words in **bold**. kind is \"segment\" (something said), \"title\" (the meeting \
+title or a participant matched; offset 0) or \"frame\" (a screen snapshot; use get_frames/get_frame to see it). \
+Use it to find where a project, customer, decision, deadline or person came up. `meeting_id` keeps the hits of one \
+meeting. context_lines (0 to 5) adds the transcript lines before and after each spoken hit, which is usually enough \
+to answer without another call; for more, call get_transcript_context with the hit's meeting_id and offset_ms. \
+The result is one page: `total` counts all hits (at most 1000 are computed) and `next_cursor` continues the list. \
+Read-only.";
 
 /// `get_frames` description shown to the model.
 pub const GET_FRAMES_DESCRIPTION: &str = "List the screen snapshots of one meeting: captures of the Teams call \
@@ -228,17 +234,29 @@ pub struct GetMeetingParams {
 /// `search_transcripts` parameters.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct SearchTranscriptsParams {
-    /// Words to search for; every word must match (prefix match, case- and accent-insensitive).
+    /// What to search for: words, "exact phrases", -excluded words, OR, and optional inline filters such as
+    /// speaker:priya or after:2026-11-01. Case- and accent-insensitive.
     pub query: String,
-    /// Maximum number of hits per page, newest meeting first. Default 20, max 100.
+    /// Only what this person said (case-insensitive part of the name, e.g. "priya"); for title and screen hits,
+    /// only meetings they took part in.
+    pub speaker: Option<String>,
+    /// Only meetings recorded from this app: "teams" or "manual".
+    pub app: Option<String>,
+    /// Only meetings in this group (name or id); "none" for ungrouped meetings.
+    pub group: Option<String>,
+    /// Only hits of this kind: "segment" (spoken), "frame" (shared screen) or "title".
+    pub kind: Option<SearchHitKind>,
+    /// "relevance" (default): best match first. "newest": newest meeting first.
+    pub sort: Option<SearchSort>,
+    /// "hybrid" (default): keywords plus search by meaning when the model is installed. "keyword": keywords only.
+    pub mode: Option<SearchMode>,
+    /// Maximum number of hits per page. Default 20, max 100.
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u32>,
     /// Only meetings that started at or after this time (ISO 8601 or "YYYY-MM-DD"; local time without an offset).
     pub from: Option<String>,
     /// Only meetings that started before this time (ISO 8601, or "YYYY-MM-DD" meaning the end of that day).
     pub to: Option<String>,
-    /// Only things this person said: a name or part of one, case-insensitive. Title and snapshot hits are dropped.
-    pub speaker: Option<String>,
     /// Only hits in this meeting (an id from list_meetings).
     pub meeting_id: Option<String>,
     /// Transcript lines to include before and after each spoken hit. Default 0, max 5.
@@ -246,6 +264,22 @@ pub struct SearchTranscriptsParams {
     pub context_lines: Option<u32>,
     /// next_cursor of the previous page (same query and filters) to continue the list.
     pub cursor: Option<String>,
+}
+
+/// Order of `search_transcripts` results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    Relevance,
+    Newest,
+}
+
+/// How `search_transcripts` matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    Hybrid,
+    Keyword,
 }
 
 /// `get_frames` parameters.
@@ -500,12 +534,14 @@ pub struct McpSearchHit {
     /// Lines just after a spoken hit (when context_lines > 0).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_after: Vec<ContextLine>,
+    /// "keyword" (the words matched), "semantic" (found by meaning; no bold words) or "both".
+    pub matched: SearchMatch,
 }
 
 /// One page of `search_transcripts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HitsPage {
-    /// Hits of this page, newest meeting first, in time order within a meeting.
+    /// Hits of this page, in the order asked for with `sort`.
     pub items: Vec<McpSearchHit>,
     /// Pass as `cursor` for the next page; null on the last page.
     pub next_cursor: Option<String>,
@@ -1195,8 +1231,22 @@ impl MeetingsServer {
             return Err(bad_param("query must not be empty"));
         }
         let (from, to) = parse_range(p.from.as_deref(), p.to.as_deref())?;
+        let one = |v: Option<String>| {
+            v.into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+        };
         let filter = SearchFilter {
             query: p.query,
+            filters: mt_core::ipc::SearchFilters {
+                speakers: one(p.speaker),
+                apps: one(p.app),
+                groups: one(p.group),
+                kinds: p.kind.into_iter().collect(),
+                ..Default::default()
+            },
+            by_relevance: p.sort != Some(SearchSort::Newest),
+            semantic: p.mode != Some(SearchMode::Keyword),
             limit: SEARCH_SCAN_CAP,
             range: ListFilter {
                 from,
@@ -1207,7 +1257,6 @@ impl MeetingsServer {
             },
         };
         let limit = effective_limit(p.limit, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT);
-        let speaker = non_empty(p.speaker.as_deref()).map(str::to_owned);
         let meeting = non_empty(p.meeting_id.as_deref()).map(str::to_owned);
         let context = usize::try_from(p.context_lines.unwrap_or(0).min(MAX_CONTEXT_LINES))
             .unwrap_or_default();
@@ -1221,11 +1270,6 @@ impl MeetingsServer {
                 let mut all = c.search(&filter)?;
                 if let Some(id) = &only {
                     all.retain(|h| &h.meeting_id == id);
-                }
-                if let Some(want) = &speaker {
-                    all.retain(|h| {
-                        h.kind == SearchHitKind::Segment && name_matches(&h.speaker, want)
-                    });
                 }
                 for h in &mut all {
                     h.mm_ss = format_mm_ss(h.offset_ms);
@@ -1802,6 +1846,12 @@ pub(crate) mod tests {
             .expect("index new folder");
         let hits = server
             .search_transcripts(SearchTranscriptsParams {
+                speaker: None,
+                app: None,
+                group: None,
+                kind: None,
+                sort: Some(SearchSort::Newest),
+                mode: None,
                 query: "analytical".into(),
                 limit: None,
                 from: None,
@@ -1999,9 +2049,95 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn search_transcripts_filters() {
+        let (_d, _root, server) = fixture();
+        let p = |q: &str| SearchTranscriptsParams {
+            speaker: None,
+            app: None,
+            group: None,
+            kind: None,
+            sort: None,
+            mode: None,
+            query: q.into(),
+            limit: Some(100),
+            from: None,
+            to: None,
+            meeting_id: None,
+            context_lines: None,
+            cursor: None,
+        };
+        // Parameter and inline filter agree: only what Priya said.
+        let mut by_param = p("the");
+        by_param.speaker = Some("priya".into());
+        by_param.kind = Some(SearchHitKind::Segment);
+        let a = server
+            .search_transcripts(by_param)
+            .await
+            .expect("param")
+            .items;
+        let b = server
+            .search_transcripts(p("the speaker:priya in:transcript"))
+            .await
+            .expect("inline")
+            .items;
+        assert!(!a.is_empty());
+        assert_eq!(a, b);
+        assert!(
+            a.iter()
+                .all(|h| h.speaker == "Priya Natarajan" && h.kind == SearchHitKind::Segment)
+        );
+        assert!(a.iter().all(|h| h.matched == SearchMatch::Keyword));
+        // Filters that match no meeting.
+        assert!(
+            server
+                .search_transcripts(p("the app:manual"))
+                .await
+                .expect("app")
+                .items
+                .is_empty()
+        );
+        assert!(
+            server
+                .search_transcripts(p("the before:2020-01-01"))
+                .await
+                .expect("date")
+                .items
+                .is_empty()
+        );
+        // Phrase and exclusion.
+        assert!(
+            server
+                .search_transcripts(p("\"zzz qqq\""))
+                .await
+                .expect("phrase")
+                .items
+                .is_empty()
+        );
+        let all = server
+            .search_transcripts(p("legal"))
+            .await
+            .expect("all")
+            .items
+            .len();
+        let fewer = server
+            .search_transcripts(p("legal -follow"))
+            .await
+            .expect("neg")
+            .items
+            .len();
+        assert!(fewer < all, "{fewer} < {all}");
+    }
+
+    #[tokio::test]
     async fn search_transcripts_snippets() {
         let (_d, root, server) = fixture();
         let p = |q: &str| SearchTranscriptsParams {
+            speaker: None,
+            app: None,
+            group: None,
+            kind: None,
+            sort: Some(SearchSort::Newest),
+            mode: None,
             query: q.into(),
             limit: None,
             from: None,
@@ -2054,6 +2190,12 @@ pub(crate) mod tests {
         assert!(hits.iter().any(|h| h.kind == SearchHitKind::Frame));
 
         let limited = SearchTranscriptsParams {
+            speaker: None,
+            app: None,
+            group: None,
+            kind: None,
+            sort: Some(SearchSort::Newest),
+            mode: None,
             limit: Some(2),
             ..p("launch")
         };
@@ -2068,6 +2210,12 @@ pub(crate) mod tests {
         );
 
         let out_of_range = SearchTranscriptsParams {
+            speaker: None,
+            app: None,
+            group: None,
+            kind: None,
+            sort: Some(SearchSort::Newest),
+            mode: None,
             from: Some("2027-01-01".into()),
             ..p("launch")
         };
@@ -2114,6 +2262,12 @@ pub(crate) mod tests {
         let server = MeetingsServer::open(root).expect("open");
         let hits = server
             .search_transcripts(SearchTranscriptsParams {
+                speaker: None,
+                app: None,
+                group: None,
+                kind: None,
+                sort: Some(SearchSort::Newest),
+                mode: None,
                 query: "vendor contract".into(),
                 limit: None,
                 from: None,

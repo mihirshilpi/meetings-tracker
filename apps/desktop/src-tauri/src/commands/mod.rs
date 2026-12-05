@@ -34,6 +34,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         library::get_transcript,
         library::get_frames,
         library::search,
+        library::search_facets,
         library::get_recent_segments,
         library::get_suggestions,
         library::set_title,

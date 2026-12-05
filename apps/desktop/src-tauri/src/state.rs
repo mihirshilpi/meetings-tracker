@@ -526,6 +526,12 @@ mod desktop {
             // processing + recording
             let processing = Arc::new(ProcessingRunner::new());
             let recording = Arc::new(RecordingController::new(events.clone()));
+            recording.set_calendar_source(Arc::new(crate::calendar::HelperCalendar::new(
+                sidecars
+                    .resolve(mt_core::paths::SIDECAR_CALENDAR_EVENTS)
+                    .ok()
+                    .map(|p| p.into_std_path_buf()),
+            )));
             processing.configure(ProcessingDeps {
                 paths: paths.clone(),
                 settings: settings.clone(),
@@ -666,7 +672,7 @@ mod desktop {
                 }
                 (None, _) => StartArgs::Manual,
             };
-            self.recording.start(args).await.map(|_| ())
+            self.recording.start_and_link(args).await.map(|_| ())
         }
 
         /// Stop the live recording, then record `call_id` (HUD E / `switch_recording`).
@@ -945,7 +951,7 @@ mod desktop {
             tracing::warn!("smoke: MT_FAKE_MIC_WAV is not set; the real microphone is used");
         }
         tracing::info!(secs = SMOKE_RECORD.as_secs(), "smoke: recording");
-        let started = state.recording.start(StartArgs::Manual).await?;
+        let started = state.recording.start_and_link(StartArgs::Manual).await?;
         tokio::time::sleep(SMOKE_RECORD).await;
         state.recording.stop(StopCause::User).await?;
         tokio::time::timeout(

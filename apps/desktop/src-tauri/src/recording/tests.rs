@@ -897,6 +897,194 @@ async fn a_call_shorter_than_the_minimum_is_discarded_unless_the_user_stopped_it
     assert_eq!(count(&h.sink, ipc::EVENT_MEETING_DELETED), 1);
 }
 
+/// A calendar that answers every lookup with the same reply.
+struct FakeCalendar(crate::calendar::CalendarLookup);
+
+impl crate::calendar::CalendarSource for FakeCalendar {
+    fn events(
+        &self,
+        _from: chrono::DateTime<chrono::Utc>,
+        _to: chrono::DateTime<chrono::Utc>,
+        _request_access: bool,
+    ) -> BoxFuture<'static, crate::calendar::CalendarLookup> {
+        let reply = self.0.clone();
+        Box::pin(async move { reply })
+    }
+}
+
+fn teams_event_now(title: &str) -> mt_core::calendar::CalendarEvent {
+    let now = chrono::Utc::now();
+    mt_core::calendar::CalendarEvent {
+        event_id: "E1".into(),
+        series_id: Some("S1".into()),
+        title: title.into(),
+        start: now - chrono::Duration::minutes(1),
+        end: now + chrono::Duration::minutes(29),
+        all_day: false,
+        calendar: Some("Calendar".into()),
+        organizer: None,
+        attendees: vec![mt_core::calendar::CalendarPerson {
+            name: Some("Janet Jozwik".into()),
+            email: None,
+            status: Some("accepted".into()),
+            is_self: false,
+        }],
+        join_kind: Some("teams".into()),
+        status: Some("confirmed".into()),
+    }
+}
+
+/// 2 Dec 19:31Z: the stored title was the chat "RS Support Bot". With calendar access the meeting gets the event's
+/// title, its invitees (apart from the people seen in the call) and its series; a title the user typed stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recording_takes_title_invitees_and_series_from_its_calendar_event() {
+    use crate::calendar::CalendarLookup;
+    use mt_core::store::meeting_json::TitleSource;
+    let h = harness();
+    h.ctrl
+        .set_calendar_source(Arc::new(FakeCalendar(CalendarLookup::Events(vec![
+            teams_event_now("AI Assisted PII removal"),
+        ]))));
+    let call_id = CallId::new();
+    let mut detected = call(&call_id);
+    detected.title = Some("RS Support Bot".into());
+    let ev = h
+        .ctrl
+        .start(StartArgs::Teams { call: detected })
+        .await
+        .expect("start");
+    assert_eq!(
+        h.ctrl.link_calendar(&ev.meeting_id).await,
+        Some(mt_core::calendar::Confidence::Confident)
+    );
+    let dir = h.paths.meeting_dir(&ev.meeting_id);
+    let m = MeetingJson::read(&dir).expect("meeting");
+    assert_eq!(m.title.as_deref(), Some("AI Assisted PII removal"));
+    assert_eq!(m.title_source, TitleSource::Calendar);
+    let link = m.calendar.expect("calendar link");
+    assert_eq!(link.series_id.as_deref(), Some("S1"));
+    assert_eq!(
+        link.expected_attendees[0].name.as_deref(),
+        Some("Janet Jozwik")
+    );
+    assert!(!m.participants.iter().any(|p| p == "Janet Jozwik"));
+    assert_eq!(
+        h.index
+            .lock()
+            .meetings_in_series("S1")
+            .expect("series")
+            .len(),
+        1,
+        "filed under its series"
+    );
+    // The window can no longer rename it; the user can, and a later lookup leaves that alone.
+    h.ctrl.on_call_title(&call_id, "RS Support Bot", None);
+    assert_eq!(
+        MeetingJson::read(&dir).expect("meeting").title.as_deref(),
+        Some("AI Assisted PII removal")
+    );
+    let _ = h
+        .ctrl
+        .set_live_title(&ev.meeting_id, Some("My title".into()))
+        .expect("live");
+    h.ctrl.link_calendar(&ev.meeting_id).await;
+    let m = MeetingJson::read(&dir).expect("meeting");
+    assert_eq!(
+        (m.title.as_deref(), m.title_source),
+        (Some("My title"), TitleSource::User)
+    );
+    h.ctrl.stop(StopCause::User).await.expect("stop");
+    h.ctrl.wait_processing_idle().await;
+}
+
+/// Without calendar access (or without the helper) recording works as before and nothing is linked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_calendar_access_changes_nothing() {
+    use crate::calendar::CalendarLookup;
+    for reply in [
+        CalendarLookup::Unauthorized("denied".into()),
+        CalendarLookup::Unavailable("no helper".into()),
+        CalendarLookup::Events(Vec::new()),
+    ] {
+        let h = harness();
+        h.ctrl.set_calendar_source(Arc::new(FakeCalendar(reply)));
+        let call_id = CallId::new();
+        let ev = h
+            .ctrl
+            .start(StartArgs::Teams {
+                call: call(&call_id),
+            })
+            .await
+            .expect("start");
+        assert_eq!(h.ctrl.link_calendar(&ev.meeting_id).await, None);
+        let m = MeetingJson::read(&h.paths.meeting_dir(&ev.meeting_id)).expect("meeting");
+        assert_eq!(m.title.as_deref(), Some("Q4 planning sync"));
+        assert!(m.calendar.is_none());
+        h.ctrl.stop(StopCause::User).await.expect("stop");
+        h.ctrl.wait_processing_idle().await;
+    }
+}
+
+/// "Only record meetings on my calendar automatically": a call with a calendar event records by itself, one
+/// without asks first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn calendar_only_auto_record_asks_for_calls_that_are_not_on_the_calendar() {
+    use crate::calendar::CalendarLookup;
+    use crate::detection::{DetectionContext, DetectionService};
+    use mt_capture::detector::{DetectorConfig, DetectorOutput, TeamsDetector};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct CountingHooks(AtomicUsize);
+    impl crate::hooks::UiHooks for CountingHooks {
+        fn call_prompt(&self, _call: &ipc::DetectedCall, _blocked: bool) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    for (events, records) in [
+        (Vec::new(), false),
+        (vec![teams_event_now("Q4 planning sync")], true),
+    ] {
+        let h = harness();
+        h.ctrl
+            .set_calendar_source(Arc::new(FakeCalendar(CalendarLookup::Events(events))));
+        let mut settings = Settings::defaults(&h.paths);
+        settings.on_call = ipc::OnCall::Always;
+        settings.calendar_meetings_only = true;
+        settings.min_call_seconds = 0;
+        let hooks = Arc::new(CountingHooks::default());
+        let detection = Arc::new(DetectionService::new(
+            TeamsDetector::new(DetectorConfig::default()),
+            None,
+            None,
+            h.sink.clone(),
+        ));
+        detection.attach(DetectionContext {
+            settings: Arc::new(RwLock::new(settings)),
+            permissions: Arc::new(StaticPermissions::ALL),
+            hooks: hooks.clone(),
+            controller: Arc::downgrade(&h.ctrl),
+        });
+        detection.bind(&detection);
+        detection.route(DetectorOutput::CallDetected(call(&CallId::new())));
+        if records {
+            wait_for(&h.sink, ipc::EVENT_RECORDING_STARTED, 1).await;
+            assert_eq!(hooks.0.load(Ordering::SeqCst), 0);
+            h.ctrl.stop(StopCause::User).await.expect("stop");
+            h.ctrl.wait_processing_idle().await;
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while hooks.0.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < deadline, "the prompt was never shown");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(count(&h.sink, ipc::EVENT_RECORDING_STARTED), 0);
+            assert!(h.ctrl.live_meeting().is_none());
+        }
+    }
+}
+
 /// 3 Dec 16:46Z: a call ran straight into the next meeting. The detector ends the first call and detects the second
 /// in one step; the pair must finish the first meeting and record the second as its own, with the signal timeline
 /// of the step written to the diagnostics file.

@@ -33,6 +33,11 @@ export interface Speaker {
   speech_ms: number;
 }
 
+export interface CalendarStatus {
+  authorized: boolean;
+  status: string; // "authorized" | "not_determined" | "denied" | "restricted" | "write_only" | "unavailable"
+}
+
 export interface CalendarPerson {
   name: string | null;
   email: string | null;
@@ -360,6 +365,11 @@ export interface Commands {
   /** Copies meetings-mcp back from the bundle resources; returns the refreshed config. */
   reinstall_mcp: { args: void; result: McpConfig };
   get_app_info: { args: void; result: AppInfo };
+  /** Calendar access as macOS has it now; never prompts. */
+  calendar_status: { args: void; result: CalendarStatus };
+  /** Shows the system's calendar prompt once; afterwards only reports the status. */
+  request_calendar_access: { args: void; result: CalendarStatus };
+  open_calendar_privacy_pane: { args: void; result: void };
   /** Shows (or focuses) the Settings window, optionally on a pane. Replaces the old `mt:open-settings` DOM event. */
   open_settings: { args: { pane?: SettingsPaneId }; result: void };
   /** Shows the onboarding window ("Set Up Again…"). */

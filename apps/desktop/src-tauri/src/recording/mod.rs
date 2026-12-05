@@ -306,6 +306,8 @@ pub struct RecordingController {
     info: parking_lot::Mutex<Option<LiveInfo>>,
     last_finished: parking_lot::Mutex<Option<Finished>>,
     detection: RwLock<Option<Weak<dyn DetectionLink>>>,
+    /// Where calendar events come from (unset: meetings are not linked to the calendar).
+    calendar: RwLock<Option<Arc<dyn crate::calendar::CalendarSource>>>,
     levels_subscribers: Arc<AtomicUsize>,
     adopt_pending: AtomicBool,
     ticker: CancellationToken,
@@ -322,6 +324,7 @@ impl RecordingController {
             info: parking_lot::Mutex::new(None),
             last_finished: parking_lot::Mutex::new(None),
             detection: RwLock::new(None),
+            calendar: RwLock::new(None),
             levels_subscribers: Arc::new(AtomicUsize::new(0)),
             adopt_pending: AtomicBool::new(false),
             ticker: CancellationToken::new(),
@@ -345,6 +348,133 @@ impl RecordingController {
                 c.on_processing_stage(stage);
             }
         })
+    }
+
+    /// [`RecordingController::start`], then the calendar lookup for the new meeting in the background (the start
+    /// never waits for the calendar).
+    pub async fn start_and_link(
+        self: &Arc<Self>,
+        args: StartArgs,
+    ) -> Result<ipc::RecordingStartedEvent> {
+        let ev = self.start(args).await?;
+        let this = Arc::clone(self);
+        let meeting_id = ev.meeting_id.clone();
+        tokio::spawn(async move {
+            this.link_calendar(&meeting_id).await;
+        });
+        Ok(ev)
+    }
+
+    /// Turns on calendar linking.
+    pub fn set_calendar_source(&self, source: Arc<dyn crate::calendar::CalendarSource>) {
+        *self.calendar.write() = Some(source);
+    }
+
+    /// The configured calendar, for callers that need a lookup of their own (the calendar-only preference).
+    pub fn calendar_source(&self) -> Option<Arc<dyn crate::calendar::CalendarSource>> {
+        self.calendar.read().clone()
+    }
+
+    /// The calendar event of a call that starts now, when the calendar can be read and has one.
+    pub async fn calendar_match_for(
+        &self,
+        call: &ipc::DetectedCall,
+    ) -> Option<mt_core::calendar::CalendarMatch> {
+        let source = self.calendar_source()?;
+        let now = Utc::now();
+        let margin = chrono::Duration::minutes(crate::calendar::LOOKUP_MARGIN_MIN);
+        match source.events(now - margin, now + margin, false).await {
+            crate::calendar::CalendarLookup::Events(events) => {
+                mt_core::calendar::best_match(&events, now, call.app, call.title.as_deref())
+            }
+            _ => None,
+        }
+    }
+
+    /// Looks the live meeting up in the calendar and stores the link: the event, its series and its invitees, and
+    /// with a confident match the event's title (unless the user set one). Runs off the recording path: call it
+    /// after a start and again when the call's window title changes. Returns the stored confidence.
+    pub async fn link_calendar(
+        &self,
+        meeting_id: &MeetingId,
+    ) -> Option<mt_core::calendar::Confidence> {
+        use crate::calendar::CalendarLookup;
+        let source = self.calendar_source()?;
+        let info = self
+            .info
+            .lock()
+            .clone()
+            .filter(|i| &i.meeting_id == meeting_id && !i.test)?;
+        let (started_at, app, window_title) = {
+            let meta = info.meta.lock();
+            let m = &meta.meeting;
+            // Only a title read from the window is evidence; a calendar or user title is not.
+            let observed = (m.title_source == mt_core::store::meeting_json::TitleSource::AxWindow)
+                .then(|| m.title.clone())
+                .flatten();
+            (m.started_at, m.app, observed)
+        };
+        let margin = chrono::Duration::minutes(crate::calendar::LOOKUP_MARGIN_MIN);
+        let events = match source
+            .events(started_at - margin, started_at + margin, false)
+            .await
+        {
+            CalendarLookup::Events(e) => e,
+            CalendarLookup::Unauthorized(status) => {
+                tracing::info!(meeting_id = %meeting_id, %status, "calendar: no access; meeting not linked");
+                return None;
+            }
+            CalendarLookup::Unavailable(why) => {
+                tracing::info!(meeting_id = %meeting_id, %why, "calendar: unavailable; meeting not linked");
+                return None;
+            }
+        };
+        let Some(found) =
+            mt_core::calendar::best_match(&events, started_at, app, window_title.as_deref())
+        else {
+            tracing::info!(meeting_id = %meeting_id, candidates = events.len(), "calendar: no event for this call");
+            return None;
+        };
+        tracing::info!(
+            meeting_id = %meeting_id,
+            candidates = events.len(),
+            event = %found.event.title,
+            confidence = ?found.confidence,
+            matched_by = ?found.matched_by,
+            "calendar: event matched"
+        );
+        // The meeting may have ended while the helper ran; only a still-live meeting is updated here.
+        let info = self
+            .info
+            .lock()
+            .clone()
+            .filter(|i| &i.meeting_id == meeting_id)?;
+        let summary = {
+            let mut meta = info.meta.lock();
+            if !meta
+                .meeting
+                .apply_calendar(mt_core::calendar::CalendarLink::from(&found))
+            {
+                return Some(found.confidence);
+            }
+            if let Err(e) = meta.write_meeting_json() {
+                tracing::warn!(error = %e, "meeting.json calendar write failed");
+            }
+            meta.meeting.to_summary(None)
+        };
+        self.upsert_live_row(&info);
+        events::emit_meeting_updated(self.events.as_ref(), &summary);
+        Some(found.confidence)
+    }
+
+    /// [`RecordingController::link_calendar`] for whatever is being recorded for `call_id`.
+    pub async fn link_calendar_for_call(&self, call_id: &CallId) {
+        let live = self
+            .live_meeting()
+            .filter(|(_, id)| id.as_ref() == Some(call_id));
+        if let Some((meeting_id, _)) = live {
+            self.link_calendar(&meeting_id).await;
+        }
     }
 
     /// Tells the detector about recordings (RecordingStarted / RecordingEnded) and asks it on wake.

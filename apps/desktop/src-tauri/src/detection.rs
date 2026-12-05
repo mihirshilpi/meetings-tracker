@@ -315,6 +315,8 @@ impl DetectionService {
             } => {
                 if let Some(c) = self.controller() {
                     c.on_call_title(&call_id, &title, participant_count);
+                    // A title that just became readable can turn a weak calendar guess into a match.
+                    tokio::spawn(async move { c.link_calendar_for_call(&call_id).await });
                 }
             }
             DetectorOutput::CallEnded { call_id } => {
@@ -411,9 +413,27 @@ impl DetectionService {
             }
             CallAction::StartRecording => {
                 if let Some(c) = controller {
+                    // "Only record meetings on my calendar automatically": a call with no calendar event (or a
+                    // calendar that cannot be read) asks first instead.
+                    let calendar_only = ctx.settings.read().calendar_meetings_only;
+                    let hooks = ctx.hooks.clone();
+                    let this = self.self_ref.get().and_then(Weak::upgrade);
                     tokio::spawn(async move {
                         finish_previous().await;
-                        if let Err(e) = c.start(StartArgs::Teams { call }).await {
+                        if calendar_only
+                            && !c
+                                .calendar_match_for(&call)
+                                .await
+                                .is_some_and(|m| m.is_calendar_meeting())
+                        {
+                            tracing::info!(call_id = %call.call_id, "not a calendar meeting; asking instead of recording");
+                            if let Some(d) = this {
+                                d.step(DetectorInput::PromptShown);
+                            }
+                            hooks.call_prompt(&call, false);
+                            return;
+                        }
+                        if let Err(e) = c.start_and_link(StartArgs::Teams { call }).await {
                             tracing::warn!(error = %e, "auto-record failed to start");
                         }
                     });
@@ -446,7 +466,7 @@ impl DetectionService {
                             if let Err(e) = c.stop(StopCause::Switch).await {
                                 tracing::warn!(error = %e, "switch: stop failed");
                             }
-                            if let Err(e) = c.start(StartArgs::Teams { call }).await {
+                            if let Err(e) = c.start_and_link(StartArgs::Teams { call }).await {
                                 tracing::warn!(error = %e, "switch: auto-record failed to start");
                             }
                         });

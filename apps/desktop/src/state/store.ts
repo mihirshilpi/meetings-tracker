@@ -289,6 +289,8 @@ export function createAppStore(initial: AppState = initialState): AppStore {
   let libraryTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
   let hitTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set while a recording started from this window is pending: its meeting is selected when it starts. */
+  let openOnStart = false;
   const HIT_SETTLE_MS = 80;
 
   const flatHits = (s: AppState): ipc.SearchHit[] => (s.search.result ? s.search.result.groups.flatMap((g) => g.hits) : []);
@@ -468,6 +470,10 @@ export function createAppStore(initial: AppState = initialState): AppStore {
         announcement: "Recording started",
         };
       });
+      if (openOnStart) {
+        openOnStart = false;
+        actions.select(e.meeting_id);
+      }
       refreshLibrary();
     });
     on("recording://grace", (e) => setState((s) => ({ recording: { ...s.recording, phase: "grace", graceEndsAt: e.ends_at, meetingId: e.meeting_id } })));
@@ -628,6 +634,7 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     });
     on("ui://focus_search", () => setState((s) => ({ focusSearchNonce: s.focusSearchNonce + 1 })));
     on("ui://toggle_sidebar", () => actions.toggleSidebar());
+    on("ui://show_shortcuts", () => window.dispatchEvent(new Event("mt:show-shortcuts")));
 
     return () => {
       for (const u of subs) u();
@@ -815,7 +822,19 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     requestFocusSearch: () => setState((s) => ({ focusSearchNonce: s.focusSearchNonce + 1 })),
 
     async record(callId) {
-      await ipc.startRecording(callId);
+      // Started from this window: the new meeting opens as soon as the backend names it.
+      openOnStart = true;
+      try {
+        await ipc.startRecording(callId);
+      } catch (err) {
+        openOnStart = false;
+        throw err;
+      }
+      const rec = getState().recording;
+      if (openOnStart && rec.phase === "recording" && rec.meetingId) {
+        openOnStart = false;
+        actions.select(rec.meetingId);
+      }
     },
     stop: () => ipc.stopRecording(),
     keepRecording: () => ipc.keepRecording(),

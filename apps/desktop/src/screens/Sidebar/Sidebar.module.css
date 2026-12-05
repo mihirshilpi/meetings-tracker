@@ -34,6 +34,9 @@
 .list:focus-visible { box-shadow: none; }
 
 .footer {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
   flex: none;
   padding: var(--s-2) 10px var(--s-3);
 }
@@ -42,7 +45,8 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: var(--h-sidebar-row);
   padding: 0 var(--s-2);
   border-radius: var(--r-control);
@@ -64,3 +68,18 @@
 
 /* Keyboard focus inside the list shows on the selected row, not as a ring around the whole list. */
 .list:focus-visible [aria-selected="true"] { box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--label-primary) 20%, transparent); }
+
+/* The round ? help button of macOS dialogs; opens the Keyboard Shortcuts sheet. */
+.help {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: var(--s-1);
+  border-radius: 50%;
+  font: var(--type-caption-strong);
+  color: var(--label-secondary);
+  background: var(--fill-tertiary);
+  box-shadow: var(--hairline);
+  transition: var(--t-hover);
+}
+.help:hover { color: var(--label-primary); background: var(--fill-secondary); }

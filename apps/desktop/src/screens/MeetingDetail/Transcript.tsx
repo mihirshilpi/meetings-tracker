@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type MouseEvent, type ReactNode } from "react";
-import { IconButton, Material } from "../../components/primitives";
+import { IconButton, Material, VisuallyHidden } from "../../components/primitives";
 import { Icon } from "../../icons";
 import { assetUrl, type Frame, type MeetingDetail, type Speaker } from "../../ipc";
 import { formatOffset, speakerLabel } from "../../lib/format";
@@ -367,6 +367,9 @@ export function Transcript({
     const current = group.id === currentGroupId;
     const isSelected = selected.has(group.id);
     const flashing = flash && flash.id === group.id;
+    // The same person carrying on after a pause: the name is not repeated, only the time.
+    const prev = i > 0 ? (rows[i - 1] as TranscriptRow) : null;
+    const continues = prev !== null && prev.kind === "group" && prev.group.speakerKey === group.speakerKey;
     return (
       <div key={row.key} className={[styles.row, styles.groupRow].join(" ")} style={{ top }} ref={virtual.measure(i)} data-group-id={group.id}>
         <div
@@ -386,7 +389,7 @@ export function Transcript({
             {formatOffset(group.offsetMs)}
           </button>
           <div className={styles.content}>
-            <SpeakerLabel speaker={sp} onClick={(el) => onSpeakerClick(sp, group, el)} />
+            {continues ? <VisuallyHidden>{speakerLabel(sp.name, sp.colour_index)}</VisuallyHidden> : <SpeakerLabel speaker={sp} onClick={(el) => onSpeakerClick(sp, group, el)} />}
             <p className={[styles.body, "mt-selectable"].join(" ")}>{highlight(group.text, terms)}</p>
           </div>
           <IconButton icon="doc.on.doc" label="Copy" small iconSize={12} className={styles.copy} onClick={() => onCopyGroup(group)} />

@@ -181,6 +181,7 @@ export function createMockBackend(): Backend {
   let downloadTimer: ReturnType<typeof setInterval> | null = null;
   let copyTimer: ReturnType<typeof setInterval> | null = null;
   let testRecording: LiveSimulator | null = null;
+  let claudeDesktopConnected = false;
 
   const mcpConfig = (): McpConfig => ({
     desktop_json: `{\n  "mcpServers": { "meetings": {\n    "command": "${MCP_BINARY}"\n  } }\n}`,
@@ -563,6 +564,12 @@ export function createMockBackend(): Backend {
         bus.emit("models://progress", { engine: "orukeet", bytes: 0, total, eta_s: null, done: true, error: "cancelled" });
         return undefined;
       }
+      case "get_claude_desktop_status":
+        return { installed: true, connected: claudeDesktopConnected, config_path: "~/Library/Application Support/Claude/claude_desktop_config.json" };
+      case "connect_claude_desktop":
+        await sleep(300);
+        claudeDesktopConnected = true;
+        return { installed: true, connected: true, config_path: "~/Library/Application Support/Claude/claude_desktop_config.json" };
       case "reinstall_mcp":
         await sleep(400);
         return mcpConfig();

@@ -74,6 +74,9 @@ export function Sidebar() {
           </span>
           <span className="mt-truncate">Settings</span>
         </button>
+        <button type="button" className={styles.help} title="Keyboard Shortcuts (⌘/)" aria-label="Keyboard Shortcuts" onClick={() => window.dispatchEvent(new Event("mt:show-shortcuts"))}>
+          ?
+        </button>
       </div>
     </Material>
   );

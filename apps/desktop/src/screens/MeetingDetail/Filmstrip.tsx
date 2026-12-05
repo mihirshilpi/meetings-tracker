@@ -166,17 +166,20 @@ export interface FrameCaptionProps {
   playheadMs: number;
   skimFrame: Frame | null;
   snapshotsPaused: boolean;
+  /** Still recording: nothing may have been shared yet. A finished meeting names its first snapshot instead. */
+  live: boolean;
+  firstFrame: Frame | null;
 }
 
 /** The active frame's window title, " · shown since mm:ss" when older than 60 s at the playhead (UI-SPEC §2.1, §4). */
-export function FrameCaption({ frame, playheadMs, skimFrame, snapshotsPaused }: FrameCaptionProps) {
+export function FrameCaption({ frame, playheadMs, skimFrame, snapshotsPaused, live, firstFrame }: FrameCaptionProps) {
   let text: string;
   let skim = false;
   if (snapshotsPaused) text = "Snapshots paused";
   else if (skimFrame) {
     text = skimFrame.window_title ?? formatOffset(skimFrame.offset_ms);
     skim = true;
-  } else if (!frame) text = "Nothing shared yet";
+  } else if (!frame) text = live || !firstFrame ? "Nothing shared yet" : `First snapshot at ${formatOffset(firstFrame.offset_ms)}`;
   else {
     const title = frame.window_title ?? `Snapshot at ${formatOffset(frame.offset_ms)}`;
     const stale = playheadMs - frame.offset_ms > 60_000;

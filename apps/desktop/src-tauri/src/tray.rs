@@ -346,6 +346,7 @@ pub fn menu_model(ctx: &TrayContext) -> Vec<MenuEntry> {
             status.push(format!("Finishing up · {}", minutes(*duration_ms)));
             status.push(
                 match stage {
+                    mt_core::ipc::ProcessingStage::Transcribing => "Transcribing again…",
                     mt_core::ipc::ProcessingStage::Finalising => "Saving transcript…",
                     mt_core::ipc::ProcessingStage::Diarizing => "Separating speakers…",
                     mt_core::ipc::ProcessingStage::Indexing => "Indexing…",

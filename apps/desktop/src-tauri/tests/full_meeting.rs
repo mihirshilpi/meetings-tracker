@@ -234,6 +234,12 @@ fn world_with(root: &camino::Utf8Path, sidecars: &SidecarPaths, opts: WorldOpts)
         write_speech_wav(&mic_wav);
     }
     let mut s = Settings::defaults(&paths);
+    // `keep_audio` mirrors `audio_retention`, which is what processing reads.
+    s.audio_retention = if opts.keep_audio {
+        mt_core::kept_audio::AudioRetention::Forever
+    } else {
+        mt_core::kept_audio::AudioRetention::Off
+    };
     s.keep_audio = opts.keep_audio;
     s.on_call = ipc::OnCall::Always;
     s.snapshots_enabled = true;
@@ -259,6 +265,8 @@ fn world_with(root: &camino::Utf8Path, sidecars: &SidecarPaths, opts: WorldOpts)
             sidecars.clone(),
         ))),
         on_stage: Some(ctrl.stage_callback()),
+        encoder: None,
+        engine: None,
     });
     let server = Arc::new(SherpaServer::new(SherpaServerConfig {
         kind: ServerKind::Online,

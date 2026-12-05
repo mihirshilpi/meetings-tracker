@@ -3,6 +3,7 @@
 //! macOS APIs live in `macos/` (WP7); `platform_stub` stands in for them elsewhere (WP5).
 
 pub mod appearance;
+pub mod audio_keep;
 pub mod consts;
 pub mod deeplink;
 pub mod detection;
@@ -19,12 +20,12 @@ pub mod tray;
 
 #[cfg(feature = "desktop")]
 pub mod commands;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+pub mod menu;
 #[cfg(feature = "desktop")]
 pub mod shortcuts;
 #[cfg(feature = "desktop")]
 pub mod windows;
-#[cfg(all(feature = "desktop", target_os = "macos"))]
-pub mod menu;
 
 #[cfg(target_os = "macos")]
 pub mod macos;

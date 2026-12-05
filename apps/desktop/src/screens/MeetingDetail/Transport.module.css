@@ -1,0 +1,23 @@
+/* Playback row: [play] [scrubber …] [12:41 / 48:03] [1×]. The scrubber keeps its own 16 px side margins. */
+.row { display: flex; align-items: center; min-width: 0; }
+.withAudio { padding: 0 var(--s-3) 0 var(--s-3); }
+.withAudio .scrub { margin: 0 calc(var(--s-2) - var(--s-4)); }
+.scrub { flex: 1; min-width: 0; }
+.time { flex: none; margin-left: var(--s-2); font: var(--type-caption); color: var(--label-secondary); white-space: nowrap; }
+.note { flex: none; margin-right: var(--s-4); font: var(--type-caption); color: var(--label-tertiary); white-space: nowrap; }
+.rate {
+  flex: none;
+  min-width: 40px;
+  height: 20px;
+  margin-left: var(--s-2);
+  padding: 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--fill-tertiary);
+  color: var(--label-secondary);
+  font: var(--type-caption);
+  font-weight: 600;
+  cursor: default;
+}
+.rate:hover { background: var(--fill-secondary, var(--fill-tertiary)); color: var(--label-primary); }
+.rate:focus-visible { outline: none; box-shadow: var(--focus-ring); }

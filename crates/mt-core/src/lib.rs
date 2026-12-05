@@ -4,6 +4,7 @@
 //! BACKEND-SPEC section 1.1; `ipc` is frozen (Appendix B). Everything else is WP1's to implement.
 
 pub mod audio;
+pub mod audio_codec;
 pub mod consts;
 pub mod error;
 pub mod export;
@@ -12,6 +13,7 @@ pub mod index;
 // ipc.rs is frozen verbatim from BACKEND-SPEC Appendix B; rustfmt must not reflow it.
 #[rustfmt::skip]
 pub mod ipc;
+pub mod kept_audio;
 pub mod logging;
 pub mod paths;
 pub mod problem;

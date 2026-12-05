@@ -21,7 +21,7 @@ pub enum PermissionKind { Microphone, Screen, Accessibility }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ProcessingStage { Finalising, Diarizing, Indexing }
+pub enum ProcessingStage { Transcribing, Finalising, Diarizing, Indexing }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -67,7 +67,17 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub folder_path: String,
     pub has_audio: bool,
+    /// Playable files, pin and purge mark; `None` when the meeting never kept audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::kept_audio::AudioBlock>,
+    /// An earlier transcript can be restored (a re-run backed it up).
+    #[serde(default)]
+    pub has_backup: bool,
 }
+
+/// What changing "Keep audio for" to a shorter setting would remove.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioCleanupPreview { pub meetings: u32, pub bytes: u64 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Segment {
@@ -189,7 +199,9 @@ pub struct Settings {
     pub read_speaker_names: bool,
     pub diarize: bool,
     pub engine: EngineKind,
-    pub keep_audio: bool,
+    pub keep_audio: bool,                         // derived: audio_retention != off
+    #[serde(default)]
+    pub audio_retention: crate::kept_audio::AudioRetention,
     pub storage_location: String,
     pub onboarding_complete: bool,
     pub accessibility_nudge_dismissed: bool,

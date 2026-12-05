@@ -10,7 +10,7 @@ import { RecordingPill } from "./RecordingPill";
 import { TitleField } from "./TitleField";
 import styles from "./DetailToolbar.module.css";
 
-export type MoreAction = "rename_speakers" | "rerun_diarization" | "delete";
+export type MoreAction = "rename_speakers" | "detect_speakers" | "transcribe_again" | "restore_transcript" | "pin_audio" | "delete_audio" | "delete";
 
 export interface FindStatus {
   index: number; // 0-based, -1 when none active
@@ -64,9 +64,17 @@ export function DetailToolbar({
   const [menu, setMenu] = useState<"export" | "more" | null>(null);
   const transition = useMotionTransition(fade);
 
+  // Re-runs and the audio items need the audio to still be there, and nothing else working on the meeting.
+  const busy = meeting.processing !== null || live !== null;
+  const hasAudio = (meeting.audio?.files.length ?? 0) > 0;
+  const pinned = meeting.audio?.pinned === true;
   const moreItems: MenuItem[] = [
     { id: "rename_speakers", label: "Rename Speakers…", disabled: meeting.speakers.filter((s) => s.key !== "mic").length === 0 },
-    { id: "rerun_diarization", label: "Re-run Speaker Identification", disabled: meeting.processing !== null || live !== null },
+    { id: "detect_speakers", label: "Detect Speakers Again", disabled: busy || !hasAudio, separatorBefore: true },
+    { id: "transcribe_again", label: "Transcribe Again", disabled: busy || !hasAudio },
+    { id: "restore_transcript", label: "Restore Previous Transcript", disabled: busy || !meeting.has_backup },
+    { id: "pin_audio", label: pinned ? "Stop Keeping Audio Forever" : "Keep Audio Forever", disabled: busy || !hasAudio, separatorBefore: true },
+    { id: "delete_audio", label: "Delete Audio…", disabled: busy || !hasAudio },
     { id: "delete", label: "Delete Meeting…", shortcut: "⌘⌫", destructive: true, separatorBefore: true, disabled: live !== null },
   ];
 

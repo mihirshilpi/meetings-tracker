@@ -82,6 +82,8 @@ pub async fn get_meeting(state: State<'_, AppState>, id: MeetingId) -> CmdResult
                 speakers: Vec::new(),
                 folder_path: dir.to_string(),
                 has_audio: mt_core::store::has_audio(&dir),
+                audio: mt_core::kept_audio::detail_block(&dir, None),
+                has_backup: false,
             })
         }
         Err(e) => Err(e.into()),

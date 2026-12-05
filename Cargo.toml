@@ -45,6 +45,8 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 image_hasher = "3"
 hound = "3.5"
+# AAC-in-MP4 decoding for kept audio (pure Rust; encoding uses the macOS encoder)
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
 # capture
 nix = { version = "0.30", features = ["signal", "process"] }
 cpal = { version = "0.18", default-features = false }

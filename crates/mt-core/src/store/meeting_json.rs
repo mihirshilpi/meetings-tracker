@@ -74,6 +74,9 @@ pub struct MeetingJson {
     /// Free-form provenance lines ("recovered at launch 2026-…", "diarization failed: …").
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Kept audio: files, pin, and when it was removed. Absent on meetings that never kept any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::kept_audio::AudioBlock>,
 }
 
 /// Where the title came from; once `user`, observer titles are ignored.
@@ -150,6 +153,7 @@ impl MeetingJson {
             diarization: DiarizationInfo::default(),
             resumed_count: 0,
             notes: Vec::new(),
+            audio: None,
         }
     }
 

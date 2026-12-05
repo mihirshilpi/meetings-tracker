@@ -28,7 +28,10 @@ use crate::tools::{
 pub const INSTRUCTIONS: &str = "Read-only access to meetings recorded on this Mac by Meetings Tracker. Transcripts are plain text with speaker names and [mm:ss] offsets; frames are screen-share snapshots aligned to the same clock. \
 Typical use: find meetings with list_meetings (by date, title or participant) or search_transcripts (by what was said), \
 read one with get_meeting (markdown by default; use from_ms/to_ms for part of a long meeting), and look at what was \
-shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC.";
+shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC. \
+During a call in progress (needs the Live Feed switched on in the app's settings): get_live_status says whether a \
+meeting is being recorded, get_live_transcript returns what has been said since a cursor and can wait for the next \
+speech, and show_card puts a short note on the user's screen.";
 
 /// The MCP server: a read-only catalog over one storage root plus the tool router.
 pub struct MeetingsServer {
@@ -68,7 +71,7 @@ impl MeetingsServer {
         Ok(Self {
             catalog: Arc::new(Catalog::open(root.clone())),
             root,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::live_tool_router(),
         })
     }
 
@@ -79,13 +82,18 @@ impl MeetingsServer {
 
     /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`), all
     /// `read_only_hint = true, open_world_hint = false`.
-    pub fn tool_names() -> [&'static str; 5] {
+    pub fn tool_names() -> [&'static str; 8] {
+        let [status, transcript, card] = crate::live::LIVE_TOOL_NAMES;
         [
             "list_meetings",
             "get_meeting",
             "search_transcripts",
             "get_frames",
             "get_frame",
+            // Live tools (docs/LIVE-FEED.md): they talk to the running app.
+            status,
+            transcript,
+            card,
         ]
     }
 
@@ -317,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_is_read_only_and_named_as_specified() {
+    fn tools_are_named_as_specified_and_read_only_except_show_card() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = camino::Utf8Path::from_path(dir.path())
             .expect("utf8")
@@ -334,7 +342,8 @@ mod tests {
         assert_eq!(names, expected);
         for t in &tools {
             let a = t.annotations.as_ref().expect("annotations");
-            assert_eq!(a.read_only_hint, Some(true), "{}", t.name);
+            // show_card puts something on the user's screen; every other tool only reads.
+            assert_eq!(a.read_only_hint, Some(t.name != "show_card"), "{}", t.name);
             assert_eq!(a.open_world_hint, Some(false), "{}", t.name);
             assert!(
                 t.description.as_ref().is_some_and(|d| d.len() > 200),

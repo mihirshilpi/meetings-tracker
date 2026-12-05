@@ -14,6 +14,10 @@ pub enum EmitTarget {
 
 pub const WINDOW_MAIN: &str = "main";
 pub const WINDOW_HUD: &str = "hud";
+/// Not a window: events addressed here go to the live feed only (`live::FeedSink`).
+pub const WINDOW_FEED: &str = "live-feed";
+/// The whole transcript line of a finished segment, for the live feed (docs/LIVE-FEED.md).
+pub const EVENT_FEED_SEGMENT: &str = "feed://segment";
 
 /// Object-safe event sink. Payloads are pre-serialised so the trait has no generic methods.
 pub trait EventSink: Send + Sync + 'static {
@@ -88,6 +92,28 @@ pub fn emit_transcript_partial(sink: &dyn EventSink, payload: &TranscriptPartial
 /// `EVENT_TRANSCRIPT_SEGMENT`.
 pub fn emit_transcript_segment(sink: &dyn EventSink, payload: &TranscriptSegmentEvent) {
     send(sink, EmitTarget::All, EVENT_TRANSCRIPT_SEGMENT, payload);
+}
+
+/// `EVENT_FEED_SEGMENT`: the line as written to disk (speaker name included), to the live feed only. Emit it
+/// just before `emit_transcript_segment`.
+pub fn emit_feed_segment(
+    sink: &dyn EventSink,
+    meeting_id: &mt_core::ids::MeetingId,
+    line: &mt_core::store::transcript::TranscriptLine,
+) {
+    let payload = serde_json::json!({
+        "meeting_id": meeting_id,
+        "id": line.id,
+        "offset_ms": line.offset_ms,
+        "duration_ms": line.duration_ms,
+        "source": line.source,
+        "speaker_key": line.speaker_key,
+        "speaker": line.speaker,
+        "speaker_source": line.speaker_source,
+        "text": line.text,
+        "truncated": line.truncated,
+    });
+    sink.emit_value(EmitTarget::Window(WINDOW_FEED), EVENT_FEED_SEGMENT, payload);
 }
 
 /// `EVENT_FRAMES_KEPT`.

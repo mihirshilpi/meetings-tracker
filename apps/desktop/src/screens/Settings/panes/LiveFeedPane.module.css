@@ -1,0 +1,4 @@
+/* Live Feed pane. Tokens only. */
+.mono { font: var(--type-mono); }
+.field { display: inline-flex; }
+.field > * { width: 100%; }

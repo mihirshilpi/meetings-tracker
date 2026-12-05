@@ -307,7 +307,7 @@ export interface AppInfo {
 }
 
 /** Settings window panes, addressable by `open_settings { pane }`. */
-export type SettingsPaneId = "general" | "recording" | "transcription" | "storage" | "permissions" | "connect" | "about";
+export type SettingsPaneId = "general" | "recording" | "transcription" | "storage" | "permissions" | "connect" | "live" | "about";
 
 /* ───────────────────────── 10.2 / 10.3 Command map ───────────────────────── */
 

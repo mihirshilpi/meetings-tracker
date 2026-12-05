@@ -21,7 +21,7 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 camino.workspace = true
 schemars.workspace = true
-rmcp = { workspace = true, features = ["server-side-http"] }
+rmcp = { workspace = true, features = ["server-side-http", "transport-streamable-http-server", "transport-streamable-http-server-session"] }
 base64.workspace = true
 image.workspace = true
 hyper.workspace = true
@@ -30,6 +30,8 @@ http-body-util.workspace = true
 http.workspace = true
 flate2.workspace = true
 crc32fast.workspace = true
+bytes.workspace = true
+tower-service = "0.3"
 fs2.workspace = true
 tokio-util.workspace = true
 

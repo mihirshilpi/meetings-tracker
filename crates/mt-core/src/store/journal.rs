@@ -8,7 +8,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::atomic::{atomic_write_json, io_err, read_json_opt, remove_file_durable};
+use super::atomic::{
+    Durability, atomic_write_json, atomic_write_json_with, io_err, read_json_opt,
+    remove_file_durable,
+};
 use super::layout::{
     ACTIVE_JSON, FRAMES_DIR, FRAMES_JSON, MEETING_JSON, PROCESSING_JOURNAL, RECORDING_JOURNAL,
     TRANSCRIPT_JSONL, is_tmp_file_name,
@@ -72,6 +75,16 @@ impl RecordingJournal {
     /// Atomic.
     pub fn write(&self, meeting_dir: &Utf8Path) -> Result<()> {
         atomic_write_json(&meeting_dir.join(RECORDING_JOURNAL), self)
+    }
+
+    /// The 5 s heartbeat: atomic, at [`Durability::Barrier`]. A heartbeat lost to a power cut leaves the one
+    /// before it, which recovery handles like any other stale journal.
+    pub fn write_heartbeat(&self, meeting_dir: &Utf8Path) -> Result<()> {
+        atomic_write_json_with(
+            &meeting_dir.join(RECORDING_JOURNAL),
+            self,
+            Durability::Barrier,
+        )
     }
 
     /// `Ok(None)` when no journal exists; `Error::Json` when it cannot be parsed.

@@ -590,6 +590,26 @@ impl RecordingController {
         Some(engine)
     }
 
+    /// Builds the engine a recording would use and loads its models now, so the first meeting after launch does
+    /// not wait for them. Uses the same slot and factory as [`Self::engine`]; raises no problem when there is no
+    /// engine (a recording does that).
+    pub async fn prewarm_engine(&self) -> Result<()> {
+        let deps = self.deps()?;
+        let existing = deps.engine_slot.read().clone();
+        let engine = match existing {
+            Some(e) => e,
+            None => {
+                let settings = deps.settings.read().clone();
+                let Some(e) = (deps.engine_factory)(&settings) else {
+                    return Ok(());
+                };
+                // A recording that started meanwhile may have filled the slot: keep its engine.
+                deps.engine_slot.write().get_or_insert(e).clone()
+            }
+        };
+        engine.ensure_ready().await.map_err(crate::Error::from)
+    }
+
     /// Problem variant for an engine that does not become ready: crashed when the models are installed.
     fn engine_unready_variant(deps: &ControllerDeps) -> ProblemVariant {
         if deps.paths.read().model_paths().orukeet_installed() {
@@ -1872,7 +1892,7 @@ impl RecordingController {
             j.app = i.app;
             j.call_id = i.call_id;
         }
-        if let Err(e) = j.write(dir) {
+        if let Err(e) = j.write_heartbeat(dir) {
             tracing::warn!(error = %e, "journal heartbeat failed");
         }
     }

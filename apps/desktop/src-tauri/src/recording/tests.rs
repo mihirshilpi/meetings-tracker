@@ -1652,3 +1652,16 @@ async fn processing_compresses_audio_and_reruns_start_from_the_kept_files() {
         Err(crate::Error::Internal(_))
     ));
 }
+
+#[tokio::test]
+async fn prewarm_fills_the_engine_slot_a_recording_then_uses() {
+    let h = harness();
+    let deps = h.ctrl.deps().expect("deps");
+    assert!(deps.engine_slot.read().is_none());
+    h.ctrl.prewarm_engine().await.expect("prewarm");
+    let warmed = deps.engine_slot.read().clone().expect("slot filled");
+    // A second call (or a recording) keeps the same engine instead of building another server.
+    h.ctrl.prewarm_engine().await.expect("prewarm again");
+    let again = deps.engine_slot.read().clone().expect("slot still filled");
+    assert!(Arc::ptr_eq(&warmed, &again));
+}

@@ -25,12 +25,19 @@ pub const GATE_RMS: f32 = 0.001;
 /// Audio after the last speech chunk that is still sent.
 pub const GATE_HANGOVER_MS: u64 = 800;
 
-/// Gated-out audio after speech that closes an offline utterance.
-pub const OFFLINE_CUT_SILENCE_MS: u64 = 700;
-/// Longest offline utterance.
+/// Silence after speech that closes an offline utterance. Counted on the raw speech decision, not on the gate's
+/// hangover, so text is requested 600 ms after someone stops (it used to be hangover + 700 ms = 1.5 s).
+pub const OFFLINE_CUT_SILENCE_MS: u64 = 600;
+/// Once an utterance is this long, the next short pause closes it, so a long monologue shows up phrase by phrase
+/// instead of in `OFFLINE_MAX_UTTERANCE_MS` blocks.
+pub const OFFLINE_SOFT_UTTERANCE_MS: u64 = 6_000;
+/// The pause that closes an utterance longer than `OFFLINE_SOFT_UTTERANCE_MS` (a breath between phrases).
+pub const OFFLINE_SOFT_CUT_SILENCE_MS: u64 = 300;
+/// Longest offline utterance (cut mid-speech when no pause came).
 pub const OFFLINE_MAX_UTTERANCE_MS: u64 = 15_000;
-/// Shortest offline utterance (speech part); shorter ones are dropped.
-pub const OFFLINE_MIN_UTTERANCE_MS: u64 = 400;
+/// Shortest offline utterance (speech part); shorter ones are dropped. Two 100 ms chunks: a short "yes" survives, a
+/// single click does not.
+pub const OFFLINE_MIN_UTTERANCE_MS: u64 = 200;
 /// Offline requests in flight per source.
 pub const OFFLINE_IN_FLIGHT_PER_SOURCE: usize = 2;
 /// Largest binary frame of an offline request.

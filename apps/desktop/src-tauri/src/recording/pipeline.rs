@@ -1710,7 +1710,7 @@ impl PipelineTask {
                 phash: Some(phash),
             };
             let idx = meta.frames.upsert(entry);
-            if let Err(e) = meta.frames.save(&dir) {
+            if let Err(e) = meta.frames.save_live(&dir) {
                 tracing::error!(error = %e, "frames.json write failed");
             }
             meta.meeting.frame_count = meta.frames.len() as u32;

@@ -233,6 +233,20 @@ export interface McpCheck {
   error?: string;
 }
 
+/** Result of `install_mcp` (the JSON line of `meetings-mcp install <client> --json`). */
+export interface McpInstall {
+  ok: boolean;
+  target: McpInstallTarget;
+  /** One or two plain sentences for the user. */
+  message: string;
+  /** The command to run by hand when `ok` is false, or the command that was run. */
+  command?: string;
+  /** The extension file that was written (Claude Desktop). */
+  path?: string;
+}
+
+export type McpInstallTarget = "claude-code" | "claude-desktop";
+
 export interface UiState {
   sidebar_collapsed: boolean;
   sidebar_width: number;
@@ -331,6 +345,8 @@ export interface Commands {
   // Integration additions (see docs/integration/frontend-gaps.md › Backend needs)
   /** Copies meetings-mcp back from the bundle resources; returns the refreshed config. */
   reinstall_mcp: { args: void; result: McpConfig };
+  /** One-click connect: registers with Claude Code, or builds the Claude Desktop extension and opens it. */
+  install_mcp: { args: { target: McpInstallTarget }; result: McpInstall };
   get_app_info: { args: void; result: AppInfo };
   /** Shows (or focuses) the Settings window, optionally on a pane. Replaces the old `mt:open-settings` DOM event. */
   open_settings: { args: { pane?: SettingsPaneId }; result: void };

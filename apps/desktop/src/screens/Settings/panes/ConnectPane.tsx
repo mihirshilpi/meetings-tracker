@@ -1,11 +1,21 @@
 /**
- * Connect to Claude: the Claude Desktop JSON and the `claude mcp add` command
- * from `get_mcp_config` with Copy buttons, the server row with Test
- * (`check_mcp`, once per press) and its result states.
+ * Connect to Claude: one-press "Add" for Claude Desktop and Claude Code
+ * (`install_mcp`), the same two set up by hand (the Claude Desktop JSON and
+ * the `claude mcp add` command from `get_mcp_config` with Copy buttons), and
+ * the server row with Test (`check_mcp`, once per press) and its result states.
  */
 import { useState } from "react";
 import { Button, GroupedList, Row, Spinner } from "../../../components/primitives";
-import { checkMcp, getMcpConfig, reinstallMcp, type McpCheck, type McpConfig } from "../../../ipc";
+import {
+  checkMcp,
+  getMcpConfig,
+  installMcp,
+  reinstallMcp,
+  type McpCheck,
+  type McpConfig,
+  type McpInstall,
+  type McpInstallTarget,
+} from "../../../ipc";
 import { CodeBlock, CopyButton, Intro, OkValue, Value } from "../controls";
 import { useAsync } from "../lib";
 
@@ -38,6 +48,46 @@ function ServerValue({ cfg, test }: { cfg: McpConfig; test: TestState }) {
   }
 }
 
+type AddState = { kind: "idle" } | { kind: "running" } | { kind: "done"; result: McpInstall };
+
+const ADD_HINT: Record<McpInstallTarget, string> = {
+  "claude-desktop": "Opens Claude Desktop with the Meetings Tracker extension ready to install.",
+  "claude-code": "Makes your meetings available in every Claude Code project.",
+};
+
+/** One client row: what Add will do, then what it did (or the command to run by hand when it could not). */
+function AddRow({ target, label, disabled }: { target: McpInstallTarget; label: string; disabled: boolean }) {
+  const [state, setState] = useState<AddState>({ kind: "idle" });
+  const add = async () => {
+    if (state.kind === "running") return;
+    setState({ kind: "running" });
+    try {
+      setState({ kind: "done", result: await installMcp(target) });
+    } catch (err) {
+      setState({ kind: "done", result: { ok: false, target, message: err instanceof Error ? err.message : String(err) } });
+    }
+  };
+  const result = state.kind === "done" ? state.result : null;
+  return (
+    <Row
+      label={label}
+      description={result ? result.message : ADD_HINT[target]}
+      aria-live="polite"
+      style={result ? { height: "auto", minHeight: 44, paddingBlock: 7 } : undefined}
+      control={
+        <>
+          {state.kind === "running" ? <Spinner size={16} label={`Adding to ${label}`} /> : null}
+          {result?.ok ? <OkValue>{target === "claude-desktop" ? "Opened" : "Added"}</OkValue> : null}
+          {result && !result.ok && result.command ? <CopyButton text={result.command} label={`Copy the ${label} command`} /> : null}
+          <Button kind={result ? "standard" : "default"} onClick={() => void add()} disabled={disabled || state.kind === "running"}>
+            {result?.ok ? "Add Again" : "Add"}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
 export function ConnectPane() {
   const cfg = useAsync<McpConfig>(getMcpConfig);
   const [test, setTest] = useState<TestState>({ kind: "idle" });
@@ -59,6 +109,11 @@ export function ConnectPane() {
       <Intro>Claude can read your meetings through MCP. Nothing leaves this Mac until Claude asks for a specific meeting.</Intro>
 
       <GroupedList>
+        <AddRow target="claude-desktop" label="Claude Desktop" disabled={!c.binary_present} />
+        <AddRow target="claude-code" label="Claude Code" disabled={!c.binary_present} />
+      </GroupedList>
+
+      <GroupedList caption="Or set it up by hand">
         <Row label="Claude Desktop" control={<CopyButton text={c.desktop_json} label="Copy Claude Desktop configuration" />} stacked>
           <CodeBlock code={c.desktop_json} label="Claude Desktop configuration" />
         </Row>

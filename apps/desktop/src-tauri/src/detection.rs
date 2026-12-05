@@ -1,4 +1,4 @@
-//! `DetectionService`: owns the shared mic listener + observer, the `TeamsDetector`, prompt timers and the
+//! `DetectionService`: owns the shared mic listener + observer, the `DetectorSet` (one detector per meeting app), prompt timers and the
 //! `on_call` policy (BACKEND-SPEC 1.5, 4.2 notes).
 //!
 //! The service folds mic-listener and observer broadcasts plus a 1 s tick into the detector, emits the `call://*`
@@ -8,8 +8,9 @@
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use mt_capture::adapters::DetectorSet;
 use mt_capture::auto_end::StopReason;
-use mt_capture::detector::{DetectorInput, DetectorOutput, DetectorState, TeamsDetector};
+use mt_capture::detector::{DetectorInput, DetectorOutput, DetectorState};
 use mt_capture::mic_listener::MicListenerShared;
 use mt_capture::observer::{OBSERVER_UNAVAILABLE, ObserverEvent, ObserverShared};
 use mt_core::ids::CallId;
@@ -59,7 +60,7 @@ pub struct DetectionContext {
 }
 
 pub struct DetectionService {
-    detector: parking_lot::Mutex<TeamsDetector>,
+    detector: parking_lot::Mutex<DetectorSet>,
     mic_listener: Option<Arc<MicListenerShared>>,
     observer: Option<ObserverShared>,
     events: Arc<dyn EventSink>,
@@ -72,7 +73,7 @@ pub struct DetectionService {
 
 impl DetectionService {
     pub fn new(
-        detector: TeamsDetector,
+        detector: DetectorSet,
         mic_listener: Option<Arc<MicListenerShared>>,
         observer: Option<ObserverShared>,
         events: Arc<dyn EventSink>,
@@ -253,6 +254,9 @@ impl DetectionService {
                 if let Some(w) = &snap.windows {
                     out.extend(self.step(DetectorInput::Windows(w)));
                 }
+                for w in snap.app_windows.values() {
+                    out.extend(self.detector.lock().observe_app_windows(Instant::now(), w));
+                }
                 if !snap.roster.is_empty() {
                     out.extend(self.detector.lock().observe_roster(&snap.roster));
                 }
@@ -269,6 +273,9 @@ impl DetectionService {
                 self.detector.lock().observe_roster(participants)
             }
             ObserverEvent::CallControls(c) => self.detector.lock().observe_controls(Some(*c)),
+            ObserverEvent::AppWindows(w) => {
+                self.detector.lock().observe_app_windows(Instant::now(), w)
+            }
             ObserverEvent::Error { code, .. } if code == OBSERVER_UNAVAILABLE => {
                 tracing::warn!("detection: observer unavailable; mic-only detection");
                 self.detector.lock().set_observer_available(false);
@@ -327,7 +334,7 @@ impl DetectionService {
                     },
                 );
                 ctx.hooks.call_gone(&call_id);
-                let reason = if self.detector.lock().teams_running() {
+                let reason = if self.detector.lock().app_running_for(&call_id) {
                     StopReason::MicReleased
                 } else {
                     StopReason::ProcessExit
@@ -648,7 +655,7 @@ mod tests {
     fn observer_hello_sets_window_capability_and_marks_a_restart() {
         use mt_capture::detector::DetectorConfig;
         let svc = DetectionService::new(
-            TeamsDetector::new(DetectorConfig::default()),
+            DetectorSet::teams_only(DetectorConfig::default()),
             None,
             None,
             Arc::new(crate::events::CollectingSink::default()),
@@ -678,7 +685,7 @@ mod tests {
         use mt_capture::detector::DetectorConfig;
         let dir = tempfile::tempdir().expect("tempdir");
         let svc = DetectionService::new(
-            TeamsDetector::new(DetectorConfig::default()),
+            DetectorSet::teams_only(DetectorConfig::default()),
             None,
             None,
             Arc::new(crate::events::CollectingSink::default()),

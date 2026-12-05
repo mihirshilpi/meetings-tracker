@@ -215,7 +215,7 @@ mod desktop {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use mt_capture::detector::{DetectorConfig, TeamsDetector};
+    use mt_capture::adapters::{DetectorSet, watched_bundle_prefixes};
     use mt_capture::mic_listener::MicListenerShared;
     use mt_capture::observer::{MeetingObserverProtocol, ObserverClient};
     use mt_core::ids::CallId;
@@ -506,7 +506,7 @@ mod desktop {
                     Arc::new(ObserverClient::start(
                         sidecars.clone(),
                         MeetingObserverProtocol {
-                            bundle_prefixes: DetectorConfig::default().bundle_prefixes,
+                            bundle_prefixes: watched_bundle_prefixes(),
                             self_pid: std::process::id(),
                             ax: settings.read().read_speaker_names && permissions.accessibility(),
                             adapter_path: None,
@@ -516,7 +516,7 @@ mod desktop {
                     ))
                 });
             let detection = Arc::new(DetectionService::new(
-                TeamsDetector::new(DetectorConfig::default()),
+                DetectorSet::new(),
                 mic_listener.clone(),
                 observer.clone(),
                 events.clone(),

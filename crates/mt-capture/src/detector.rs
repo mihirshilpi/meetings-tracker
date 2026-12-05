@@ -37,6 +37,10 @@ use crate::observer::{CallControls, ObservedApp, ObservedWindows, Participant, W
 /// Detector timings (BACKEND-SPEC 4.1) and the watched bundle prefixes.
 #[derive(Clone, Debug)]
 pub struct DetectorConfig {
+    /// The app this detector watches; stamped on every call it reports.
+    pub app: ipc::App,
+    /// How "the app holds the microphone" is decided.
+    pub mic_rule: MicRule,
     /// ["com.microsoft.teams"]
     pub bundle_prefixes: Vec<String>,
     /// Mic + call window → prompt after this dwell.
@@ -56,6 +60,21 @@ pub struct DetectorConfig {
     pub teams_gone_debounce_ms: u64,
 }
 
+/// How a detector decides that its app holds the microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicRule {
+    /// Teams: the app's pids hold it, or any process does while a call window is up; without observer data any
+    /// external holder counts (the longer mic-only dwell applies).
+    Legacy,
+    /// Native apps other than Teams (Zoom, Slack): the app's own pids hold it, or any process does while the
+    /// app's call window is up. The app's pids alone are enough to prompt after the mic-only dwell, because the
+    /// window rules of these apps are best effort.
+    Pid,
+    /// Browsers: some process holds it and the adapter reports a call window (the adapter only reports one while
+    /// the browser itself holds the microphone). A browser with the mic and no meeting tab is not a call.
+    Window,
+}
+
 /// Default of [`DetectorConfig::teams_gone_debounce_ms`].
 pub const TEAMS_GONE_DEBOUNCE_MS: u64 = 5_000;
 /// The signal timeline keeps at most this many undrained entries.
@@ -65,6 +84,8 @@ impl Default for DetectorConfig {
     fn default() -> Self {
         use crate::constants::*;
         Self {
+            app: ipc::App::Teams,
+            mic_rule: MicRule::Legacy,
             bundle_prefixes: vec!["com.microsoft.teams".to_owned()],
             dwell_confirmed_ms: DETECT_DWELL_CONFIRMED_MS,
             dwell_mic_only_ms: DETECT_DWELL_MIC_ONLY_MS,
@@ -130,6 +151,7 @@ pub enum DetectorState {
 }
 
 /// One detector input.
+#[derive(Clone, Copy)]
 pub enum DetectorInput<'a> {
     /// Mic listener state changed.
     ExternalMic(&'a ExternalMicState),
@@ -249,6 +271,8 @@ pub enum WindowSignal {
 /// The independent signals the state machine runs on, as one comparable value.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Signals {
+    /// The app the detector watches.
+    pub app: ipc::App,
     /// State name after the input.
     pub state: &'static str,
     /// The app is in the observer's list.
@@ -413,6 +437,7 @@ impl TeamsDetector {
     pub fn signals(&self) -> Signals {
         let mic = self.mic.as_ref();
         Signals {
+            app: self.cfg.app,
             state: self.state_name(),
             app_running: self.teams_running(),
             mic_any: mic.is_some_and(|m| m.external_active),
@@ -636,6 +661,16 @@ impl TeamsDetector {
         self.current_call.as_ref()
     }
 
+    /// The app this detector watches.
+    pub fn app(&self) -> ipc::App {
+        self.cfg.app
+    }
+
+    /// The episode's call id (any state but idle).
+    pub fn episode_id(&self) -> Option<&CallId> {
+        self.episode_call_id()
+    }
+
     /// The raw state.
     pub fn state(&self) -> &DetectorState {
         &self.state
@@ -666,16 +701,25 @@ impl TeamsDetector {
         if !mic.external_active {
             return false;
         }
-        if !self.apps_seen {
-            // No observer: any external holder, with the longer mic-only dwell (no window is ever seen).
-            return true;
-        }
-        if !self.teams_running() {
-            return false;
-        }
-        if !mic.reliable {
-            // Aggregate mode: teams_running && external_active.
-            return true;
+        if self.cfg.mic_rule != MicRule::Legacy {
+            if !self.apps_seen || !self.teams_running() {
+                return false;
+            }
+            if self.cfg.mic_rule == MicRule::Window || !mic.reliable {
+                return self.call_window();
+            }
+        } else {
+            if !self.apps_seen {
+                // No observer: any external holder, with the longer mic-only dwell (no window is ever seen).
+                return true;
+            }
+            if !self.teams_running() {
+                return false;
+            }
+            if !mic.reliable {
+                // Aggregate mode: teams_running && external_active.
+                return true;
+            }
         }
         let pids: BTreeSet<u32> = self
             .teams_apps()
@@ -707,7 +751,7 @@ impl TeamsDetector {
         self.cfg
             .bundle_prefixes
             .iter()
-            .any(|p| app.bundle_id.starts_with(p.as_str()))
+            .any(|p| crate::observer::bundle_matches(&app.bundle_id, p))
     }
 
     fn on_apps(&mut self, now: Instant, apps: &[ObservedApp], out: &mut Vec<DetectorOutput>) {
@@ -826,7 +870,7 @@ impl TeamsDetector {
                     .any(|w| w.meeting_title().is_some_and(|t| t.eq_ignore_ascii_case(p)))
             });
         // A healthy observer that sees no call window means there is no call (device settings mic meter).
-        let mic_only_allowed = !self.observer_confirms_calls();
+        let mic_only_allowed = !self.observer_confirms_calls() || self.cfg.mic_rule == MicRule::Pid;
         let confirm = self.cfg.call_end_confirm_ms;
         let cooldown_title = matches!(self.state, DetectorState::Cooldown { .. })
             .then(|| self.current_title())
@@ -880,7 +924,7 @@ impl TeamsDetector {
                 });
                 let call = ipc::DetectedCall {
                     call_id: call_id.clone(),
-                    app: ipc::App::Teams,
+                    app: self.cfg.app,
                     title: title.clone(),
                     participant_count: self.participant_count,
                     detected_at: chrono::Utc::now(),

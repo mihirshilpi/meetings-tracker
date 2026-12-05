@@ -98,6 +98,9 @@ pub enum ObserverEvent {
     /// What the Accessibility walk of the call window found among its buttons (helper 0.2+; older helpers never
     /// send it, and it is absent without the Accessibility grant).
     CallControls(CallControls),
+    /// The windows of a watched app that is not Teams (helper 0.3+), unclassified: the per-app adapter in
+    /// [`crate::adapters`] decides what they mean.
+    AppWindows(AppWindows),
     /// Every 5 s.
     Heartbeat {
         /// Helper uptime.
@@ -174,7 +177,22 @@ pub fn clean_meeting_title(raw: &str) -> Option<String> {
     }
 }
 
-/// A watched Teams app.
+/// A watched-bundle pattern matches a bundle id: a plain prefix (`com.microsoft.teams` also matches
+/// `com.microsoft.teams2`), or, ending in `$`, the id itself and its dotted children only (`com.apple.Safari$`
+/// matches `com.apple.Safari` but not `com.apple.SafariPlatformSupport.Helper`). The helper applies the same rule.
+pub fn bundle_matches(id: &str, pattern: &str) -> bool {
+    match pattern.strip_suffix('$') {
+        Some(base) => {
+            id == base
+                || id
+                    .strip_prefix(base)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        }
+        None => id.starts_with(pattern),
+    }
+}
+
+/// A watched app (Teams, or another meeting app or browser).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ObservedApp {
     /// e.g. com.microsoft.teams2
@@ -311,6 +329,39 @@ pub struct Bounds {
     pub w: f64,
     /// Height.
     pub h: f64,
+}
+
+/// The windows of one watched app other than Teams. The helper only passes on a title that looks like a call of
+/// that app (a Meet tab, a Zoom meeting, a Slack huddle); every other title arrives as null, so browsing history
+/// never leaves the helper.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppWindows {
+    /// The app pid (helper windows are folded in).
+    pub owner_pid: u32,
+    /// The app's bundle id.
+    #[serde(default)]
+    pub bundle_id: String,
+    /// Its on-screen windows.
+    #[serde(default)]
+    pub windows: Vec<RawWindow>,
+}
+
+/// One unclassified window.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawWindow {
+    /// CGWindowID.
+    pub id: u32,
+    /// The title, when it looks like a call of the app.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Screen bounds.
+    pub bounds: Bounds,
+    /// Window layer.
+    #[serde(default)]
+    pub layer: i32,
+    /// On screen.
+    #[serde(default)]
+    pub on_screen: bool,
 }
 
 /// One meeting participant.
@@ -470,6 +521,8 @@ pub struct ObserverSnapshot {
     pub unavailable: bool,
     /// Last `call_controls` of the visible call window (None without one, or from an older helper).
     pub controls: Option<CallControls>,
+    /// Last `app_windows` per app pid (apps other than Teams).
+    pub app_windows: std::collections::BTreeMap<u32, AppWindows>,
 }
 
 impl ObserverSnapshot {
@@ -485,6 +538,8 @@ impl ObserverSnapshot {
             }
             ObserverEvent::Apps { apps } => {
                 self.apps = apps.clone();
+                self.app_windows
+                    .retain(|pid, _| apps.iter().any(|a| a.pid == *pid));
                 if let Some(w) = &self.windows
                     && !apps.iter().any(|a| a.pid == w.owner_pid)
                 {
@@ -514,8 +569,12 @@ impl ObserverSnapshot {
                 self.unavailable = true;
                 self.apps.clear();
                 self.windows = None;
+                self.app_windows.clear();
             }
             ObserverEvent::CallControls(c) => self.controls = Some(*c),
+            ObserverEvent::AppWindows(w) => {
+                self.app_windows.insert(w.owner_pid, w.clone());
+            }
             ObserverEvent::Error { .. }
             | ObserverEvent::Heartbeat { .. }
             | ObserverEvent::Unknown => {}

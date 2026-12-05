@@ -40,7 +40,8 @@ use app_lib::recording::{
     ControllerConfig, ControllerDeps, ControllerState, RecordingController, StartArgs, StopCause,
 };
 use camino::{Utf8Path, Utf8PathBuf};
-use mt_capture::detector::{DetectorConfig, TeamsDetector};
+use mt_capture::adapters::DetectorSet;
+use mt_capture::detector::DetectorConfig;
 use mt_capture::mic_listener::MicListenerShared;
 use mt_capture::observer::{MeetingObserverProtocol, ObserverClient, ObserverShared};
 use mt_core::index::Index;
@@ -813,7 +814,7 @@ async fn teams_call_end_to_end() {
         // The scripted call runs 20x fast but the detector's timers do not: with the shipped 1 s confirm the
         // script's last lines, which the fakes keep emitting for real seconds after the hang-up, would fall
         // after the end. 5 s keeps the script whole; the shipped value has its own detector test.
-        TeamsDetector::new(DetectorConfig {
+        DetectorSet::teams_only(DetectorConfig {
             call_end_confirm_ms: 5_000,
             ..DetectorConfig::default()
         }),

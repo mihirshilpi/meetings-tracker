@@ -1802,7 +1802,7 @@ impl RecordingController {
         }
     }
 
-    /// Manual recording + Teams call starts: app becomes teams, title updates.
+    /// Manual recording + a call starts: the recording takes the call's app and title.
     pub fn adopt_call(&self, call: &ipc::DetectedCall) {
         let summary = {
             let mut guard = self.info.lock();
@@ -1810,9 +1810,9 @@ impl RecordingController {
                 return;
             };
             info.call_id = Some(call.call_id.clone());
-            info.app = App::Teams;
+            info.app = call.app;
             let mut meta = info.meta.lock();
-            meta.meeting.app = App::Teams;
+            meta.meeting.app = call.app;
             meta.meeting.call_id = Some(call.call_id.clone());
             if let Some(t) = &call.title {
                 meta.meeting.apply_observed_title(t);
@@ -1826,7 +1826,7 @@ impl RecordingController {
         if let Some(info) = self.info.lock().clone() {
             self.upsert_live_row(&info);
         }
-        tracing::info!(call_id = %call.call_id, "manual recording adopted a Teams call");
+        tracing::info!(call_id = %call.call_id, "manual recording adopted a call");
         events::emit_meeting_updated(self.events.as_ref(), &summary);
     }
 

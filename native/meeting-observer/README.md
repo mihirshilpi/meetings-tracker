@@ -78,6 +78,12 @@ Startup order in serve mode: `hello`, `apps`, one `windows` per watched app, the
 {"type":"roster","v":1,"ts":…,"source":"tiles","participants":[],"count":0,"truncated":false,"available":false}
 {"type":"call_controls","v":1,"ts":…,"leave":true,"join":false,"hold":false,"presenting":false}
 
+// Watched apps other than Teams (Zoom, Slack, browsers; 0.3+): their on-screen windows, unclassified, on change.
+// A title is passed only when it can be a call of that app (a Zoom meeting or sharing bar, a Slack huddle, a
+// Google Meet tab); every other title is null. No Accessibility walk is done for these apps. A `--bundle-prefixes`
+// entry ending in `$` matches the bundle id itself and its dotted children only (`com.apple.Safari$`).
+{"type":"app_windows","v":1,"ts":…,"owner_pid":40571,"bundle_id":"com.google.Chrome","windows":[{"id":812,"title":"Meet - abc-defg-hij - Google Chrome","bounds":{…},"layer":0,"on_screen":true},{"id":813,"title":null,"bounds":{…},"layer":0,"on_screen":true}]}
+
 // On change only, at most 1 Hz.
 {"type":"active_speaker","v":1,"ts":…,"name":"Jon Doe","confidence":"ax_speaking_suffix","available":true}
 {"type":"active_speaker","v":1,"ts":…,"name":null,"confidence":"none","available":false}

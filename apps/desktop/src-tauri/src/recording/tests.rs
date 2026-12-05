@@ -814,7 +814,8 @@ async fn grace_with_time_left_survives_a_short_sleep() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn always_record_switches_to_a_new_call_detected_during_grace() {
     use crate::detection::{DetectionContext, DetectionService};
-    use mt_capture::detector::{DetectorConfig, DetectorOutput, TeamsDetector};
+    use mt_capture::adapters::DetectorSet;
+    use mt_capture::detector::{DetectorConfig, DetectorOutput};
 
     let h = harness();
     h.ctrl.cfg.write().grace_ms = 60_000;
@@ -822,7 +823,7 @@ async fn always_record_switches_to_a_new_call_detected_during_grace() {
     let mut settings = Settings::defaults(&h.paths);
     settings.on_call = ipc::OnCall::Always;
     let detection = Arc::new(DetectionService::new(
-        TeamsDetector::new(DetectorConfig::default()),
+        DetectorSet::teams_only(DetectorConfig::default()),
         None,
         None,
         h.sink.clone(),
@@ -1031,7 +1032,8 @@ async fn no_calendar_access_changes_nothing() {
 async fn calendar_only_auto_record_asks_for_calls_that_are_not_on_the_calendar() {
     use crate::calendar::CalendarLookup;
     use crate::detection::{DetectionContext, DetectionService};
-    use mt_capture::detector::{DetectorConfig, DetectorOutput, TeamsDetector};
+    use mt_capture::adapters::DetectorSet;
+    use mt_capture::detector::{DetectorConfig, DetectorOutput};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -1055,7 +1057,7 @@ async fn calendar_only_auto_record_asks_for_calls_that_are_not_on_the_calendar()
         settings.min_call_seconds = 0;
         let hooks = Arc::new(CountingHooks::default());
         let detection = Arc::new(DetectionService::new(
-            TeamsDetector::new(DetectorConfig::default()),
+            DetectorSet::teams_only(DetectorConfig::default()),
             None,
             None,
             h.sink.clone(),
@@ -1091,13 +1093,14 @@ async fn calendar_only_auto_record_asks_for_calls_that_are_not_on_the_calendar()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_split_finishes_the_first_meeting_and_records_the_next() {
     use crate::detection::{DetectionContext, DetectionService};
-    use mt_capture::detector::{DetectorConfig, DetectorOutput, TeamsDetector};
+    use mt_capture::adapters::DetectorSet;
+    use mt_capture::detector::{DetectorConfig, DetectorOutput};
 
     let h = harness();
     let mut settings = Settings::defaults(&h.paths);
     settings.on_call = ipc::OnCall::Always;
     let detection = Arc::new(DetectionService::new(
-        TeamsDetector::new(DetectorConfig::default()),
+        DetectorSet::teams_only(DetectorConfig::default()),
         None,
         None,
         h.sink.clone(),

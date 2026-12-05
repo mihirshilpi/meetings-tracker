@@ -1,5 +1,6 @@
 import { Button } from "../../components/primitives";
 import type { DetectedCall } from "../../ipc";
+import { appName, callWord } from "../../lib/format";
 import { ListRowShell } from "./ListRowShell";
 import styles from "./ListRow.module.css";
 
@@ -16,9 +17,9 @@ export const detectedRowId = "mt-row-detected";
 
 /** UI-SPEC §3 phase 2 / 2‴: grey row above Today. No timer; never selectable. */
 export function DetectedMeetingRow({ call, canRecord, windowKey, onRecord, onOpenSettings }: DetectedMeetingRowProps) {
-  const name = call.title?.trim() ? `“${call.title}”` : "Microsoft Teams";
+  const name = call.title?.trim() ? `“${call.title}”` : appName(call.app);
   const people = call.participant_count !== null ? ` · ${call.participant_count} people` : "";
-  const heading = call.in_progress_at_launch ? "Teams call in progress" : "Teams call detected";
+  const heading = call.in_progress_at_launch ? `${callWord(call.app)} in progress` : `${callWord(call.app)} detected`;
   const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
   return (
     <ListRowShell id={detectedRowId} selected={false} windowKey={windowKey} label={canRecord ? `${heading}, ${name}${people}` : `Can't record this call, Screen Recording is off`}>

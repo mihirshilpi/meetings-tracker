@@ -41,6 +41,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         audio::set_audio_pinned,
         audio::delete_meeting_audio,
         audio::preview_audio_cleanup,
+        audio::confirm_audio_cleanup,
         audio::reprocess_meeting,
         audio::restore_previous_transcript,
         library::delete_meeting,

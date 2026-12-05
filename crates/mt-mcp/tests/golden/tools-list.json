@@ -3,6 +3,75 @@
     "annotations": {
       "openWorldHint": false,
       "readOnlyHint": true,
+      "title": "Listen to part of a meeting"
+    },
+    "description": "Return up to 60 seconds of a meeting's recorded audio as a WAV clip (16 kHz mono, about 2 MB per minute) plus a caption. Use it to check a passage the transcript may have misheard (a name, a number, a product term), to hear tone or emphasis, or to confirm who is speaking. from_ms and to_ms are milliseconds from the start of the meeting, the same clock as get_meeting and search_transcripts; a segment's offset_ms and offset_ms + duration_ms make a good window. Windows longer than 60000 ms are refused: ask for a shorter one. stream is \"both\" (default, the call and the microphone mixed), \"system\" (the other participants) or \"mic\" (the person who recorded). Audio is only kept for a limited time, set in the app (30 days by default), and may have been removed or never kept; the error then says so and the transcript is still available. Clips are large: fetch only what you need. Read-only.",
+    "inputSchema": {
+      "$defs": {
+        "ClipStream": {
+          "description": "Which recording `get_audio_clip` reads.",
+          "oneOf": [
+            {
+              "const": "both",
+              "description": "The call and the microphone mixed.",
+              "type": "string"
+            },
+            {
+              "const": "system",
+              "description": "The call: everyone except the person who recorded.",
+              "type": "string"
+            },
+            {
+              "const": "mic",
+              "description": "The microphone: the person who recorded.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "from_ms": {
+          "description": "Start of the clip, in milliseconds from the start of the meeting.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Meeting id from list_meetings or search_transcripts.",
+          "type": "string"
+        },
+        "stream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClipStream"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "\"both\" (default), \"system\" or \"mic\"."
+        },
+        "to_ms": {
+          "description": "End of the clip (exclusive), in milliseconds from the start of the meeting. At most 60000 after from_ms.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "from_ms",
+        "to_ms"
+      ],
+      "type": "object"
+    },
+    "name": "get_audio_clip"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
       "title": "View a screen snapshot"
     },
     "description": "Return one screen snapshot of a meeting as a JPEG image (up to 1920 px wide, typically 150–400 KB) plus a caption with its time and window title. Use it to read what was shared during the call — slides, dashboards, documents, tickets, code, diagrams — details that are often missing from the spoken transcript. frame is the index from get_frames, or the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's markdown. Images are large: fetch only the frames you need. Read-only.",

@@ -261,7 +261,6 @@ fn harness_with(diarizer: Arc<dyn DiarizeBackend>) -> Harness {
     let mut defaults = Settings::defaults(&paths);
     defaults.audio_retention = mt_core::kept_audio::AudioRetention::Off;
     defaults.keep_audio = false;
-    defaults.audio_retention = mt_core::kept_audio::AudioRetention::Off;
     let settings = Arc::new(RwLock::new(defaults));
     let mut index = Index::open_memory().expect("index");
     index.migrate().expect("migrate");

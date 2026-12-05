@@ -8,6 +8,8 @@
  */
 import type {
   AppInfo,
+  AudioCleanupPreview,
+  AudioRetention,
   Appearance,
   Automation,
   Backend,
@@ -37,6 +39,7 @@ import type {
   PersonLines,
   PersonSummary,
   RecordingStateSnapshot,
+  ReprocessMode,
   SearchResult,
   Segment,
   Settings,
@@ -134,6 +137,13 @@ export const renameSpeaker = (id: string, speakerKey: string, name: string, segm
   return invoke("rename_speaker", { id, speaker_key: speakerKey, name, ...scope });
 };
 export const rerunDiarization = (id: string): Promise<void> => invoke("rerun_diarization", { id });
+export const setAudioPinned = (id: string, pinned: boolean): Promise<MeetingDetail> => invoke("set_audio_pinned", { id, pinned });
+export const deleteMeetingAudio = (id: string): Promise<MeetingDetail> => invoke("delete_meeting_audio", { id });
+export const previewAudioCleanup = (retention: AudioRetention): Promise<AudioCleanupPreview> =>
+  invoke("preview_audio_cleanup", { retention });
+export const confirmAudioCleanup = (retention: AudioRetention): Promise<boolean> => invoke("confirm_audio_cleanup", { retention });
+export const reprocessMeeting = (id: string, mode: ReprocessMode): Promise<void> => invoke("reprocess_meeting", { id, mode });
+export const restorePreviousTranscript = (id: string): Promise<boolean> => invoke("restore_previous_transcript", { id });
 export const deleteMeeting = (id: string): Promise<{ deleted: boolean }> => invoke("delete_meeting", { id });
 export const exportMarkdown = (id: string): Promise<void> => invoke("export_markdown", { id });
 export const copyTranscript = (id: string, forClaude: boolean): Promise<void> =>

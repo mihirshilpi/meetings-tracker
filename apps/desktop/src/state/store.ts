@@ -252,7 +252,13 @@ export interface AppActions {
   setListWidth(px: number): void;
 
   refreshLibrary(): void;
-  loadMeeting(id: string): Promise<void>;
+  /** `replace` drops what is in memory first (after a re-run the old lines must not be merged back in). */
+  loadMeeting(id: string, options?: { replace?: boolean }): Promise<void>;
+  /** Kept audio: pin, delete, run again, restore. Each leaves the open meeting showing the new state. */
+  setAudioPinned(id: string, pinned: boolean): Promise<void>;
+  deleteAudio(id: string): Promise<void>;
+  reprocess(id: string, mode: ipc.ReprocessMode): Promise<void>;
+  restoreTranscript(id: string): Promise<void>;
   setPlayhead(id: string, ms: number): void;
   /** Mark a live-appended frame as seen (clears its "new since you looked" dot). */
   markFrameSeen(id: string, index: number): void;
@@ -313,6 +319,8 @@ export function createAppStore(initial: AppState = initialState): AppStore {
   /** Set while a recording started from this window is pending: its meeting is selected when it starts. */
   let openOnStart = false;
   const HIT_SETTLE_MS = 80;
+  /** Meetings whose transcript is being rewritten by "Detect Speakers Again" / "Transcribe Again" / restore. */
+  const rerunning = new Set<string>();
 
   const flatHits = (s: AppState): ipc.SearchHit[] => (s.search.result ? s.search.result.groups.flatMap((g) => g.hits) : []);
   const openHit = (hit: ipc.SearchHit): void => {
@@ -578,6 +586,16 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       }));
       if (isKnown(getState(), meeting_id)) {
         patchMeeting(meeting_id, (m) => ({ detail: m.detail ? { ...m.detail, ...summary, processing: null } : m.detail, partial: null }));
+        if (rerunning.delete(meeting_id)) {
+          // A re-run rewrote the transcript: read everything again.
+          void actions.loadMeeting(meeting_id, { replace: true });
+        } else {
+          // Processing swapped the working audio for the kept files: refresh what can be played.
+          void ipc.getMeeting(meeting_id).then(
+            (detail) => patchMeeting(meeting_id, (m) => (m.detail ? { detail: { ...m.detail, has_audio: detail.has_audio, audio: detail.audio, has_backup: detail.has_backup } } : {})),
+            () => undefined,
+          );
+        }
       }
       refreshLibrary();
     });
@@ -785,11 +803,12 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     },
 
     refreshLibrary,
-    async loadMeeting(id) {
+    async loadMeeting(id, options) {
       const existing = getState().meetings[id];
       if (existing?.loading) return;
       const isLive = getState().recording.meetingId === id;
       if (existing?.loaded && isLive) return; // the live buffer is already complete
+      const replace = options?.replace === true;
       patchMeeting(id, () => ({ loading: true, error: null }));
       try {
         const [detail, segments, frames, marks] = await Promise.all([
@@ -804,8 +823,8 @@ export function createAppStore(initial: AppState = initialState): AppStore {
           const frameIdx = new Set(frames.map((f) => f.index));
           return {
             detail,
-            segments: [...segments, ...m.segments.filter((x) => !segIds.has(x.id))].sort((a, b) => a.offset_ms - b.offset_ms),
-            frames: [...frames, ...m.frames.filter((f) => !frameIdx.has(f.index))].sort((a, b) => a.index - b.index),
+            segments: replace ? segments : [...segments, ...m.segments.filter((x) => !segIds.has(x.id))].sort((a, b) => a.offset_ms - b.offset_ms),
+            frames: replace ? frames : [...frames, ...m.frames.filter((f) => !frameIdx.has(f.index))].sort((a, b) => a.index - b.index),
             loaded: true,
             loading: false,
             generation: m.generation + 1,
@@ -816,6 +835,35 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       } catch (err) {
         patchMeeting(id, () => ({ loading: false, loaded: false, error: err instanceof Error ? err.message : String(err) }));
       }
+    },
+    async setAudioPinned(id, pinned) {
+      const detail = await ipc.setAudioPinned(id, pinned);
+      if (isKnown(getState(), id)) patchMeeting(id, () => ({ detail }));
+      actions.announce(pinned ? "Audio kept forever" : "Audio follows the usual period again");
+    },
+    async deleteAudio(id) {
+      const detail = await ipc.deleteMeetingAudio(id);
+      if (isKnown(getState(), id)) patchMeeting(id, () => ({ detail }));
+    },
+    async reprocess(id, mode) {
+      rerunning.add(id);
+      try {
+        await ipc.reprocessMeeting(id, mode);
+      } catch (err) {
+        rerunning.delete(id);
+        throw err;
+      }
+    },
+    async restoreTranscript(id) {
+      rerunning.add(id);
+      const restored = await ipc.restorePreviousTranscript(id).catch(() => false);
+      if (!restored) {
+        rerunning.delete(id);
+        return;
+      }
+      // The index is rebuilt in the background and `meeting://ready` follows; reload now so the text is back at once.
+      if (isKnown(getState(), id)) await actions.loadMeeting(id, { replace: true });
+      actions.announce("Previous transcript restored");
     },
     setPlayhead(id, ms) {
       setState((s) => (s.playhead[id] === ms ? {} : { playhead: { ...s.playhead, [id]: ms } }));

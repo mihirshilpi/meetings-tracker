@@ -23,6 +23,8 @@
   transition: var(--t-hover);
 }
 .groupBox:hover { background: var(--fill-quaternary); }
+/* The line being played: a light accent wash, under the selection tint. */
+.groupBox.playing { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .groupBox.selected, .groupBox.selected:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .bar {
   position: absolute;

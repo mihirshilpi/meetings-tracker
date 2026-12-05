@@ -16,6 +16,7 @@ import type {
   ModelInfo,
   Permissions,
   PermissionKind,
+  ProcessingStage,
   ProblemCode,
   RecordingStateSnapshot,
   SearchGroup,
@@ -73,6 +74,37 @@ declare global {
   }
 }
 
+/** Blob URLs of the stand-in audio, one per meeting file, made on first use. */
+const audioUrls = new Map<string, string>();
+
+/**
+ * Stand-in audio for the browser mock: a quiet 220 Hz hum of the right length (4 kHz 8-bit mono WAV, about 14 MB
+ * per hour), so play, seek and line-following can be tried without the Rust side.
+ */
+function mockAudioUrl(meetings: MockMeeting[], path: string): string | null {
+  if (!/\/audio\/[^/]+\.(m4a|wav)$/.test(path)) return null;
+  const cached = audioUrls.get(path);
+  if (cached) return cached;
+  const m = meetings.find((x) => path.startsWith(`${x.detail.folder_path}/audio/`));
+  const file = m?.detail.audio?.files.find((f) => path.endsWith(`/${f.file}`));
+  if (!file || typeof URL.createObjectURL !== "function") return null;
+  const rate = 4000;
+  const n = Math.floor((file.duration_ms / 1000) * rate);
+  const buf = new ArrayBuffer(44 + n);
+  const v = new DataView(buf);
+  const tag = (o: number, t: string) => { for (let i = 0; i < 4; i += 1) v.setUint8(o + i, t.charCodeAt(i)); };
+  tag(0, "RIFF"); v.setUint32(4, 36 + n, true); tag(8, "WAVE"); tag(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  tag(36, "data"); v.setUint32(40, n, true);
+  const bytes = new Uint8Array(buf, 44);
+  const hz = file.stream === "mic" ? 330 : 220;
+  for (let i = 0; i < n; i += 1) bytes[i] = 128 + Math.round(3 * Math.sin((2 * Math.PI * hz * i) / rate));
+  const url = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  audioUrls.set(path, url);
+  return url;
+}
+
 const defaultSettings: Settings = {
   on_call: "ask",
   record_shortcut: "Control+Alt+Super+R",
@@ -84,7 +116,8 @@ const defaultSettings: Settings = {
   read_speaker_names: true,
   diarize: true,
   engine: "orukeet",
-  keep_audio: false,
+  keep_audio: true,
+  audio_retention: "30d",
   storage_location: "~/Library/Application Support/MeetingsTracker",
   onboarding_complete: true,
   accessibility_nudge_dismissed: false,
@@ -484,6 +517,62 @@ export function createMockBackend(): Backend {
         }, 5000);
         return undefined;
       }
+      case "set_audio_pinned": {
+        const { id, pinned } = args as CommandArgs<"set_audio_pinned">;
+        const m = findMeeting(id);
+        if (!m) throw new IpcRejection("not_found", `No meeting ${id}`);
+        if (m.detail.audio) m.detail.audio = { ...m.detail.audio, pinned };
+        return { ...m.detail, processing: processing.get(id) ?? null };
+      }
+      case "delete_meeting_audio": {
+        const { id } = args as CommandArgs<"delete_meeting_audio">;
+        const m = findMeeting(id);
+        if (!m) throw new IpcRejection("not_found", `No meeting ${id}`);
+        const ok = typeof confirm === "function" ? confirm("Delete this meeting’s audio?\n\nThe transcript and snapshots stay.") : true;
+        if (ok && m.detail.audio) {
+          m.detail.audio = { files: [], pinned: false, purged_at: new Date().toISOString(), purge_reason: "user" };
+          m.detail.has_audio = false;
+        }
+        return { ...m.detail, processing: processing.get(id) ?? null };
+      }
+      case "preview_audio_cleanup":
+      case "confirm_audio_cleanup": {
+        const { retention } = args as CommandArgs<"preview_audio_cleanup">;
+        const days = retention === "7d" ? 7 : retention === "30d" ? 30 : retention === "90d" ? 90 : retention === "off" ? 0 : null;
+        const hit = days === null ? [] : meetings.filter((m) => m.detail.audio && m.detail.audio.files.length > 0 && !m.detail.audio.pinned && now.getTime() - Date.parse(m.detail.started_at) > days * 86_400_000);
+        const bytes = hit.reduce((acc, m) => acc + (m.detail.audio?.files.reduce((a, f) => a + f.bytes, 0) ?? 0), 0);
+        if (command === "preview_audio_cleanup") return { meetings: hit.length, bytes };
+        if (hit.length === 0) return true;
+        const ok = typeof confirm === "function" ? confirm(`Remove the audio of ${hit.length} meeting${hit.length === 1 ? "" : "s"}?`) : true;
+        if (ok) for (const m of hit) { m.detail.audio = { files: [], pinned: false, purged_at: new Date().toISOString(), purge_reason: "retention" }; m.detail.has_audio = false; }
+        return ok;
+      }
+      case "reprocess_meeting": {
+        const { id, mode } = args as CommandArgs<"reprocess_meeting">;
+        const m = findMeeting(id);
+        if (!m) return undefined;
+        m.detail.has_backup = true;
+        const stages: ProcessingStage[] = mode === "transcript" ? ["transcribing", "diarizing", "indexing"] : ["diarizing", "indexing"];
+        stages.forEach((stage, i) => {
+          setTimeout(() => {
+            processing.set(id, stage);
+            bus.emit("meeting://processing", { meeting_id: id, stage, progress: 0.3 });
+          }, i * 2000);
+        });
+        setTimeout(() => {
+          processing.delete(id);
+          bus.emit("meeting://ready", { meeting_id: id, ...summaryOf(m.detail) });
+        }, stages.length * 2000);
+        return undefined;
+      }
+      case "restore_previous_transcript": {
+        const { id } = args as CommandArgs<"restore_previous_transcript">;
+        const m = findMeeting(id);
+        if (!m || !m.detail.has_backup) return false;
+        m.detail.has_backup = false;
+        bus.emit("meeting://ready", { meeting_id: id, ...summaryOf(m.detail) });
+        return true;
+      }
       case "delete_meeting": {
         const { id } = args as CommandArgs<"delete_meeting">;
         const m = findMeeting(id);
@@ -545,6 +634,8 @@ export function createMockBackend(): Backend {
       case "set_settings": {
         const patch = args as CommandArgs<"set_settings">;
         settings = { ...settings, ...patch };
+        if (patch.audio_retention !== undefined) settings.keep_audio = patch.audio_retention !== "off";
+        else if (patch.keep_audio !== undefined) settings.audio_retention = patch.keep_audio ? "forever" : "off";
         bus.emit("settings://changed", { ...settings });
         return undefined;
       }
@@ -793,6 +884,8 @@ export function createMockBackend(): Backend {
       return bus.on(event, handler);
     },
     assetUrl(path: string): string {
+      const audio = mockAudioUrl(meetings, path);
+      if (audio) return audio;
       if (live) {
         const img = live.getImage(path);
         if (img) return img;

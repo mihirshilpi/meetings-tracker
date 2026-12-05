@@ -1,4 +1,4 @@
-//! `MeetingsServer`: rmcp `ServerHandler` with the five tools and the `meeting://` resources (BACKEND-SPEC 1.4).
+//! `MeetingsServer`: rmcp `ServerHandler` with the six tools and the `meeting://` resources (BACKEND-SPEC 1.4).
 
 use std::sync::Arc;
 
@@ -18,17 +18,18 @@ use rmcp::{
 
 use crate::catalog::{Catalog, internal};
 use crate::tools::{
-    GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION, GetFrameParams,
-    GetFramesParams, GetMeetingParams, LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame,
-    McpMeetingSummary, McpSearchHit, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
-    is_caller_error,
+    GET_AUDIO_CLIP_DESCRIPTION, GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION,
+    GET_MEETING_DESCRIPTION, GetAudioClipParams, GetFrameParams, GetFramesParams, GetMeetingParams,
+    LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame, McpMeetingSummary, McpSearchHit,
+    SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams, is_caller_error,
 };
 
 /// Server instructions (BACKEND-SPEC 1.4 `get_info`), followed by a short usage guide for the model.
 pub const INSTRUCTIONS: &str = "Read-only access to meetings recorded on this Mac by Meetings Tracker. Transcripts are plain text with speaker names and [mm:ss] offsets; frames are screen-share snapshots aligned to the same clock. \
 Typical use: find meetings with list_meetings (by date, title or participant) or search_transcripts (by what was said), \
 read one with get_meeting (markdown by default; use from_ms/to_ms for part of a long meeting), and look at what was \
-shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC. \
+shared on screen with get_frames and get_frame. get_audio_clip returns up to a minute of the recording when the \
+exact wording or tone matters. Offsets are milliseconds from the start of each meeting; times are UTC. \
 During a call in progress (needs the Live Feed switched on in the app's settings): get_live_status says whether a \
 meeting is being recorded, get_live_transcript returns what has been said since a cursor and can wait for the next \
 speech, and show_card puts a short note on the user's screen.";
@@ -80,9 +81,9 @@ impl MeetingsServer {
         &self.root
     }
 
-    /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`), all
+    /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`) plus `get_audio_clip`, all
     /// `read_only_hint = true, open_world_hint = false`.
-    pub fn tool_names() -> [&'static str; 8] {
+    pub fn tool_names() -> [&'static str; 9] {
         let [status, transcript, card] = crate::live::LIVE_TOOL_NAMES;
         [
             "list_meetings",
@@ -90,11 +91,17 @@ impl MeetingsServer {
             "search_transcripts",
             "get_frames",
             "get_frame",
+            "get_audio_clip",
             // Live tools (docs/LIVE-FEED.md): they talk to the running app.
             status,
             transcript,
             card,
         ]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn catalog_for_tests(&self) -> &Catalog {
+        &self.catalog
     }
 
     /// The tool definitions exactly as `tools/list` returns them.
@@ -175,6 +182,18 @@ impl MeetingsServer {
         params: Parameters<GetFrameParams>,
     ) -> Result<CallToolResult, ToolFailure> {
         Ok(self.get_frame(params.0).await?)
+    }
+
+    #[tool(
+        name = "get_audio_clip",
+        description = GET_AUDIO_CLIP_DESCRIPTION,
+        annotations(title = "Listen to part of a meeting", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_audio_clip_tool(
+        &self,
+        params: Parameters<GetAudioClipParams>,
+    ) -> Result<CallToolResult, ToolFailure> {
+        Ok(self.get_audio_clip(params.0).await?)
     }
 }
 

@@ -38,6 +38,8 @@ import { Scrubber } from "./Scrubber";
 import { SpeakerRenamePopover } from "./SpeakerRenamePopover";
 import { MenuPopover, type MenuItem } from "./MenuPopover";
 import { LatestButton, Transcript, type LineChange, type SeekRequest } from "./Transcript";
+import { Transport } from "./Transport";
+import { useMeetingAudio, type AudioSource } from "./useMeetingAudio";
 import styles from "./MeetingDetail.module.css";
 
 const noSegments: ipc.Segment[] = [];
@@ -49,7 +51,22 @@ const noMarks: Mark[] = [];
 type SeekSource = "click" | "drag" | "scroll" | "restore";
 type SeekOptions = { behavior?: ScrollBehavior; flash?: boolean; source?: SeekSource; toEnd?: boolean };
 /** A transcript seek tagged with the meeting it belongs to (a stale one is never applied to the next meeting). */
-type DetailSeek = SeekRequest & { meetingId: string };
+type DetailSeek = SeekRequest & { meetingId: string; /** Scroll that follows playback: the audio is already there. */ fromAudio?: boolean };
+
+/** Index of the group that covers `ms` (the last one starting at or before it); -1 before the first. */
+function groupIndexAt(groups: SegmentGroup[], ms: number): number {
+  let lo = 0;
+  let hi = groups.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((groups[mid] as SegmentGroup).offsetMs <= ms) {
+      found = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return found;
+}
 
 function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -128,6 +145,37 @@ export function MeetingDetail() {
   const lastEnd = groups.length ? (groups[groups.length - 1] as SegmentGroup).endMs : 0;
   const durationMs = isLive ? Math.max(elapsed, lastEnd, frames.length ? (frames[frames.length - 1] as Frame).offset_ms : 0) : detail?.duration_ms ?? lastEnd;
 
+  /* ───────── Kept audio ───────── */
+
+  // Nothing plays while the meeting is recording or being processed (the files are being rewritten).
+  const audioBlock = !isLive && detail && detail.processing === null ? detail.audio ?? null : null;
+  const audioFolder = detail?.folder_path ?? "";
+  const meetingMs = detail?.duration_ms ?? 0;
+  const audioSources = useMemo<AudioSource[]>(
+    () =>
+      audioBlock
+        ? audioBlock.files
+            .map((f) => ({ stream: f.stream, url: ipc.assetUrl(`${audioFolder}/audio/${f.file}`), durationMs: f.duration_ms || meetingMs }))
+            .filter((src) => src.url !== "")
+        : [],
+    [audioBlock, audioFolder, meetingMs],
+  );
+  const audio = useMeetingAudio(audioSources);
+  const audioLatest = useRef(audio);
+  useEffect(() => {
+    audioLatest.current = audio;
+  });
+  /** The transcript and playhead follow playback until the person scrolls away. */
+  const [followAudio, setFollowAudio] = useState(true);
+  const [scrolledFor, setScrolledFor] = useState<string | null>(null);
+  const playingIndex = audio.available && audio.engaged ? groupIndexAt(groups, audio.positionMs) : -1;
+  const playingGroup = playingIndex >= 0 ? (groups[playingIndex] as SegmentGroup) : null;
+  const playingId = playingGroup?.id ?? null;
+  const followLatest = useRef({ playing: false, follow: true, index: -1 });
+  useEffect(() => {
+    followLatest.current = { playing: audio.playing, follow: followAudio, index: playingIndex };
+  });
+
   /* ───────── Playhead + seeks ───────── */
 
   const [seek, setSeek] = useState<DetailSeek | null>(null);
@@ -156,8 +204,57 @@ export function MeetingDetail() {
 
   // Every seek moves the shared playhead once it commits (the store is external, so this is an effect).
   useEffect(() => {
-    if (seek && seek.meetingId === id) actions.setPlayhead(seek.meetingId, seek.ms);
+    if (!seek || seek.meetingId !== id || seek.fromAudio) return;
+    actions.setPlayhead(seek.meetingId, seek.ms);
+    // While playing, every jump (scrubber, snapshot, search hit, keys) moves the audio too.
+    if (audioLatest.current.playing) audioLatest.current.seek(seek.ms);
   }, [seek, id, actions]);
+
+  // Playback drives the playhead; the transcript scrolls when the spoken line changes.
+  const audioPlaying = audio.playing;
+  const audioPositionMs = audio.positionMs;
+  useEffect(() => {
+    if (id && audioPlaying && followAudio) actions.setPlayhead(id, audioPositionMs);
+  }, [id, audioPlaying, audioPositionMs, followAudio, actions]);
+  if (id && audioPlaying && followAudio && playingGroup && scrolledFor !== playingGroup.id) {
+    setScrolledFor(playingGroup.id);
+    const ms = playingGroup.offsetMs;
+    setSeek((prev) => ({ meetingId: id, nonce: (prev?.nonce ?? 0) + 1, ms, behavior: "smooth", flash: false, fromAudio: true }));
+  }
+  // The stream of the line being spoken plays in full, the other one quieter.
+  const focusStream = audioPlaying && playingGroup && audioPositionMs <= playingGroup.endMs + 1500 ? (playingGroup.segments[0]?.source ?? null) : null;
+  const setAudioFocus = audio.setFocus;
+  useEffect(() => {
+    setAudioFocus(focusStream);
+  }, [focusStream, setAudioFocus]);
+
+  const playFrom = useCallback(
+    (ms: number) => {
+      if (!id || !audio.available) return;
+      const at = groupIndexAt(groups, ms);
+      setScrolledFor(at >= 0 ? (groups[at] as SegmentGroup).id : null); // the line is already on screen: no scroll
+      setFollowAudio(true);
+      setSource("click");
+      actions.setPlayhead(id, ms);
+      audio.play(ms);
+    },
+    [id, audio, groups, actions],
+  );
+
+  /** Space: pause, resume where it stopped, or start from the line the playhead is on if that moved meanwhile. */
+  const togglePlay = useCallback(() => {
+    if (!audio.available) return;
+    if (audio.playing) {
+      audio.pause();
+      return;
+    }
+    const here = groupIndexAt(groups, playheadMs);
+    const there = audio.engaged ? groupIndexAt(groups, audio.positionMs) : -2;
+    if (here === there) {
+      setFollowAudio(true);
+      audio.play();
+    } else playFrom(here >= 0 ? (groups[here] as SegmentGroup).offsetMs : playheadMs);
+  }, [audio, groups, playheadMs, playFrom]);
 
   // Bootstrap loads the restored selection; this covers selections made without `select()` (deep links, deletes).
   const needsLoad = Boolean(id) && (!data || (!data.loaded && !data.loading && !data.error));
@@ -195,13 +292,19 @@ export function MeetingDetail() {
   const onAnchorChange = useCallback(
     (ms: number) => {
       if (!id) return;
+      const playback = followLatest.current;
+      if (playback.playing && playback.follow) {
+        // Scrolls made by following land on the spoken line; anything further away is the person reading elsewhere.
+        if (Math.abs(groupIndexAt(groups, ms) - playback.index) <= 1) return;
+        setFollowAudio(false);
+      }
       setSource("scroll");
       // While following live, the newest frame is active even when it arrived after the last finalised line (§4 Live).
       const lastFrame = frames[frames.length - 1];
       const anchor = isLive && follow && lastFrame ? Math.max(ms, lastFrame.offset_ms) : ms;
       actions.setPlayhead(id, anchor);
     },
-    [id, actions, frames, isLive, follow],
+    [id, actions, frames, isLive, follow, groups],
   );
 
   /* ───────── Find (search hits in this meeting) ───────── */
@@ -258,6 +361,8 @@ export function MeetingDetail() {
     setLineMenu(null);
     setConfirmDelete(null);
     setSkimMs(null);
+    setFollowAudio(true);
+    setScrolledFor(null);
   }
 
   // Loading indicator only past 200 ms (§2.11): rendered while loading, revealed by a CSS animation delay.
@@ -357,6 +462,18 @@ export function MeetingDetail() {
     [groups, playheadMs, doSeek],
   );
 
+  /** ← / →: the previous or next line. */
+  const stepLine = useCallback(
+    (dir: -1 | 1) => {
+      if (groups.length === 0) return;
+      const base = groupIndexAt(groups, audio.playing ? audio.positionMs : playheadMs);
+      const next = Math.max(0, Math.min(groups.length - 1, base + dir));
+      if (next === base) return;
+      doSeek((groups[next] as SegmentGroup).offsetMs, { flash: !audio.playing, source: "click" });
+    },
+    [groups, audio.playing, audio.positionMs, playheadMs, doSeek],
+  );
+
   const openRenameForFirstUnnamed = useCallback(() => {
     if (!detail) return;
     const others = detail.speakers.filter((s) => s.key !== "mic");
@@ -382,10 +499,17 @@ export function MeetingDetail() {
     (action: MoreAction) => {
       if (!id) return;
       if (action === "rename_speakers") openRenameForFirstUnnamed();
-      else if (action === "rerun_diarization") void ipc.rerunDiarization(id);
-      else if (action === "delete") void appActions.deleteMeeting(id);
+      else if (action === "detect_speakers" || action === "transcribe_again") {
+        audio.pause();
+        void appActions.reprocess(id, action === "detect_speakers" ? "speakers" : "transcript").catch(() => appActions.announce("Couldn't start. The audio may be missing"));
+      } else if (action === "restore_transcript") void appActions.restoreTranscript(id);
+      else if (action === "pin_audio") void appActions.setAudioPinned(id, !(detail?.audio?.pinned ?? false)).catch(() => undefined);
+      else if (action === "delete_audio") {
+        audio.pause();
+        void appActions.deleteAudio(id).catch(() => undefined);
+      } else if (action === "delete") void appActions.deleteMeeting(id);
     },
-    [id, appActions, openRenameForFirstUnnamed],
+    [id, appActions, openRenameForFirstUnnamed, audio, detail],
   );
 
   /* ───────── Banner (§2.12 priority: screen › disk › audio tap › mic › accessibility nudge › diarization) ───────── */
@@ -393,6 +517,7 @@ export function MeetingDetail() {
   const unnamedOnly = Boolean(detail && detail.speakers.filter((s) => s.key !== "mic").length > 0 && detail.speakers.filter((s) => s.key !== "mic").every((s) => !s.name));
   const processing = Boolean(detail?.processing) || (recording.phase === "processing" && recording.meetingId === id);
   const editable = loaded && !isLive && !processing;
+  const stage = detail?.processing ?? null;
   const banner = useMemo<BannerSpec | null>(() => {
     if (recording.newCall) {
       return {
@@ -414,7 +539,10 @@ export function MeetingDetail() {
         onDismiss: dismissible ? () => appActions.dismissProblem(problem.code) : undefined,
       };
     }
-    if (processing && !isLive) return { key: "processing", text: "Separating speakers… this takes about 20 s" };
+    if (processing && !isLive) {
+      if (stage === "transcribing") return { key: "processing-transcribing", text: "Transcribing again… a long meeting takes a few minutes" };
+      return { key: "processing", text: "Separating speakers… this takes about 20 s" };
+    }
     if (permissions && !permissions.accessibility && settings && !settings.accessibility_nudge_dismissed && loaded && !isLive && unnamedOnly) {
       return {
         key: "ax-nudge",
@@ -437,7 +565,7 @@ export function MeetingDetail() {
     const captureSummary = !isLive ? detail?.health?.summary : null;
     if (captureSummary) return { key: "capture-report", text: captureSummary };
     return null;
-  }, [recording.newCall, topProblem, processing, isLive, permissions, settings, loaded, unnamedOnly, id, appActions, detail?.health?.summary]);
+  }, [recording.newCall, topProblem, processing, stage, isLive, permissions, settings, loaded, unnamedOnly, id, appActions, detail?.health?.summary]);
 
   /* ───────── Keyboard (§6; app-wide chords such as ⌘N, ⌘., ⌘G live in App.tsx) ───────── */
 
@@ -497,7 +625,17 @@ export function MeetingDetail() {
         }
         return;
       }
-      if (e.key === "Enter" && editable && selected.size === 1 && !lineMenu && !confirmDelete) {
+      if (e.defaultPrevented) return; // a focused control (scrubber, filmstrip, menu) used the key
+      const onControl = e.target instanceof HTMLElement && e.target.closest("button, a, select, [role='menuitem'], [role='switch'], [role='checkbox']") !== null;
+      if (e.key === " " && !isLive && audio.available && !onControl) {
+        e.preventDefault();
+        togglePlay();
+      } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !isLive) {
+        e.preventDefault();
+        const dir = e.key === "ArrowLeft" ? -1 : 1;
+        if (e.shiftKey) doSeek((audio.playing ? audio.positionMs : playheadMs) + dir * 5000, { flash: false, source: "click" });
+        else stepLine(dir);
+      } else if (e.key === "Enter" && editable && selected.size === 1 && !lineMenu && !confirmDelete) {
         const only = groups.find((g) => selected.has(g.id));
         if (only) {
           e.preventDefault();
@@ -524,7 +662,7 @@ export function MeetingDetail() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [id, lightbox, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs, editable, lineMenu, confirmDelete, loaded, processing, addMarkAt, playheadMs]);
+  }, [id, lightbox, rename, banner, selected, isLive, onExport, appActions, copyGroups, groups, stepFrame, stepSpeaker, doSeek, durationMs, editable, lineMenu, confirmDelete, loaded, processing, addMarkAt, playheadMs, audio, togglePlay, stepLine]);
 
   /* ───────── Render ───────── */
 
@@ -572,6 +710,8 @@ export function MeetingDetail() {
   const screenOff = Boolean(topProblem && topProblem.code === "screen_revoked");
   const emptyMessage = loaded && !isLive && segments.length === 0 && !partial ? { title: "Nothing was said", sub: detail ? formatDuration(detail.duration_ms) : null } : null;
   const appName = recording.app === "manual" ? "Recording" : "Microsoft Teams";
+  const removedNote =
+    detail?.audio && detail.audio.files.length === 0 && detail.audio.purged_at ? (detail.audio.purge_reason === "user" ? "Audio deleted" : "Audio removed after its keep period") : null;
 
   return (
     <div className={styles.column}>
@@ -628,21 +768,23 @@ export function MeetingDetail() {
                 onSkim={(i) => setSkimMs(i === null ? null : (frames[i] as Frame).offset_ms)}
               />
               {frames.length > 0 ? <FrameCaption frame={activeFrameObj} playheadMs={playheadMs} skimFrame={skimFrame} snapshotsPaused={snapshotsPaused} live={isLive} firstFrame={frames[0] ?? null} /> : null}
-              <Scrubber
-                durationMs={durationMs}
-                playheadMs={playheadMs}
-                frames={frames}
-                findHits={hits.map((h) => h.offset_ms)}
-                marks={markOffsets}
-                skimMs={skimMs}
-                animated={source === "click"}
-                onSeek={(ms, { dragging }) => {
-                  if (isLive) setFollow(false);
-                  doSeek(ms, { behavior: dragging ? "instant" : "smooth", flash: !dragging, source: dragging ? "drag" : "click" });
-                }}
-                onSkim={setSkimMs}
-                onStepFrame={stepFrame}
-              />
+              <Transport audio={audio} positionMs={audio.playing ? audio.positionMs : playheadMs} removedNote={removedNote} pinned={detail.audio?.pinned === true} onToggle={togglePlay}>
+                <Scrubber
+                  durationMs={durationMs}
+                  playheadMs={playheadMs}
+                  frames={frames}
+                  findHits={hits.map((h) => h.offset_ms)}
+                  marks={markOffsets}
+                  skimMs={skimMs}
+                  animated={source === "click"}
+                  onSeek={(ms, { dragging }) => {
+                    if (isLive) setFollow(false);
+                    doSeek(ms, { behavior: dragging ? "instant" : "smooth", flash: !dragging, source: dragging ? "drag" : "click" });
+                  }}
+                  onSkim={setSkimMs}
+                  onStepFrame={stepFrame}
+                />
+              </Transport>
             </div>
             <HairlineDivider />
             <Transcript
@@ -653,13 +795,19 @@ export function MeetingDetail() {
               detail={detail}
               speakerKeyOf={speakerKeyOf}
               playheadMs={playheadMs}
+              playingGroupId={playingId}
+              playable={audio.available}
               seek={seek && seek.meetingId === id ? seek : null}
               live={isLive}
               follow={follow}
               onFollowChange={setFollow}
               onAnchorChange={onAnchorChange}
               selected={selected}
-              onSelect={onSelectGroup}
+              onSelect={(group, mode) => {
+                onSelectGroup(group, mode);
+                // A plain click on a line plays from it (⌘ and ⇧ clicks only select).
+                if (mode === "single") playFrom(group.offsetMs);
+              }}
               terms={terms}
               dragging={source === "drag"}
               onSpeakerClick={(speaker, group, anchor) => {
@@ -675,6 +823,7 @@ export function MeetingDetail() {
                 setSource("click");
                 actions.setPlayhead(id, group.offsetMs);
                 onSelectGroup(group, "single");
+                playFrom(group.offsetMs);
               }}
               onMarkerClick={(frame) => doSeek(frame.offset_ms, { flash: true, source: "click" })}
               onMarkerHover={(frame, anchor) => setPreview(frame && anchor ? { frame, anchor } : null)}
@@ -699,7 +848,18 @@ export function MeetingDetail() {
                   doSeek(durationMs, { behavior: "instant", flash: false, source: "click", toEnd: true });
                 }}
               />
-            ) : null}
+            ) : (
+              <LatestButton
+                visible={audio.playing && !followAudio}
+                label="Now Playing"
+                ariaLabel="Scroll to the line being played"
+                icon="play.fill"
+                onClick={() => {
+                  setScrolledFor(null);
+                  setFollowAudio(true);
+                }}
+              />
+            )}
           </div>
         ) : null}
 

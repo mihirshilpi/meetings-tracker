@@ -376,6 +376,74 @@ impl Catalog {
         Ok((parsed, entry.clone(), bytes, total))
     }
 
+    /// Mono 16 kHz samples of `[from_ms, to_ms)` of a meeting's audio. Missing audio is a `resource_not_found`
+    /// error that says why (never kept, or removed and when).
+    pub(crate) fn audio_clip(
+        &self,
+        id: &str,
+        from_ms: u64,
+        to_ms: u64,
+        stream: crate::tools::ClipStream,
+    ) -> Result<(MeetingId, Vec<i16>), ErrorData> {
+        use crate::tools::ClipStream;
+        use mt_core::kept_audio::{self, AudioStream, PurgeReason};
+        use mt_core::store::layout::AUDIO_DIR;
+
+        let (parsed, dir) = self.meeting_dir(id)?;
+        let files = kept_audio::playable_files(&dir);
+        let wanted: Vec<_> = files
+            .iter()
+            .filter(|f| match stream {
+                ClipStream::Both => true,
+                ClipStream::System => f.stream == AudioStream::System,
+                ClipStream::Mic => f.stream == AudioStream::Mic,
+            })
+            .collect();
+        if wanted.is_empty() {
+            let msg = if !files.is_empty() {
+                format!("meeting {id} has no audio for that stream; try stream \"both\"")
+            } else {
+                let block = MeetingJson::read(&dir).ok().and_then(|m| m.audio);
+                match block.and_then(|b| b.purged_at.map(|at| (at, b.purge_reason))) {
+                    Some((at, reason)) => format!(
+                        "the audio of meeting {id} was removed on {} ({}); the transcript is still available from get_meeting",
+                        at.format("%Y-%m-%d"),
+                        match reason {
+                            Some(PurgeReason::User) => "deleted in the app",
+                            _ => "older than the keep period set in the app",
+                        }
+                    ),
+                    None => format!(
+                        "meeting {id} has no audio (it was recorded with audio keeping off, or is still being recorded); the transcript is available from get_meeting"
+                    ),
+                }
+            };
+            return Err(ErrorData::resource_not_found(msg, None));
+        }
+        let mut mixed: Vec<i16> = Vec::new();
+        for f in wanted {
+            let path = dir.join(AUDIO_DIR).join(&f.file);
+            let samples = mt_core::audio_codec::decode_samples(&path, from_ms, Some(to_ms))
+                .map_err(|e| internal(&format!("reading {path}"), e))?;
+            mixed = if mixed.is_empty() {
+                samples
+            } else {
+                mt_core::audio_codec::mix(&mixed, &samples)
+            };
+        }
+        if mixed.is_empty() {
+            let end = MeetingJson::read(&dir).map(|m| m.duration_ms).unwrap_or(0);
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "from_ms {from_ms} is past the end of the audio; meeting {id} ends at {}",
+                    mt_core::time::format_mm_ss(end)
+                ),
+                None,
+            ));
+        }
+        Ok((parsed, mixed))
+    }
+
     /// `transcript.md` of one meeting: the file on disk when it is at least as new as the folder's data files,
     /// otherwise a fresh rendering identical to what the app writes at finish (a meeting being recorded has none).
     pub(crate) fn transcript_md(&self, id: &str) -> Result<String, ErrorData> {

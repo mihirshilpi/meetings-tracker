@@ -80,6 +80,22 @@ call — slides, dashboards, documents, tickets, code, diagrams — details that
 transcript. frame is the index from get_frames, or the n of a meeting://<id>/frames/<n>.jpg marker in get_meeting's \
 markdown. Images are large: fetch only the frames you need. Read-only.";
 
+/// `get_audio_clip` description shown to the model.
+pub const GET_AUDIO_CLIP_DESCRIPTION: &str = "Return up to 60 seconds of a meeting's recorded audio as a WAV clip \
+(16 kHz mono, about 2 MB per minute) plus a caption. Use it to check a passage the transcript may have misheard \
+(a name, a number, a product term), to hear tone or emphasis, or to confirm who is speaking. from_ms and to_ms are \
+milliseconds from the start of the meeting, the same clock as get_meeting and search_transcripts; a segment's \
+offset_ms and offset_ms + duration_ms make a good window. Windows longer than 60000 ms are refused: ask for a \
+shorter one. stream is \"both\" (default, the call and the microphone mixed), \"system\" (the other participants) \
+or \"mic\" (the person who recorded). Audio is only kept for a limited time, set in the app (30 days by default), \
+and may have been removed or never kept; the error then says so and the transcript is still available. Clips are \
+large: fetch only what you need. Read-only.";
+
+/// Longest clip `get_audio_clip` returns.
+pub const MAX_CLIP_MS: u64 = 60_000;
+/// MIME type of an audio clip.
+pub const WAV_MIME: &str = "audio/wav";
+
 /// `list_meetings` parameters.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ListMeetingsParams {
@@ -152,6 +168,56 @@ pub struct GetFrameParams {
     pub id: String,
     /// Frame index: the `index` of a get_frames entry (0 = the first snapshot of the meeting).
     pub frame: u32,
+}
+
+/// Which recording `get_audio_clip` reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipStream {
+    /// The call and the microphone mixed.
+    #[default]
+    Both,
+    /// The call: everyone except the person who recorded.
+    System,
+    /// The microphone: the person who recorded.
+    Mic,
+}
+
+/// `get_audio_clip` parameters.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetAudioClipParams {
+    /// Meeting id from list_meetings or search_transcripts.
+    pub id: String,
+    /// Start of the clip, in milliseconds from the start of the meeting.
+    pub from_ms: u64,
+    /// End of the clip (exclusive), in milliseconds from the start of the meeting. At most 60000 after from_ms.
+    pub to_ms: u64,
+    /// "both" (default), "system" or "mic".
+    #[serde(default)]
+    pub stream: Option<ClipStream>,
+}
+
+/// A 16 kHz mono 16-bit WAV file holding `samples`.
+pub(crate) fn wav_bytes(samples: &[i16]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let rate = mt_core::audio::SAMPLE_RATE;
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
 }
 
 /// One meeting in `list_meetings`.
@@ -551,6 +617,57 @@ impl MeetingsServer {
                 entry.window_title.as_deref(),
             )),
             ContentBlock::image(data, JPEG_MIME),
+        ]))
+    }
+
+    /// `[text "audio of <id> from mm:ss to mm:ss (<stream>)", audio/wav base64]`.
+    pub async fn get_audio_clip(
+        &self,
+        p: GetAudioClipParams,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        if p.to_ms <= p.from_ms {
+            return tool_error_or(ErrorData::invalid_params(
+                format!("to_ms ({}) must be after from_ms ({})", p.to_ms, p.from_ms),
+                None,
+            ));
+        }
+        if p.to_ms - p.from_ms > MAX_CLIP_MS {
+            return tool_error_or(ErrorData::invalid_params(
+                format!(
+                    "clip is {} ms long; the limit is {MAX_CLIP_MS} ms. Ask for a shorter window, e.g. from_ms={} to_ms={}",
+                    p.to_ms - p.from_ms,
+                    p.from_ms,
+                    p.from_ms + MAX_CLIP_MS
+                ),
+                None,
+            ));
+        }
+        let stream = p.stream.unwrap_or_default();
+        let id = p.id.clone();
+        let (from_ms, to_ms) = (p.from_ms, p.to_ms);
+        let clip = self
+            .blocking(move |c| c.audio_clip(&id, from_ms, to_ms, stream))
+            .await;
+        let (mid, samples) = match clip {
+            Ok(v) => v,
+            Err(e) => return tool_error_or(e),
+        };
+        let got_ms = samples.len() as u64 * 1000 / u64::from(mt_core::audio::SAMPLE_RATE);
+        tracing::debug!(meeting = %mid, from_ms, to_ms, got_ms, "get_audio_clip");
+        let which = match stream {
+            ClipStream::Both => "call and microphone",
+            ClipStream::System => "call only",
+            ClipStream::Mic => "microphone only",
+        };
+        let caption = format!(
+            "audio of {mid} from {} to {} ({which})",
+            format_mm_ss(from_ms),
+            format_mm_ss(from_ms + got_ms)
+        );
+        let data = base64::engine::general_purpose::STANDARD.encode(wav_bytes(&samples));
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(caption),
+            ContentBlock::audio(data, WAV_MIME),
         ]))
     }
 }
@@ -1066,6 +1183,163 @@ pub(crate) mod tests {
         assert!(hits.len() >= 2, "{hits:?}");
         assert!(hits.iter().all(|h| h.snippet.contains("**")));
         assert!(hits.windows(2).all(|w| w[0].offset_ms <= w[1].offset_ms));
+    }
+
+    /// Puts 10 s of audio in the fixture meeting: a tone on the call from 2 s to 3 s, a quieter one on the mic
+    /// from 5 s to 6 s.
+    fn add_audio(root: &Utf8Path) -> Utf8PathBuf {
+        let (_, dir) = MeetingsServer::open(root.to_owned())
+            .expect("open")
+            .catalog_for_tests()
+            .meeting_dir(FIXTURE_ID)
+            .expect("dir");
+        let audio = dir.join("audio");
+        std::fs::create_dir_all(&audio).expect("mkdir");
+        for (name, start, amp) in [
+            ("system.wav", 2usize, 8000i16),
+            ("mic.wav", 5usize, 4000i16),
+        ] {
+            let mut samples = vec![0i16; 160_000];
+            for (i, s) in samples
+                .iter_mut()
+                .enumerate()
+                .skip(start * 16_000)
+                .take(16_000)
+            {
+                *s = if (i / 20) % 2 == 0 { amp } else { -amp };
+            }
+            let mut w = mt_core::audio::WavWriter16k::create(&audio.join(name)).expect("wav");
+            w.write(&samples).expect("write");
+            w.finalize().expect("finalize");
+        }
+        dir
+    }
+
+    fn clip_samples(r: &CallToolResult) -> Vec<i16> {
+        let audio = r
+            .content
+            .iter()
+            .find_map(|c| c.as_audio())
+            .expect("audio block");
+        assert_eq!(audio.mime_type, WAV_MIME);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&audio.data)
+            .expect("base64");
+        assert_eq!(&bytes[..4], b"RIFF");
+        bytes[44..]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+
+    fn clip(from_ms: u64, to_ms: u64, stream: Option<ClipStream>) -> GetAudioClipParams {
+        GetAudioClipParams {
+            id: FIXTURE_ID.into(),
+            from_ms,
+            to_ms,
+            stream,
+        }
+    }
+
+    #[tokio::test]
+    async fn get_audio_clip_returns_the_window_and_mixes_streams() {
+        let (_d, root, server) = fixture();
+        add_audio(&root);
+        let peak = |s: &[i16]| s.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+
+        let r = server
+            .get_audio_clip(clip(2000, 3000, None))
+            .await
+            .expect("clip");
+        assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
+        assert!(
+            text_of(&r).contains("from 00:02 to 00:03"),
+            "{}",
+            text_of(&r)
+        );
+        let s = clip_samples(&r);
+        assert_eq!(s.len(), 16_000);
+        assert_eq!(peak(&s), 8000, "the call's tone");
+
+        let both = clip_samples(
+            &server
+                .get_audio_clip(clip(5000, 6000, None))
+                .await
+                .expect("clip"),
+        );
+        assert_eq!(peak(&both), 4000, "the mic's tone is in the mix");
+        let system = server
+            .get_audio_clip(clip(5000, 6000, Some(ClipStream::System)))
+            .await
+            .expect("clip");
+        assert_eq!(peak(&clip_samples(&system)), 0, "the call is silent there");
+        let mic = server
+            .get_audio_clip(clip(5000, 6000, Some(ClipStream::Mic)))
+            .await
+            .expect("clip");
+        assert_eq!(peak(&clip_samples(&mic)), 4000);
+
+        // A window running past the end returns what there is and says so in the caption.
+        let tail = server
+            .get_audio_clip(clip(9000, 30_000, None))
+            .await
+            .expect("clip");
+        assert_eq!(clip_samples(&tail).len(), 16_000);
+        assert!(
+            text_of(&tail).contains("from 00:09 to 00:10"),
+            "{}",
+            text_of(&tail)
+        );
+    }
+
+    #[tokio::test]
+    async fn get_audio_clip_refuses_long_windows_and_explains_missing_audio() {
+        let (_d, root, server) = fixture();
+        let err = |r: CallToolResult| {
+            assert_eq!(r.is_error, Some(true));
+            text_of(&r)
+        };
+        // No audio folder at all.
+        let none = err(server.get_audio_clip(clip(0, 1000, None)).await.expect("r"));
+        assert!(none.contains("no audio"), "{none}");
+
+        let dir = add_audio(&root);
+        let long = err(server
+            .get_audio_clip(clip(0, 60_001, None))
+            .await
+            .expect("r"));
+        assert!(long.contains("limit is 60000 ms"), "{long}");
+        let backwards = err(server
+            .get_audio_clip(clip(500, 500, None))
+            .await
+            .expect("r"));
+        assert!(backwards.contains("must be after"), "{backwards}");
+        let past = err(server
+            .get_audio_clip(clip(20_000, 21_000, None))
+            .await
+            .expect("r"));
+        assert!(past.contains("past the end of the audio"), "{past}");
+        let unknown = err(server
+            .get_audio_clip(GetAudioClipParams {
+                id: "nope".into(),
+                ..clip(0, 1000, None)
+            })
+            .await
+            .expect("r"));
+        assert!(unknown.contains("nope"), "{unknown}");
+
+        // Removed by the retention sweep: the message says when and why.
+        mt_core::kept_audio::purge_meeting_audio(
+            &dir,
+            mt_core::kept_audio::PurgeReason::Retention,
+            chrono::Utc::now(),
+        )
+        .expect("purge");
+        let gone = err(server.get_audio_clip(clip(0, 1000, None)).await.expect("r"));
+        assert!(
+            gone.contains("was removed") && gone.contains("keep period"),
+            "{gone}"
+        );
     }
 
     #[tokio::test]

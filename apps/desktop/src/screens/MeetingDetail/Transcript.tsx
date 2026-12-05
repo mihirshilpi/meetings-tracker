@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { IconButton, Material, VisuallyHidden } from "../../components/primitives";
-import { Icon } from "../../icons";
+import { Icon, type IconName } from "../../icons";
 import { assetUrl, type Frame, type Mark, type MeetingDetail, type Segment, type Speaker } from "../../ipc";
 import { formatOffset, speakerLabel } from "../../lib/format";
 import { fade, fadeSlow, spring, useMotionTransition, useReducedMotion, variants } from "../../motion";
@@ -27,6 +27,10 @@ export interface TranscriptProps {
   /** Current speaker key per group id (relabels change names in place without regrouping). */
   speakerKeyOf: (group: SegmentGroup) => string;
   playheadMs: number;
+  /** The group being played back, when audio is playing or paused mid-way. */
+  playingGroupId?: string | null;
+  /** Clicking a line plays from it, so timestamps say "Play from" rather than "Go to". */
+  playable?: boolean;
   seek: SeekRequest | null;
   live: boolean;
   follow: boolean;
@@ -243,6 +247,8 @@ export function Transcript({
   detail,
   speakerKeyOf,
   playheadMs,
+  playingGroupId = null,
+  playable = false,
   seek,
   live,
   follow,
@@ -528,7 +534,7 @@ export function Transcript({
       <div key={row.key} className={[styles.row, styles.groupRow].join(" ")} style={{ top }} ref={virtual.measure(i)} data-group-id={group.id}>
         <div
           key={flashing ? `flash-${flash.nonce}` : "still"}
-          className={[styles.groupBox, isSelected ? styles.selected : "", flashing ? styles.flash : "", editing ? styles.editing : ""].join(" ")}
+          className={[styles.groupBox, isSelected ? styles.selected : "", flashing ? styles.flash : "", editing ? styles.editing : "", group.id === playingGroupId ? styles.playing : ""].join(" ")}
           aria-current={current ? "true" : undefined}
           onClick={(e) => (editing ? undefined : onGroupClick(group, e))}
           onDoubleClick={(e) => {
@@ -542,8 +548,8 @@ export function Transcript({
             type="button"
             className={styles.time}
             onClick={(e) => onTimestampClick(group, e.altKey)}
-            title={`Go to ${formatOffset(group.offsetMs)}. Option-click copies a link`}
-            aria-label={`${formatOffset(group.offsetMs)}. Set position here`}
+            title={`${playable ? "Play from" : "Go to"} ${formatOffset(group.offsetMs)}. Option-click copies a link`}
+            aria-label={`${formatOffset(group.offsetMs)}. ${playable ? "Play from here" : "Set position here"}`}
           >
             {formatOffset(group.offsetMs)}
           </button>
@@ -601,17 +607,17 @@ export function Transcript({
 }
 
 /** `↓ Latest` capsule (UI-SPEC §2.2): bottom-right, appears only while a live transcript is not being followed. */
-export function LatestButton({ visible, onClick }: { visible: boolean; onClick: () => void }) {
+export function LatestButton({ visible, onClick, label = "Latest", ariaLabel = "Scroll to the latest line", icon = "arrow.down" }: { visible: boolean; onClick: () => void; label?: string; ariaLabel?: string; icon?: IconName }) {
   const transition = useMotionTransition(spring.ui);
   return (
     <div className={styles.latestLayer}>
       <AnimatePresence>
         {visible ? (
           <motion.div variants={variants.capsule} initial="initial" animate="animate" exit="exit" transition={{ ...transition, opacity: fade }}>
-            <button type="button" className={styles.capsuleButton} onClick={onClick} aria-label="Scroll to the latest line">
+            <button type="button" className={styles.capsuleButton} onClick={onClick} aria-label={ariaLabel}>
               <Material kind="popover" className={styles.capsule}>
-                <Icon name="arrow.down" size={12} />
-                Latest
+                <Icon name={icon} size={12} />
+                {label}
               </Material>
             </button>
           </motion.div>

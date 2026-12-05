@@ -406,58 +406,6 @@ pub fn normalise_name(name: &str) -> String {
         .to_lowercase()
 }
 
-/// Whether an accessibility label is a piece of the meeting app's interface and not a participant.
-///
-/// Teams gives its shared-content stage, sharing bar and panes accessible labels in the same places as participant
-/// tiles, so the observer can report them as the active speaker or as a roster entry. "Shared content view" became a
-/// person in real transcripts this way. Matching is on the normalised label: exact interface names, the known
-/// prefixes of sharing labels, and anything without a letter.
-pub fn is_non_person_name(name: &str) -> bool {
-    const EXACT: &[&str] = &[
-        "shared content view",
-        "shared content",
-        "sharing indicator",
-        "sharing toolbar",
-        "meeting chat",
-        "meeting stage",
-        "meeting controls",
-        "calling controls",
-        "people",
-        "participants",
-        "roster",
-        "more options",
-        "video",
-        "myself video",
-        "unknown",
-        "unknown user",
-        "content",
-        "whiteboard",
-        "live captions",
-    ];
-    const PREFIXES: &[&str] = &[
-        "shared content",
-        "content shared by",
-        "screen shared by",
-        "screen sharing",
-        "sharing indicator",
-        "you're sharing",
-        "you are sharing",
-    ];
-    const SUFFIXES: &[&str] = &[
-        "'s screen",
-        "\u{2019}s screen",
-        "'s content",
-        "\u{2019}s content",
-    ];
-    let n = normalise_name(name);
-    if n.is_empty() || !n.chars().any(char::is_alphabetic) {
-        return true;
-    }
-    EXACT.contains(&n.as_str())
-        || PREFIXES.iter().any(|p| n.starts_with(p))
-        || SUFFIXES.iter().any(|x| n.ends_with(x))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,29 +624,5 @@ mod tests {
     fn normalise() {
         assert_eq!(normalise_name("  Tom   R. "), "tom r.");
         assert_eq!(normalise_name("ÉVA"), "éva");
-    }
-
-    #[test]
-    fn interface_labels_are_not_people() {
-        for n in [
-            "Shared content view",
-            " shared  content VIEW ",
-            "Sharing Indicator",
-            "Content shared by Priya Natarajan",
-            "Priya Natarajan's screen",
-            "",
-            "12:04",
-        ] {
-            assert!(is_non_person_name(n), "{n:?}");
-        }
-        for n in [
-            "Priya Natarajan",
-            "Tom R. (Guest)",
-            "Content Smith",
-            "Sharon Video",
-            "People Ops Bot",
-        ] {
-            assert!(!is_non_person_name(n), "{n:?}");
-        }
     }
 }

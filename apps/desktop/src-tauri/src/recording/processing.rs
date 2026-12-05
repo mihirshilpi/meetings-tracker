@@ -31,7 +31,6 @@ use mt_transcribe::merge::{
     MergeOptions, attribute_to_sole_named_speaker, cap_speaker_clusters, merge_clusters,
     mic_echo_lines, prune_unused_speakers, reconcile_ax_names,
 };
-use mt_transcribe::postpass::{self, PostPassOptions, PostPassReport};
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -58,40 +57,17 @@ fn note_sole_speaker(notes: &mut Vec<String>, name: &str) {
     ));
 }
 
-fn note_speaker_cleanup(notes: &mut Vec<String>, report: &PostPassReport) {
-    notes.retain(|n| !n.starts_with("speaker cleanup:"));
-    if let Some(note) = report.note() {
-        tracing::info!(%note, "speakers: post-pass");
-        notes.push(note);
-    }
-}
-
-/// Interface labels out, sole-named-speaker rule, the speaker post-pass, then removal of unused speaker records.
-/// Returns whether any line changed.
+/// Sole-named-speaker rule plus removal of unused speaker records. Returns whether any line changed.
 fn tidy_speakers(loaded: &mut LoadedMeeting) -> bool {
-    let removed_labels = postpass::strip_non_person_speakers(
-        &mut loaded.lines,
-        &mut loaded.speakers,
-        &mut loaded.meeting.roster,
-    );
-    let sole = match attribute_to_sole_named_speaker(&mut loaded.lines, &mut loaded.speakers) {
+    let changed = match attribute_to_sole_named_speaker(&mut loaded.lines, &mut loaded.speakers) {
         Some(name) => {
             note_sole_speaker(&mut loaded.meeting.notes, &name);
             true
         }
         None => false,
     };
-    let mut report = postpass::run(
-        &mut loaded.lines,
-        &mut loaded.speakers,
-        &loaded.meeting.roster,
-        &PostPassOptions::default(),
-    );
-    report.removed_labels = removed_labels;
-    note_speaker_cleanup(&mut loaded.meeting.notes, &report);
     prune_unused_speakers(&loaded.lines, &mut loaded.speakers);
-    postpass::refresh_display_names(&mut loaded.lines, &loaded.speakers);
-    sole || report.changed()
+    changed
 }
 
 /// Minimum system audio for diarization (BACKEND-SPEC 4.3 "system.wav duration ≥ 20 s").
@@ -697,13 +673,6 @@ impl<'a> StageCtx<'a> {
             .iter()
             .map(|l| (l.id.clone(), l.speaker_key.clone()))
             .collect();
-        // "Shared content view" must stop being a person before the clusters are applied: its lines are then
-        // ordinary unnamed speech that a cluster (and through it a real name) can claim.
-        let removed_labels = postpass::strip_non_person_speakers(
-            &mut loaded.lines,
-            &mut loaded.speakers,
-            &mut loaded.meeting.roster,
-        );
         let clusters = cap_speaker_clusters(outcome.clusters, crate::consts::MAX_SPEAKER_COUNT);
         let merged = merge_clusters(
             &loaded.lines,
@@ -716,14 +685,6 @@ impl<'a> StageCtx<'a> {
         if let Some(name) = attribute_to_sole_named_speaker(&mut lines, &mut loaded.speakers) {
             note_sole_speaker(&mut loaded.meeting.notes, &name);
         }
-        let mut report = postpass::run(
-            &mut lines,
-            &mut loaded.speakers,
-            &loaded.meeting.roster,
-            &PostPassOptions::default(),
-        );
-        report.removed_labels = removed_labels;
-        note_speaker_cleanup(&mut loaded.meeting.notes, &report);
         // Speaker assignments the user made by hand win over what diarization just decided.
         match mt_core::store::edits::read_edits(&loaded.dir).and_then(|records| {
             mt_core::store::edits::replay(
@@ -740,7 +701,9 @@ impl<'a> StageCtx<'a> {
             Err(e) => tracing::warn!(meeting_id = %self.id, error = %e, "edit replay failed"),
         }
         prune_unused_speakers(&lines, &mut loaded.speakers);
-        postpass::refresh_display_names(&mut lines, &loaded.speakers);
+        for l in &mut lines {
+            l.speaker = Some(loaded.speakers.display_name(&l.speaker_key));
+        }
         let relabels: Vec<ipc::Relabel> = lines
             .iter()
             .zip(before.iter())

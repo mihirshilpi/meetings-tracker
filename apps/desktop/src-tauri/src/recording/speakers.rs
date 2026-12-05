@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use mt_core::ids::SpeakerKey;
 use mt_core::ipc::{Source, SpeakerSource};
-use mt_core::store::speakers::{SpeakerTable, is_non_person_name, normalise_name};
+use mt_core::store::speakers::{SpeakerTable, normalise_name};
 use mt_core::store::transcript::TranscriptLine;
 
 use crate::consts::{SPEAKER_SHARE_MIN, UNRESOLVED_RUN_GAP_MS};
@@ -33,10 +33,7 @@ impl SpeakerResolver {
 
     /// Adds a change point. Consecutive repeats are folded; out-of-order points are inserted in place.
     pub fn record_active_speaker(&mut self, offset_ms: u64, name: Option<String>) {
-        // An interface label ("Shared content view") is nobody: the voice clusters decide who spoke then.
-        let name = name
-            .map(|n| n.trim().to_owned())
-            .filter(|n| !n.is_empty() && !is_non_person_name(n));
+        let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         let pos = self.timeline.partition_point(|(t, _)| *t <= offset_ms);
         if pos > 0 && self.timeline[pos - 1].1 == name {
             return;
@@ -52,7 +49,7 @@ impl SpeakerResolver {
     pub fn record_roster(&mut self, names: &[String]) {
         for n in names {
             let n = n.trim();
-            if n.is_empty() || is_non_person_name(n) {
+            if n.is_empty() {
                 continue;
             }
             let norm = normalise_name(n);
@@ -246,25 +243,6 @@ mod tests {
         r.resolve(&mut after, &mut t);
         assert_ne!(after.speaker_key, l.speaker_key);
         assert!(t.contains(&after.speaker_key));
-    }
-
-    #[test]
-    fn interface_labels_never_name_a_segment_or_join_the_roster() {
-        let mut r = SpeakerResolver::new();
-        let mut t = SpeakerTable::new();
-        r.record_active_speaker(0, Some("Priya".into()));
-        r.record_active_speaker(5_000, Some("Shared content view".into()));
-        assert_eq!(r.name_at(6_000), None);
-        let mut l = line(Source::System, 0, 6_000, 2_000);
-        r.resolve(&mut l, &mut t);
-        assert_eq!(l.speaker_source, SpeakerSource::Diarization);
-        assert!(
-            t.records()
-                .iter()
-                .all(|rec| rec.name.as_deref() != Some("Shared content view"))
-        );
-        r.record_roster(&["Shared content view".into(), "Priya".into()]);
-        assert_eq!(r.roster(), ["Priya"]);
     }
 
     #[test]

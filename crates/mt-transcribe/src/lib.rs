@@ -8,7 +8,6 @@ pub mod engine;
 pub mod gate;
 pub mod merge;
 pub mod models;
-pub mod postpass;
 pub mod sherpa;
 
 /// Section 4 refers to the constants module as `mt_transcribe::consts`; section 1.3 names the file `constants.rs`.

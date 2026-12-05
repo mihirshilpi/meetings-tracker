@@ -21,6 +21,8 @@ import type {
   Appearance,
   DetectedCall,
   Frame,
+  GroupInfo,
+  GroupRules,
   MeetingDetail,
   MeetingSummary,
   OpenMeetingEvent,
@@ -98,6 +100,10 @@ export interface AppState {
   /** Window is key: selection paints accent, otherwise grey. */
   windowKey: boolean;
   scope: SidebarScope;
+  /** The sidebar's selected group; when set the list shows that group's meetings (all dates) instead of `scope`. */
+  groupId: string | null;
+  /** Groups in sidebar order, with meeting counts. */
+  groups: GroupInfo[];
   selectedId: string | null;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
@@ -157,6 +163,8 @@ export const initialState: AppState = {
   booted: false,
   windowKey: true,
   scope: "all",
+  groupId: null,
+  groups: [],
   selectedId: null,
   sidebarCollapsed: false,
   sidebarWidth: 200,
@@ -229,6 +237,17 @@ export interface AppActions {
   mergeAppearance(patch: Partial<Appearance>): void;
 
   setScope(scope: SidebarScope): void;
+  /** Show one group's meetings in the list (the sidebar's group rows). */
+  setGroup(groupId: string): void;
+  createGroup(group: { name: string; colour_index?: number; icon?: string; rules?: GroupRules }): Promise<GroupInfo>;
+  updateGroup(id: string, patch: { name?: string; colour_index?: number; icon?: string; rules?: GroupRules }): Promise<GroupInfo>;
+  /** Asks for confirmation when the group has meetings. Resolves false when the user cancelled. */
+  deleteGroup(id: string): Promise<boolean>;
+  /** Move a group one place up (-1) or down (+1) in the sidebar, which is also the order rules are tried in. */
+  moveGroup(id: string, delta: -1 | 1): Promise<void>;
+  setMeetingGroup(id: string, groupId: string | null): Promise<void>;
+  applyGroupRules(): Promise<number>;
+  addStarterGroups(): Promise<void>;
   select(id: string | null): void;
   toggleSidebar(): void;
   setSidebarCollapsed(collapsed: boolean): void;
@@ -341,10 +360,10 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     if (libraryTimer) clearTimeout(libraryTimer);
     libraryTimer = setTimeout(async () => {
       libraryTimer = null;
-      const scope = getState().scope;
+      const { scope, groupId } = getState();
       try {
-        const res = await ipc.listMeetings(scope);
-        if (getState().scope !== scope) return;
+        const res = await ipc.listMeetings(groupId ? "all" : scope, groupId);
+        if (getState().scope !== scope || getState().groupId !== groupId) return;
         setState({ library: { rows: res.rows, count: res.count, bytes: res.bytes, loaded: true } });
       } catch {
         /* keep the previous rows */
@@ -353,9 +372,18 @@ export function createAppStore(initial: AppState = initialState): AppStore {
   };
 
   const loadLibraryNow = async (scope: SidebarScope): Promise<void> => {
-    const res = await ipc.listMeetings(scope);
-    if (getState().scope !== scope) return;
+    const groupId = getState().groupId;
+    const res = await ipc.listMeetings(groupId ? "all" : scope, groupId);
+    if (getState().scope !== scope || getState().groupId !== groupId) return;
     setState({ library: { rows: res.rows, count: res.count, bytes: res.bytes, loaded: true } });
+  };
+
+  /** Adopt a fresh group list; a selected group that no longer exists falls back to All Meetings. */
+  const applyGroups = (list: ipc.GroupList): void => {
+    const s = getState();
+    const gone = s.groupId !== null && !list.groups.some((g) => g.id === s.groupId);
+    setState(gone ? { groups: list.groups, groupId: null, scope: "all", library: { ...s.library, loaded: false } } : { groups: list.groups });
+    if (gone) ipc.persistUiState({ group_id: null, scope: "all" });
   };
 
   const runSearch = async (): Promise<void> => {
@@ -368,8 +396,12 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     const seq = ++searchSeq;
     setState((s) => ({ search: { ...s.search, searching: true } }));
     try {
-      const result = await ipc.search(q, search.scope === "all" ? "all" : scope);
+      const groupId = search.scope === "all" ? null : getState().groupId;
+      const found = await ipc.search(q, search.scope === "all" || groupId ? "all" : scope);
       if (seq !== searchSeq) return;
+      // "This selection" with a group selected: keep that group's meetings only.
+      const groups = groupId ? found.groups.filter((g) => g.meeting.group_id === groupId) : found.groups;
+      const result = groupId ? { groups, meetings: groups.length, hits: groups.reduce((n, g) => n + g.total, 0) } : found;
       setState((s) => ({ search: { ...s.search, result, searching: false, activeHit: -1 } }));
     } catch {
       if (seq === searchSeq) setState((s) => ({ search: { ...s.search, searching: false } }));
@@ -459,6 +491,7 @@ export function createAppStore(initial: AppState = initialState): AppStore {
               recovered: false,
               unreadable: false,
               processing: null,
+              group_id: null,
               speakers: [{ key: "mic", name: "Me", colour_index: 0, source: "mic", segment_count: 0, speech_ms: 0 }],
               folder_path: "",
               has_audio: false,
@@ -552,6 +585,11 @@ export function createAppStore(initial: AppState = initialState): AppStore {
       if (isKnown(getState(), meeting_id)) {
         patchMeeting(meeting_id, (m) => ({ detail: m.detail ? { ...m.detail, ...summary, processing: null } : m.detail, partial: null }));
       }
+      refreshLibrary();
+    });
+    on("groups://changed", (list) => {
+      applyGroups(list);
+      // Meetings may have moved between groups (rules, a deleted group): reload the rows and their group ids.
       refreshLibrary();
     });
     on("meeting://updated", (summary) => {
@@ -661,12 +699,15 @@ export function createAppStore(initial: AppState = initialState): AppStore {
           ipc.getAppearance().catch(() => null),
           ipc.getUiState().catch(() => null),
         ]);
+        const groupList = await ipc.listGroups().catch(() => null);
         if (appearance) applyAppearance(appearance);
         setState((s) => ({
           settings,
           permissions,
           appearance,
           scope: uiState?.scope ?? s.scope,
+          groups: groupList?.groups ?? s.groups,
+          groupId: uiState?.group_id && groupList?.groups.some((g) => g.id === uiState.group_id) ? uiState.group_id : null,
           selectedId: uiState?.selected_id ?? s.selectedId,
           sidebarCollapsed: uiState?.sidebar_collapsed ?? s.sidebarCollapsed,
           sidebarWidth: uiState?.sidebar_width ?? s.sidebarWidth,
@@ -699,11 +740,46 @@ export function createAppStore(initial: AppState = initialState): AppStore {
     },
 
     setScope(scope) {
-      if (getState().scope === scope) return;
-      setState({ scope, library: { ...getState().library, loaded: false } });
-      ipc.persistUiState({ scope });
+      if (getState().scope === scope && getState().groupId === null) return;
+      setState({ scope, groupId: null, library: { ...getState().library, loaded: false } });
+      ipc.persistUiState({ scope, group_id: null });
       void loadLibraryNow(scope);
       if (getState().search.query) void runSearch();
+    },
+    setGroup(groupId) {
+      if (getState().groupId === groupId) return;
+      setState({ groupId, library: { ...getState().library, loaded: false } });
+      ipc.persistUiState({ group_id: groupId });
+      void loadLibraryNow(getState().scope);
+      if (getState().search.query) void runSearch();
+    },
+    // Every group command ends with `groups://changed`, which refreshes the list and the rows.
+    createGroup: (group) => ipc.createGroup(group),
+    updateGroup: (id, patch) => ipc.updateGroup(id, patch),
+    async deleteGroup(id) {
+      const { deleted } = await ipc.deleteGroup(id);
+      return deleted;
+    },
+    async moveGroup(id, delta) {
+      const ids = getState().groups.map((g) => g.id);
+      const from = ids.indexOf(id);
+      const to = from + delta;
+      if (from < 0 || to < 0 || to >= ids.length) return;
+      ids.splice(to, 0, ...ids.splice(from, 1));
+      // Reorder at once so the row moves under the pointer; the event confirms it.
+      setState((s) => ({ groups: ids.flatMap((gid) => s.groups.filter((g) => g.id === gid)) }));
+      await ipc.reorderGroups(ids);
+    },
+    async setMeetingGroup(id, groupId) {
+      await ipc.setMeetingGroup(id, groupId);
+    },
+    async applyGroupRules() {
+      const { changed } = await ipc.applyGroupRules();
+      setState({ announcement: changed === 0 ? "Every meeting is already in the right group" : `${changed} meeting${changed === 1 ? "" : "s"} moved` });
+      return changed;
+    },
+    async addStarterGroups() {
+      await ipc.addStarterGroups();
     },
     select(id) {
       const s = getState();

@@ -19,14 +19,14 @@ use rmcp::{
 use crate::catalog::{Catalog, internal};
 use crate::tools::{
     GET_FRAME_DESCRIPTION, GET_FRAMES_DESCRIPTION, GET_MEETING_DESCRIPTION, GetFrameParams,
-    GetFramesParams, GetMeetingParams, LIST_MEETINGS_DESCRIPTION, ListMeetingsParams, McpFrame,
-    McpMeetingSummary, McpSearchHit, SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams,
-    is_caller_error,
+    GetFramesParams, GetMeetingParams, LIST_GROUPS_DESCRIPTION, LIST_MEETINGS_DESCRIPTION,
+    ListGroupsParams, ListMeetingsParams, McpFrame, McpGroupList, McpMeetingSummary, McpSearchHit,
+    SEARCH_TRANSCRIPTS_DESCRIPTION, SearchTranscriptsParams, is_caller_error,
 };
 
 /// Server instructions (BACKEND-SPEC 1.4 `get_info`), followed by a short usage guide for the model.
 pub const INSTRUCTIONS: &str = "Read-only access to meetings recorded on this Mac by Meetings Tracker. Transcripts are plain text with speaker names and [mm:ss] offsets; frames are screen-share snapshots aligned to the same clock. \
-Typical use: find meetings with list_meetings (by date, title or participant) or search_transcripts (by what was said), \
+Typical use: find meetings with list_meetings (by date, title, participant or the user's own groups from list_groups) or search_transcripts (by what was said), \
 read one with get_meeting (markdown by default; use from_ms/to_ms for part of a long meeting), and look at what was \
 shared on screen with get_frames and get_frame. Offsets are milliseconds from the start of each meeting; times are UTC.";
 
@@ -79,9 +79,10 @@ impl MeetingsServer {
 
     /// Tool table of 1.4 (`list_meetings`, `get_meeting`, `search_transcripts`, `get_frames`, `get_frame`), all
     /// `read_only_hint = true, open_world_hint = false`.
-    pub fn tool_names() -> [&'static str; 5] {
+    pub fn tool_names() -> [&'static str; 6] {
         [
             "list_meetings",
+            "list_groups",
             "get_meeting",
             "search_transcripts",
             "get_frames",
@@ -119,6 +120,18 @@ impl MeetingsServer {
         params: Parameters<ListMeetingsParams>,
     ) -> Result<Json<Vec<McpMeetingSummary>>, ToolFailure> {
         Ok(Json(self.list_meetings(params.0).await?))
+    }
+
+    #[tool(
+        name = "list_groups",
+        description = LIST_GROUPS_DESCRIPTION,
+        annotations(title = "List meeting groups", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_groups_tool(
+        &self,
+        _params: Parameters<ListGroupsParams>,
+    ) -> Result<Json<McpGroupList>, ToolFailure> {
+        Ok(Json(self.list_groups().await?))
     }
 
     #[tool(
@@ -347,7 +360,7 @@ mod tests {
             .filter(|t| t.output_schema.is_some())
             .map(|t| t.name.as_ref())
             .collect();
-        assert_eq!(with_output.len(), 3, "{with_output:?}");
+        assert_eq!(with_output.len(), 4, "{with_output:?}");
     }
 
     #[test]

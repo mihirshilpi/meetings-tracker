@@ -2,12 +2,16 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Material } from "../../components/primitives";
+import { Icon } from "../../icons";
 import { fade, instant, useReducedMotion } from "../../motion";
 import styles from "./ContextMenu.module.css";
 
 export type ContextMenuItem =
   | { kind: "separator" }
-  | { kind?: "item"; label: string; onSelect: () => void; disabled?: boolean };
+  /** A small grey caption above a run of items ("Group"). */
+  | { kind: "header"; label: string }
+  /** `checked` reserves the leading column for every item and draws a ✓ in this one (NSMenu state column). */
+  | { kind?: "item"; label: string; onSelect: () => void; disabled?: boolean; checked?: boolean; id?: string };
 
 export interface ContextMenuProps {
   open: boolean;
@@ -46,7 +50,8 @@ function MenuPanel({ x, y, items, onClose, label }: MenuPanelProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<number>(-1);
   const reduced = useReducedMotion();
-  const selectable = items.map((it, i) => (it.kind === "separator" || it.disabled ? -1 : i)).filter((i) => i >= 0);
+  const selectable = items.map((it, i) => (it.kind === "separator" || it.kind === "header" || it.disabled ? -1 : i)).filter((i) => i >= 0);
+  const hasChecks = items.some((it) => it.kind !== "separator" && it.kind !== "header" && it.checked !== undefined);
 
   // Keep the menu inside the window: flip left/up when it would overflow. Applied to the DOM before paint.
   useLayoutEffect(() => {
@@ -81,7 +86,7 @@ function MenuPanel({ x, y, items, onClose, label }: MenuPanelProps) {
 
   const activate = (i: number) => {
     const item = items[i];
-    if (!item || item.kind === "separator" || item.disabled) return;
+    if (!item || item.kind === "separator" || item.kind === "header" || item.disabled) return;
     onClose();
     item.onSelect();
   };
@@ -132,16 +137,22 @@ function MenuPanel({ x, y, items, onClose, label }: MenuPanelProps) {
         {items.map((item, i) =>
           item.kind === "separator" ? (
             <div key={`sep-${i}`} role="separator" className={styles.separator} />
+          ) : item.kind === "header" ? (
+            <div key={`header-${i}`} role="presentation" className={styles.header}>
+              {item.label}
+            </div>
           ) : (
             <div
-              key={item.label}
-              role="menuitem"
+              key={item.id ?? item.label}
+              role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={item.checked}
               aria-disabled={item.disabled || undefined}
               className={[styles.item, i === active ? styles.active : "", item.disabled ? styles.disabled : ""].join(" ")}
               onPointerEnter={() => setActive(item.disabled ? -1 : i)}
               onPointerUp={() => activate(i)}
             >
-              {item.label}
+              {hasChecks ? <span className={styles.check}>{item.checked ? <Icon name="checkmark" size={12} /> : null}</span> : null}
+              <span className="mt-truncate">{item.label}</span>
             </div>
           ),
         )}

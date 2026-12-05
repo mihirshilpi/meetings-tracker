@@ -3,6 +3,7 @@
 //! The index is never the source of truth: every row can be recomputed from a meeting folder, and
 //! [`Index::rebuild`] does exactly that.
 
+pub mod groups;
 pub mod queries;
 pub mod schema;
 
@@ -68,6 +69,17 @@ impl Index {
             return Err(schema_error(
                 rusqlite::ffi::SQLITE_MISMATCH,
                 format!("index {path} is not initialised (schema version 0); start the app once"),
+            )
+            .into());
+        }
+        if version < schema::SCHEMA_VERSION {
+            // A read-only connection cannot migrate, and this build's queries name newer columns.
+            return Err(schema_error(
+                rusqlite::ffi::SQLITE_MISMATCH,
+                format!(
+                    "index {path} has schema version {version}, older than this build needs ({}); start the app once",
+                    schema::SCHEMA_VERSION
+                ),
             )
             .into());
         }

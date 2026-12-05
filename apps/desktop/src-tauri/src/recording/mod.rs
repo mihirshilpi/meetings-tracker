@@ -1553,6 +1553,43 @@ impl RecordingController {
         )
     }
 
+    /// Puts the live meeting in a group by the user's hand; `None` when `id` is not live.
+    pub fn set_live_group(
+        &self,
+        id: &MeetingId,
+        group_id: Option<String>,
+    ) -> Option<Result<ipc::MeetingSummary>> {
+        let info = self
+            .info
+            .lock()
+            .clone()
+            .filter(|i| &i.meeting_id == id && !i.test)?;
+        let mut meta = info.meta.lock();
+        meta.meeting.group_id = group_id;
+        meta.meeting.group_source = mt_core::groups::GroupSource::User;
+        Some(
+            meta.write_meeting_json()
+                .map(|()| meta.meeting.to_summary(None)),
+        )
+    }
+
+    /// Releases the live meeting from `group_id` when that group is deleted. Returns whether it was in it.
+    pub fn release_live_group(&self, group_id: &str) -> bool {
+        let Some(info) = self.info.lock().clone().filter(|i| !i.test) else {
+            return false;
+        };
+        let mut meta = info.meta.lock();
+        if meta.meeting.group_id.as_deref() != Some(group_id) {
+            return false;
+        }
+        meta.meeting.group_id = None;
+        meta.meeting.group_source = mt_core::groups::GroupSource::None;
+        if let Err(e) = meta.write_meeting_json() {
+            tracing::warn!(error = %e, "live meeting.json not written after its group was deleted");
+        }
+        true
+    }
+
     /// What the tray's status block shows about the live meeting (`None` while idle).
     pub fn live_status(&self) -> Option<LiveStatus> {
         let info = self.info.lock().clone()?;

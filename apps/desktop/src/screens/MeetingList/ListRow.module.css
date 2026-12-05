@@ -112,3 +112,8 @@
   background: var(--row-accent);
   animation: mt-indeterminate 1.2s linear infinite;
 }
+
+/* Group name on a row: a 6 px dot in the group's tint, then the name in the row's tertiary colour. */
+.group { display: inline-flex; align-items: center; gap: 5px; }
+.groupDot { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.selected.key .groupDot { background: var(--accent-text) !important; }

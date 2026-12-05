@@ -47,6 +47,8 @@ export class LiveSimulator {
   readonly meetingId: string;
   readonly startedAt: Date;
   phase: LivePhase = "recording";
+  /** Set by the mock's `set_meeting_group` while live. */
+  groupId: string | null = null;
   graceEndsAt: Date | null = null;
   readonly streams: Streams;
 
@@ -175,6 +177,7 @@ export class LiveSimulator {
       frame_count: this.frames.length,
       recovered: false,
       unreadable: false,
+      group_id: this.groupId,
       processing: this.phase === "processing" ? ("diarizing" as ProcessingStage) : null,
     };
   }

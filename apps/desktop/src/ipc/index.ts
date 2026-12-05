@@ -18,6 +18,9 @@ import type {
   EventName,
   ExportKind,
   Frame,
+  GroupInfo,
+  GroupList,
+  GroupRules,
   HudAction,
   HudVariant,
   ListMeetingsResult,
@@ -82,7 +85,9 @@ export function assetUrl(path: string): string {
 
 /* ───────────── Queries (UI-SPEC 10.2) ───────────── */
 
-export const listMeetings = (scope: SidebarScope): Promise<ListMeetingsResult> => invoke("list_meetings", { scope });
+export const listMeetings = (scope: SidebarScope, groupId?: string | null): Promise<ListMeetingsResult> =>
+  invoke("list_meetings", groupId ? { scope, group_id: groupId } : { scope });
+export const listGroups = (): Promise<GroupList> => invoke("list_groups", undefined);
 export const getMeeting = (id: string): Promise<MeetingDetail> => invoke("get_meeting", { id });
 export const getTranscript = (id: string, range?: { from_ms?: number; to_ms?: number }): Promise<Segment[]> =>
   invoke("get_transcript", { id, ...range });
@@ -123,6 +128,15 @@ export const renameSpeaker = (id: string, speakerKey: string, name: string, segm
 };
 export const rerunDiarization = (id: string): Promise<void> => invoke("rerun_diarization", { id });
 export const deleteMeeting = (id: string): Promise<{ deleted: boolean }> => invoke("delete_meeting", { id });
+export const createGroup = (group: { name: string; colour_index?: number; icon?: string; rules?: GroupRules }): Promise<GroupInfo> =>
+  invoke("create_group", group);
+export const updateGroup = (id: string, patch: { name?: string; colour_index?: number; icon?: string; rules?: GroupRules }): Promise<GroupInfo> =>
+  invoke("update_group", { id, ...patch });
+export const deleteGroup = (id: string): Promise<{ deleted: boolean }> => invoke("delete_group", { id });
+export const reorderGroups = (ids: string[]): Promise<GroupList> => invoke("reorder_groups", { ids });
+export const setMeetingGroup = (id: string, groupId: string | null): Promise<void> => invoke("set_meeting_group", { id, group_id: groupId });
+export const applyGroupRules = (): Promise<{ changed: number }> => invoke("apply_group_rules", undefined);
+export const addStarterGroups = (): Promise<GroupList> => invoke("add_starter_groups", undefined);
 export const exportMarkdown = (id: string): Promise<void> => invoke("export_markdown", { id });
 export const copyTranscript = (id: string, forClaude: boolean): Promise<void> =>
   invoke("copy_transcript", { id, for_claude: forClaude });

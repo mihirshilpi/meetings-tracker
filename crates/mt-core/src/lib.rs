@@ -7,6 +7,7 @@ pub mod audio;
 pub mod consts;
 pub mod error;
 pub mod export;
+pub mod groups;
 pub mod ids;
 pub mod index;
 // ipc.rs is frozen verbatim from BACKEND-SPEC Appendix B; rustfmt must not reflow it.

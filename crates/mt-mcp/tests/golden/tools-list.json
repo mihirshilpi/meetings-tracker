@@ -202,14 +202,91 @@
     "annotations": {
       "openWorldHint": false,
       "readOnlyHint": true,
+      "title": "List meeting groups"
+    },
+    "description": "List the groups the user sorts meetings into in Meetings Tracker, for example \"1:1s\", \"Standups\" or \"Client calls\": the kinds of conversation they have. Each entry has the group name, how many meetings are in it and, when the group fills itself, the rules in words. Use it to learn how the user organises their meetings, then pass a name as `group` to list_meetings (\"what came up in my client calls this month\", \"my last three 1:1s\"). `ungrouped` counts the meetings in no group. Returns no groups when the user has not created any. Read-only.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object"
+    },
+    "name": "list_groups",
+    "outputSchema": {
+      "$defs": {
+        "McpGroup": {
+          "description": "One group in `list_groups`.",
+          "properties": {
+            "id": {
+              "description": "Stable group id.",
+              "type": "string"
+            },
+            "meeting_count": {
+              "description": "Number of meetings in the group.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "Group name as the user wrote it; pass it as `group` to list_meetings.",
+              "type": "string"
+            },
+            "rules": {
+              "description": "The rules that file meetings into this group automatically, in words; null when the user fills it by hand.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "meeting_count"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "groups": {
+          "description": "Groups in the order the user arranged them.",
+          "items": {
+            "$ref": "#/$defs/McpGroup"
+          },
+          "type": "array"
+        },
+        "ungrouped": {
+          "description": "Meetings that are in no group.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "groups",
+        "ungrouped"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
       "title": "List meetings"
     },
-    "description": "List meetings recorded on this Mac by Meetings Tracker (Microsoft Teams calls and manual recordings), newest first. Each entry has the meeting `id` that every other tool needs, the title, start/end time (UTC, ISO 8601), duration, participants (speaker names, then silent attendees, then \"Me\" = the person who recorded) and the number of screen snapshots. Start here to find a meeting: use `from`/`to` for a date range (\"yesterday's standup\", \"all meetings this week\" when planning a sprint) and `query` to match words in the title or participant names (prefix match, every word must match, e.g. \"priya q4\"). To find meetings by what was said, use search_transcripts instead. `ended_at: null` means the meeting is still being recorded. Read-only.",
+    "description": "List meetings recorded on this Mac by Meetings Tracker (Microsoft Teams calls and manual recordings), newest first. Each entry has the meeting `id` that every other tool needs, the title, start/end time (UTC, ISO 8601), duration, participants (speaker names, then silent attendees, then \"Me\" = the person who recorded) and the number of screen snapshots. Start here to find a meeting: use `from`/`to` for a date range (\"yesterday's standup\", \"all meetings this week\" when planning a sprint) and `query` to match words in the title or participant names (prefix match, every word must match, e.g. \"priya q4\"). To find meetings by what was said, use search_transcripts instead. `group` narrows the list to one of the user's groups (see list_groups) and each entry's `group` names the one it is in. `ended_at: null` means the meeting is still being recorded. Read-only.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "from": {
           "description": "Only meetings that started at or after this time. ISO 8601: \"2026-10-31T14:00:00Z\", or a date\n\"2026-10-31\" (start of that day, UTC). A time without an offset is taken as UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "Only meetings in this group: a group name from list_groups (case-insensitive), e.g. \"Standups\" or\n\"Client calls\". \"none\" lists the meetings that are in no group.",
           "type": [
             "string",
             "null"
@@ -278,6 +355,13 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "group": {
+              "description": "Name of the group the user (or a rule of theirs) filed this meeting under, e.g. \"Standups\"; null when none.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "id": {
               "$ref": "#/$defs/MeetingId",

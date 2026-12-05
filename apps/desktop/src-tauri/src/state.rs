@@ -398,7 +398,10 @@ mod desktop {
     /// Opens (and migrates) the index; an unusable database is moved aside and rebuilt from the folders.
     pub fn open_index(paths: &AppPaths) -> crate::Result<Index> {
         match Index::open_rw(&paths.db_path).and_then(|mut i| i.migrate().map(|_| i)) {
-            Ok(i) => Ok(i),
+            Ok(mut i) => {
+                crate::groups::sync_mirror(&mut i, paths);
+                Ok(i)
+            }
             Err(e) => {
                 // The folders are the truth: move the broken database aside and rebuild it (4.9 last row).
                 tracing::error!(error = %e, db = %paths.db_path, "index unusable; rebuilding from the folders");
@@ -415,6 +418,7 @@ mod desktop {
                 index.migrate()?;
                 let stats = index.rebuild(&paths.meetings_dir)?;
                 tracing::info!(?stats, "index rebuilt");
+                crate::groups::sync_mirror(&mut index, paths);
                 Ok(index)
             }
         }
